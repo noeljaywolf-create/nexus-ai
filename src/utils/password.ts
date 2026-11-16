@@ -1,0 +1,39 @@
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+
+/**
+ * Password hashing with Node's built-in scrypt.
+ * Format: scrypt$N$r$p$saltHex$hashHex
+ *
+ * scrypt is a memory-hard KDF: it is expensive to attack with GPUs,
+ * unlike plain SHA-256. No native addon dependency is required.
+ */
+const N = 16384;
+const r = 8;
+const p = 1;
+const KEY_LENGTH = 64;
+
+export function hashPassword(password: string): string {
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, KEY_LENGTH, { N, r, p });
+  return `scrypt$${N}$${r}$${p}$${salt.toString("hex")}$${hash.toString("hex")}`;
+}
+
+export function verifyPassword(password: string, stored: string): boolean {
+  const parts = stored.split("$");
+  if (parts.length !== 6 || parts[0] !== "scrypt") return false;
+
+  const [, nStr, rStr, pStr, saltHex, hashHex] = parts;
+  if (!nStr || !rStr || !pStr || !saltHex || !hashHex) return false;
+
+  const salt = Buffer.from(saltHex, "hex");
+  const expected = Buffer.from(hashHex, "hex");
+
+  const actual = scryptSync(password, salt, expected.length, {
+    N: Number(nStr),
+    r: Number(rStr),
+    p: Number(pStr),
+  });
+
+  // timingSafeEqual avoids leaking hash bits through response-time differences.
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}

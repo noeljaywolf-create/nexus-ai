@@ -1,0 +1,124 @@
+"use client";
+import { useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useAuth } from "@/lib/auth";
+
+type Form = { organizationName: string; fullName: string; email: string; password: string };
+
+export default function RegisterPage() {
+  const { register } = useAuth();
+  const router = useRouter();
+  const [form, setForm] = useState<Form>({ organizationName: "", fullName: "", email: "", password: "" });
+  const [showPassword, setShowPassword] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<keyof Form, string>>>({});
+  const [touched, setTouched] = useState<Partial<Record<keyof Form, boolean>>>({});
+  const [loading, setLoading] = useState(false);
+
+  const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement>) => {
+    const v = e.target.value;
+    setForm(f => ({ ...f, [k]: v }));
+    if (fieldErrors[k]) setFieldErrors(fe => ({ ...fe, [k]: "" }));
+  };
+
+  const validate = (f = form) => {
+    const errs: Partial<Record<keyof Form, string>> = {};
+    if (!f.organizationName.trim()) errs.organizationName = "Organization name is required";
+    else if (f.organizationName.trim().length < 2) errs.organizationName = "Must be at least 2 characters";
+    if (!f.fullName.trim()) errs.fullName = "Full name is required";
+    else if (f.fullName.trim().length < 2) errs.fullName = "Must be at least 2 characters";
+    if (!f.email.trim()) errs.email = "Email is required";
+    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email)) errs.email = "Enter a valid email address";
+    if (!f.password) errs.password = "Password is required";
+    else if (f.password.length < 10) errs.password = "Password must be at least 10 characters";
+    return errs;
+  };
+
+  const inputClass = (name: keyof Form, extra = "") => {
+    const bad = (touched[name] || err) && fieldErrors[name];
+    return `input ${bad ? "border-red-500 bg-red-50 focus:ring-red-200" : ""} ${extra}`.trim();
+  };
+
+  const onBlur = (k: keyof Form) => () => {
+    setTouched(t => ({ ...t, [k]: true }));
+    setFieldErrors(validate());
+  };
+
+  const onSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr(null);
+    const errs = validate();
+    setFieldErrors(errs);
+    setTouched({ organizationName: true, fullName: true, email: true, password: true });
+    if (Object.keys(errs).length) {
+      setErr("Please fix the highlighted fields.");
+      return;
+    }
+    setLoading(true);
+    try {
+      await register({
+        organizationName: form.organizationName.trim(),
+        fullName: form.fullName.trim(),
+        email: form.email.trim(),
+        password: form.password,
+      });
+      router.push("/dashboard");
+    } catch (ex: any) {
+      const data = ex?.data;
+      const details = Array.isArray(data?.details) ? data.details : [];
+      if (details.length) {
+        const fe: Partial<Record<keyof Form, string>> = {};
+        for (const d of details) if (d?.field) fe[d.field as keyof Form] = d.message || "Invalid value";
+        setFieldErrors(fe);
+        setTouched({ organizationName: true, fullName: true, email: true, password: true });
+        setErr(data?.error || "Please fix the highlighted fields.");
+      } else {
+        const msg = ex?.message || "Registration failed. Please try again.";
+        setErr(msg);
+        if (/email/i.test(msg)) setFieldErrors(fe => ({ ...fe, email: msg }));
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex items-center justify-center p-6 sm:p-10">
+      <div className="w-full max-w-lg card p-8">
+        <div className="mb-6"><div className="text-sm font-medium text-teal-700 mb-2">NEXUS AI</div><h1 className="text-2xl font-semibold">Create your workspace</h1><p className="text-sm text-slate-500 mt-1">Set up your organization and owner account</p></div>
+        <form className="grid sm:grid-cols-2 gap-4" onSubmit={onSubmit} noValidate>
+          <div className="sm:col-span-2">
+            <label className="label" htmlFor="organizationName">Organization name</label>
+            <input id="organizationName" className={inputClass("organizationName")} value={form.organizationName} onChange={set("organizationName")} onBlur={onBlur("organizationName")} autoComplete="organization" aria-invalid={!!fieldErrors.organizationName} />
+            {touched.organizationName && fieldErrors.organizationName && <p className="mt-1 text-sm text-red-600">{fieldErrors.organizationName}</p>}
+          </div>
+          <div>
+            <label className="label" htmlFor="fullName">Full name</label>
+            <input id="fullName" className={inputClass("fullName")} value={form.fullName} onChange={set("fullName")} onBlur={onBlur("fullName")} autoComplete="name" aria-invalid={!!fieldErrors.fullName} />
+            {touched.fullName && fieldErrors.fullName && <p className="mt-1 text-sm text-red-600">{fieldErrors.fullName}</p>}
+          </div>
+          <div>
+            <label className="label" htmlFor="email">Work email</label>
+            <input id="email" className={inputClass("email")} type="email" value={form.email} onChange={set("email")} onBlur={onBlur("email")} autoComplete="email" aria-invalid={!!fieldErrors.email} />
+            {touched.email && fieldErrors.email && <p className="mt-1 text-sm text-red-600">{fieldErrors.email}</p>}
+          </div>
+          <div className="sm:col-span-2">
+            <label className="label" htmlFor="password">Password</label>
+            <div className="relative">
+              <input id="password" className={inputClass("password", "pr-20")} type={showPassword ? "text" : "password"} value={form.password} onChange={set("password")} onBlur={onBlur("password")} autoComplete="new-password" aria-invalid={!!fieldErrors.password} />
+              <button type="button" className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900" onClick={() => setShowPassword(v => !v)} aria-label={showPassword ? "Hide password" : "Show password"}>
+                {showPassword ? "Hide" : "Show"}
+              </button>
+            </div>
+            {touched.password && fieldErrors.password
+              ? <p className="mt-1 text-sm text-red-600">{fieldErrors.password}</p>
+              : <p className="text-xs text-slate-500 mt-1">Use a strong password (at least 10 characters).</p>}
+          </div>
+          {err && <div className="sm:col-span-2 rounded-lg bg-red-50 text-red-700 text-sm px-3 py-2 border border-red-200">{err}</div>}
+          <div className="sm:col-span-2 flex items-center gap-3 pt-2"><button className="btn-primary flex-1" disabled={loading}>{loading ? "Creating…" : "Create workspace"}</button><Link href="/login" className="btn-secondary">Sign in</Link></div>
+        </form>
+      </div>
+    </div>
+  );
+}

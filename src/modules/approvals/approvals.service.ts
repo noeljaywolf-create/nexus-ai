@@ -1,0 +1,232 @@
+import type pg from "pg";
+import { withTenantTransaction } from "../../db.js";
+import { badRequest, notFound } from "../../errors.js";
+import { recordAudit } from "../audit/audit.service.js";
+import type { ActionMode, AutomationPolicyInput, CreateApprovalRequestInput, EvaluateActionInput, RiskLevel } from "./approvals.schemas.js";
+
+export interface AutomationPolicy {
+  actionRules: Record<string, { mode: ActionMode; spendCapCents?: number; note?: string }>;
+  approvalSpendThresholdCents: number;
+  autoPublishContent: boolean;
+  autoSendBroadcasts: boolean;
+  autoManageAds: boolean;
+  updatedAt: string | null;
+}
+
+export interface ApprovalRequestDto {
+  id: string;
+  actionType: string;
+  riskLevel: RiskLevel;
+  status: string;
+  title: string;
+  reason: string | null;
+  resourceType: string | null;
+  resourceId: string | null;
+  payload: Record<string, unknown>;
+  result: Record<string, unknown> | null;
+  requestedByUserId: string | null;
+  requestedBySource: string;
+  decidedByUserId: string | null;
+  decisionReason: string | null;
+  decidedAt: string | null;
+  executedAt: string | null;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const IMPORTANT_ACTIONS = new Set([
+  "content.publish",
+  "content.schedule", // treated as important by default unless policy allows
+  "campaign.broadcast",
+  "ads.create",
+  "ads.manage",
+  "ads.budget_change",
+]);
+
+function defaultRisk(actionType: string, spendCents?: number): RiskLevel {
+  if (actionType.startsWith("ads.") || (spendCents ?? 0) > 0) return spendCents && spendCents >= 10000 ? "critical" : "high";
+  if (IMPORTANT_ACTIONS.has(actionType)) return "high";
+  if (actionType.includes("broadcast") || actionType.includes("publish")) return "high";
+  if (actionType.startsWith("content.")) return "medium";
+  return "low";
+}
+
+function toPolicy(row: any): AutomationPolicy {
+  return {
+    actionRules: (row?.action_rules as any) ?? {},
+    approvalSpendThresholdCents: Number(row?.approval_spend_threshold_cents ?? 0),
+    autoPublishContent: Boolean(row?.auto_publish_content),
+    autoSendBroadcasts: Boolean(row?.auto_send_broadcasts),
+    autoManageAds: Boolean(row?.auto_manage_ads),
+    updatedAt: row?.updated_at ? (row.updated_at as Date).toISOString() : null,
+  };
+}
+
+function toApproval(row: any): ApprovalRequestDto {
+  return {
+    id: row.id,
+    actionType: row.action_type,
+    riskLevel: row.risk_level,
+    status: row.status,
+    title: row.title,
+    reason: row.reason ?? null,
+    resourceType: row.resource_type ?? null,
+    resourceId: row.resource_id ?? null,
+    payload: (row.payload as Record<string, unknown>) ?? {},
+    result: (row.result as Record<string, unknown> | null) ?? null,
+    requestedByUserId: row.requested_by_user_id ?? null,
+    requestedBySource: row.requested_by_source,
+    decidedByUserId: row.decided_by_user_id ?? null,
+    decisionReason: row.decision_reason ?? null,
+    decidedAt: row.decided_at ? (row.decided_at as Date).toISOString() : null,
+    executedAt: row.executed_at ? (row.executed_at as Date).toISOString() : null,
+    expiresAt: row.expires_at ? (row.expires_at as Date).toISOString() : null,
+    createdAt: (row.created_at as Date).toISOString(),
+    updatedAt: (row.updated_at as Date).toISOString(),
+  };
+}
+
+async function getAutomationPolicyWithClient(client: pg.PoolClient, organizationId: string): Promise<AutomationPolicy> {
+  const { rows } = await client.query(`SELECT * FROM automation_policies WHERE organization_id = $1`, [organizationId]);
+  if (!rows[0]) {
+    return { actionRules: {}, approvalSpendThresholdCents: 0, autoPublishContent: false, autoSendBroadcasts: false, autoManageAds: false, updatedAt: null };
+  }
+  return toPolicy(rows[0]);
+}
+
+export async function getAutomationPolicy(organizationId: string, userId: string | null): Promise<AutomationPolicy> {
+  return withTenantTransaction(organizationId, userId, async (client) => getAutomationPolicyWithClient(client, organizationId));
+}
+
+export async function upsertAutomationPolicy(organizationId: string, userId: string, input: AutomationPolicyInput): Promise<AutomationPolicy> {
+  return withTenantTransaction(organizationId, userId, async (client) => {
+    const { rows } = await client.query(
+      `INSERT INTO automation_policies (organization_id, action_rules, approval_spend_threshold_cents, auto_publish_content, auto_send_broadcasts, auto_manage_ads, updated_at)
+       VALUES ($1,$2::jsonb,$3,$4,$5,$6,now())
+       ON CONFLICT (organization_id) DO UPDATE SET
+         action_rules = EXCLUDED.action_rules,
+         approval_spend_threshold_cents = EXCLUDED.approval_spend_threshold_cents,
+         auto_publish_content = EXCLUDED.auto_publish_content,
+         auto_send_broadcasts = EXCLUDED.auto_send_broadcasts,
+         auto_manage_ads = EXCLUDED.auto_manage_ads,
+         updated_at = now()
+       RETURNING *`,
+      [organizationId, JSON.stringify(input.actionRules ?? {}), input.approvalSpendThresholdCents ?? 0, input.autoPublishContent ?? false, input.autoSendBroadcasts ?? false, input.autoManageAds ?? false],
+    );
+    await recordAudit({ organizationId, actorUserId: userId, action: "automation_policy.updated", resourceType: "automation_policy", resourceId: organizationId, metadata: { autoPublishContent: input.autoPublishContent, autoSendBroadcasts: input.autoSendBroadcasts, autoManageAds: input.autoManageAds } }, client);
+    return toPolicy(rows[0]);
+  });
+}
+
+export interface PolicyDecision {
+  decision: "allow" | "require_approval" | "blocked";
+  riskLevel: RiskLevel;
+  reason: string;
+  policy: AutomationPolicy;
+}
+
+export function evaluateActionWithPolicy(policy: AutomationPolicy, input: EvaluateActionInput): PolicyDecision {
+  const actionType = input.actionType;
+  const spend = input.spendCents ?? 0;
+  const risk = input.riskLevel ?? defaultRisk(actionType, spend);
+  const rule = policy.actionRules[actionType];
+
+  if (rule?.mode === "blocked") return { decision: "blocked", riskLevel: risk, reason: rule.note ?? "Blocked by automation policy.", policy };
+  if (rule?.mode === "approval") return { decision: "require_approval", riskLevel: risk, reason: rule.note ?? "Approval required by automation policy.", policy };
+  if (rule?.mode === "auto") {
+    if (spend > 0 && policy.approvalSpendThresholdCents > 0 && spend > policy.approvalSpendThresholdCents) {
+      return { decision: "require_approval", riskLevel: risk, reason: `Spend ${spend} cents exceeds approval threshold.`, policy };
+    }
+    return { decision: "allow", riskLevel: risk, reason: "Allowed by automation policy.", policy };
+  }
+
+  if (actionType === "content.publish" || actionType === "content.schedule") {
+    if (policy.autoPublishContent) return { decision: "allow", riskLevel: risk, reason: "Content publishing allowed by policy.", policy };
+    return { decision: "require_approval", riskLevel: risk, reason: "Publishing/scheduling content requires approval by default.", policy };
+  }
+  if (actionType === "campaign.broadcast") {
+    if (policy.autoSendBroadcasts) return { decision: "allow", riskLevel: risk, reason: "Broadcasts allowed by policy.", policy };
+    return { decision: "require_approval", riskLevel: risk, reason: "Broadcast/bulk messaging requires approval by default.", policy };
+  }
+  if (actionType.startsWith("ads.")) {
+    if (policy.autoManageAds && spend <= policy.approvalSpendThresholdCents) return { decision: "allow", riskLevel: risk, reason: "Ad action within auto-manage policy and threshold.", policy };
+    return { decision: "require_approval", riskLevel: risk, reason: "Ad creation/management or spend changes require approval.", policy };
+  }
+  if (spend > 0 && policy.approvalSpendThresholdCents > 0 && spend > policy.approvalSpendThresholdCents) {
+    return { decision: "require_approval", riskLevel: risk, reason: "Spend exceeds approval threshold.", policy };
+  }
+  if (risk === "high" || risk === "critical") return { decision: "require_approval", riskLevel: risk, reason: "High-risk action requires approval.", policy };
+  return { decision: "allow", riskLevel: risk, reason: "Low/medium-risk action allowed by default.", policy };
+}
+
+export async function evaluateAction(organizationId: string, userId: string | null, input: EvaluateActionInput, client?: pg.PoolClient): Promise<PolicyDecision> {
+  if (client) {
+    const policy = await getAutomationPolicyWithClient(client, organizationId);
+    return evaluateActionWithPolicy(policy, input);
+  }
+  const policy = await getAutomationPolicy(organizationId, userId);
+  return evaluateActionWithPolicy(policy, input);
+}
+
+export async function createApprovalRequest(organizationId: string, userId: string | null, input: CreateApprovalRequestInput, client?: pg.PoolClient): Promise<ApprovalRequestDto> {
+  const run = async (c: pg.PoolClient) => {
+    const { rows } = await c.query(
+      `INSERT INTO approval_requests (organization_id, action_type, risk_level, title, reason, resource_type, resource_id, payload, requested_by_user_id, requested_by_source)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10) RETURNING *`,
+      [organizationId, input.actionType, input.riskLevel, input.title, input.reason ?? null, input.resourceType ?? null, input.resourceId ?? null, JSON.stringify(input.payload ?? {}), userId, input.requestedBySource ?? "ai"],
+    );
+    const req = toApproval(rows[0]);
+    await recordAudit({ organizationId, actorUserId: userId, action: "approval.requested", resourceType: "approval_request", resourceId: req.id, metadata: { actionType: req.actionType, riskLevel: req.riskLevel, requestedBySource: req.requestedBySource } }, c);
+    return req;
+  };
+  if (client) return run(client);
+  return withTenantTransaction(organizationId, userId, run);
+}
+
+export async function listApprovalRequests(organizationId: string, userId: string | null, status?: string, limit = 20, offset = 0): Promise<{ requests: ApprovalRequestDto[]; total: number }> {
+  return withTenantTransaction(organizationId, userId, async (client) => {
+    const params: unknown[] = [];
+    let where = "";
+    if (status) { params.push(status); where = `WHERE status = $1`; }
+    const count = await client.query(`SELECT count(*)::int AS total FROM approval_requests ${where}`, params);
+    params.push(limit, offset);
+    const { rows } = await client.query(`SELECT * FROM approval_requests ${where} ORDER BY created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
+    return { requests: rows.map(toApproval), total: count.rows[0].total as number };
+  });
+}
+
+export async function getApprovalRequest(organizationId: string, userId: string | null, id: string): Promise<ApprovalRequestDto> {
+  return withTenantTransaction(organizationId, userId, async (client) => {
+    const { rows } = await client.query(`SELECT * FROM approval_requests WHERE id = $1`, [id]);
+    if (!rows[0]) throw notFound("Approval request not found");
+    return toApproval(rows[0]);
+  });
+}
+
+export async function decideApprovalRequest(organizationId: string, userId: string, id: string, approve: boolean, reason?: string): Promise<ApprovalRequestDto> {
+  return withTenantTransaction(organizationId, userId, async (client) => {
+    const cur = await client.query(`SELECT * FROM approval_requests WHERE id = $1 FOR UPDATE`, [id]);
+    if (!cur.rows[0]) throw notFound("Approval request not found");
+    if (cur.rows[0].status !== "pending") throw badRequest(`Approval request is ${cur.rows[0].status}, cannot decide`);
+    const next = approve ? "approved" : "rejected";
+    const { rows } = await client.query(
+      `UPDATE approval_requests SET status=$2, decided_by_user_id=$3, decision_reason=$4, decided_at=now(), updated_at=now() WHERE id=$1 RETURNING *`,
+      [id, next, userId, reason ?? null],
+    );
+    const req = toApproval(rows[0]);
+    await recordAudit({ organizationId, actorUserId: userId, action: approve ? "approval.approved" : "approval.rejected", resourceType: "approval_request", resourceId: id, metadata: { actionType: req.actionType, reason: reason ?? null } }, client);
+    return req;
+  });
+}
+
+export async function markApprovalExecuted(organizationId: string, userId: string | null, id: string, result: Record<string, unknown>, failed = false): Promise<ApprovalRequestDto> {
+  return withTenantTransaction(organizationId, userId, async (client) => {
+    const { rows } = await client.query(
+      `UPDATE approval_requests SET status=$2, result=$3::jsonb, executed_at=now(), updated_at=now() WHERE id=$1 RETURNING *`,
+      [id, failed ? "failed" : "executed", JSON.stringify(result)],
+    );
+    if (!rows[0]) throw notFound("Approval request not found");
+    return toApproval(rows[0]);
+  });
+}

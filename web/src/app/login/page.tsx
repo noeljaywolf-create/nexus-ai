@@ -1,0 +1,133 @@
+"use client";
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useAuth } from "@/lib/auth";
+
+export default function LoginPage() {
+  const { login } = useAuth();
+  const router = useRouter();
+  const search = useSearchParams();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (search.get("expired") === "1") setInfo("Your session expired. Please sign in again.");
+  }, [search]);
+
+  const validate = () => {
+    const errs: Record<string, string> = {};
+    if (!email.trim()) errs.email = "Email is required";
+    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errs.email = "Enter a valid email address";
+    if (!password) errs.password = "Password is required";
+    return errs;
+  };
+
+  const inputClass = (name: string, extra = "") => {
+    const bad = (touched[name] || err) && fieldErrors[name];
+    return `input ${bad ? "border-red-500 bg-red-50 focus:ring-red-200" : ""} ${extra}`.trim();
+  };
+
+  const onSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr(null);
+    const errs = validate();
+    setFieldErrors(errs);
+    setTouched({ email: true, password: true });
+    if (Object.keys(errs).length) {
+      setErr("Please fix the highlighted fields.");
+      return;
+    }
+    setLoading(true);
+    try {
+      await login(email.trim(), password);
+      router.push("/dashboard");
+    } catch (ex: any) {
+      const data = ex?.data;
+      const details = Array.isArray(data?.details) ? data.details : [];
+      if (details.length) {
+        const fe: Record<string, string> = {};
+        for (const d of details) if (d?.field) fe[d.field] = d.message || "Invalid value";
+        setFieldErrors(fe);
+        setTouched({ email: true, password: true });
+        setErr(data?.error || "Please fix the highlighted fields.");
+      } else {
+        setErr(ex?.message || "Unable to sign in. Check your credentials and try again.");
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen grid lg:grid-cols-2">
+      <div className="hidden lg:flex flex-col justify-between p-12 bg-slate-950 text-white">
+        <div>
+          <div className="text-2xl font-semibold tracking-tight">NEXUS <span className="text-teal-300">AI</span></div>
+          <p className="mt-4 max-w-md text-slate-300">One platform to run conversations, marketing, approvals, and growth — with AI that asks before important decisions.</p>
+        </div>
+        <div className="grid grid-cols-2 gap-4 text-sm text-slate-300">
+          <div className="rounded-xl border border-white/10 bg-white/5 p-4"><div className="text-white font-medium">Unified Inbox</div><div>WhatsApp & Meta channels with AI assist.</div></div>
+          <div className="rounded-xl border border-white/10 bg-white/5 p-4"><div className="text-white font-medium">Approvals</div><div>Autonomous where safe, approval-gated where it matters.</div></div>
+          <div className="rounded-xl border border-white/10 bg-white/5 p-4"><div className="text-white font-medium">Campaigns & ROI</div><div>Broadcasts, tracking, orders, and attribution.</div></div>
+          <div className="rounded-xl border border-white/10 bg-white/5 p-4"><div className="text-white font-medium">Content & Ads</div><div>Plan, schedule, and manage with control.</div></div>
+        </div>
+      </div>
+      <div className="flex items-center justify-center p-6 sm:p-10">
+        <div className="w-full max-w-md card p-8">
+          <div className="mb-6"><h1 className="text-2xl font-semibold">Sign in</h1><p className="text-sm text-slate-500 mt-1">Access your NEXUS AI workspace</p></div>
+          <form className="space-y-4" onSubmit={onSubmit} noValidate>
+            <div>
+              <label className="label" htmlFor="email">Email</label>
+              <input
+                id="email"
+                className={inputClass("email")}
+                type="email"
+                autoComplete="email"
+                value={email}
+                onChange={(e) => { setEmail(e.target.value); if (fieldErrors.email) setFieldErrors(f => ({ ...f, email: "" })); }}
+                onBlur={() => { setTouched(t => ({ ...t, email: true })); setFieldErrors(validate()); }}
+                aria-invalid={!!fieldErrors.email}
+              />
+              {touched.email && fieldErrors.email && <p className="mt-1 text-sm text-red-600">{fieldErrors.email}</p>}
+            </div>
+            <div>
+              <label className="label" htmlFor="password">Password</label>
+              <div className="relative">
+                <input
+                  id="password"
+                  className={inputClass("password", "pr-20")}
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => { setPassword(e.target.value); if (fieldErrors.password) setFieldErrors(f => ({ ...f, password: "" })); }}
+                  onBlur={() => { setTouched(t => ({ ...t, password: true })); setFieldErrors(validate()); }}
+                  aria-invalid={!!fieldErrors.password}
+                />
+                <button
+                  type="button"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                  onClick={() => setShowPassword(v => !v)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                >
+                  {showPassword ? "Hide" : "Show"}
+                </button>
+              </div>
+              {touched.password && fieldErrors.password && <p className="mt-1 text-sm text-red-600">{fieldErrors.password}</p>}
+            </div>
+            {info && <div className="rounded-lg bg-amber-50 text-amber-800 text-sm px-3 py-2 border border-amber-200">{info}</div>}
+            {err && <div className="rounded-lg bg-red-50 text-red-700 text-sm px-3 py-2 border border-red-200">{err}</div>}
+            <button className="btn-primary w-full" disabled={loading}>{loading ? "Signing in…" : "Sign in"}</button>
+          </form>
+          <p className="text-sm text-slate-500 mt-6">New to NEXUS AI? <Link href="/register" className="text-teal-700 font-medium hover:underline">Create a workspace</Link></p>
+        </div>
+      </div>
+    </div>
+  );
+}

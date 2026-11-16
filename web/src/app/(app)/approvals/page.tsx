@@ -1,0 +1,141 @@
+"use client";
+import { useEffect, useMemo, useState } from "react";
+import { api } from "@/lib/api";
+
+function explain(r: any) {
+  const risk = r.riskLevel || r.risk_level || "medium";
+  const src = r.requestedBySource || "ai";
+  const preview = r.payload?.preview;
+  const impact: string[] = [];
+  if (preview?.recipientCount != null) impact.push(`Will reach ~${preview.recipientCount} eligible recipient(s)${preview.skippedCount ? ` (${preview.skippedCount} skipped by consent/eligibility).` : "."}`);
+  if (r.actionType === "content.publish" || r.actionType === "content.schedule") impact.push("Publishes/schedules content to the selected channel and audience.");
+  if (String(r.actionType || "").startsWith("ads.")) impact.push("May create/manage ads or change spend/delivery within connected accounts.");
+  if (!impact.length) impact.push("Executes the proposed action within the system and connected services (where enabled).");
+  const why = r.reason || (risk === "high" || risk === "critical" ? "High-impact or risky action requires human approval by policy." : "Policy requires approval for this action.");
+  const checks = [
+    `Risk assessed as ${String(risk).toUpperCase()}.`,
+    `Requested by ${src} and recorded for audit.`,
+    preview ? "Pre-execution preview/simulation available (recipients/eligibility/notes)." : "No pre-execution preview attached; review payload before approving.",
+    r.actionType === "campaign.broadcast" ? "Consent/opt-out and eligibility enforced at execution time." : "Policy and permissions enforced at execution time.",
+  ];
+  const onApprove = r.actionType === "campaign.broadcast"
+    ? "Approve & execute will queue eligible messages (or create execution per policy). Delivery depends on provider/template status."
+    : "Approve & execute will perform the action now (or per policy) and record the outcome.";
+  return { why, impact, checks, onApprove };
+}
+
+export default function ApprovalsPage() {
+  const [items, setItems] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [msg, setMsg] = useState<string|null>(null);
+  const [err, setErr] = useState<string|null>(null);
+  const [filter, setFilter] = useState("all");
+
+  const load = async () => {
+    setLoading(true); setErr(null);
+    try { const res = await api("/approvals?limit=100"); setItems(res.requests || res.items || []); }
+    catch(e:any){ setErr(e.message); } finally { setLoading(false); }
+  };
+  useEffect(()=>{ load(); }, []);
+
+  const act = async (id:string, kind:"approve"|"reject") => {
+    setMsg(null); setErr(null);
+    try { await api(`/approvals/${id}/${kind}`, { method:"POST", body: JSON.stringify({}) }); setMsg(`Request ${kind}d${kind==='approve' ? ' and executed (if applicable)' : ''}.`); await load(); }
+    catch(e:any){ setErr(e.message); }
+  };
+
+  const shown = useMemo(() => filter === "all" ? items : items.filter((r:any)=> (filter === "pending" ? r.status === "pending" : r.status !== "pending")), [items, filter]);
+  const pendingCount = items.filter((r:any)=>r.status === "pending").length;
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">Governed approvals</h1>
+          <p className="text-sm text-slate-500 mt-1">Autonomous where safe, accountable where it matters. Important actions are previewed, explainable, and fully audited — you approve, reject, or let policy decide.</p>
+        </div>
+        <div className="flex gap-2 items-center">
+          <select className="input w-40" value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All</option><option value="pending">Pending</option><option value="decided">Decided</option></select>
+          <button className="btn-secondary" onClick={load}>Refresh</button>
+        </div>
+      </div>
+
+      <div className="grid sm:grid-cols-3 gap-3">
+        <div className="card p-4 bg-amber-50"><div className="text-sm text-slate-600">Pending decisions</div><div className="text-2xl font-semibold">{pendingCount}</div><div className="text-xs text-slate-500 mt-1">Awaiting human mandate</div></div>
+        <div className="card p-4 bg-emerald-50"><div className="text-sm text-slate-600">Executed/approved</div><div className="text-2xl font-semibold">{items.filter((r:any)=>r.status==='executed'||r.status==='approved').length}</div><div className="text-xs text-slate-500 mt-1">Authorized actions</div></div>
+        <div className="card p-4 bg-slate-50"><div className="text-sm text-slate-600">Trust trail</div><div className="text-2xl font-semibold">{items.length}</div><div className="text-xs text-slate-500 mt-1">Auditable requests (recent)</div></div>
+      </div>
+
+      {msg && <div className="card p-3 bg-emerald-50 text-emerald-800 text-sm border-emerald-200">{msg}</div>}
+      {err && <div className="card p-3 bg-rose-50 text-rose-800 text-sm border-rose-200">{err}</div>}
+
+      <div className="grid gap-4">
+        {loading && <div className="card p-6 text-slate-500">Loading approvals…</div>}
+        {!loading && shown.length===0 && <div className="card p-8 text-center"><div className="font-medium">No approval requests</div><div className="text-sm text-slate-500 mt-1">When the AI or an operator proposes an important action (broadcasts, publishing, ads/spend), it appears here with preview, impact, and rationale.</div></div>}
+        {shown.map((r:any)=> {
+          const x = explain(r);
+          const preview = r.payload?.preview;
+          return (
+          <div key={r.id} className="card p-5">
+            <div className="flex flex-col xl:flex-row xl:items-start xl:justify-between gap-4">
+              <div className="min-w-0 flex-1 space-y-3">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="font-semibold">{r.title}</h3>
+                  <span className={`badge ${r.status==='pending'?'bg-amber-100 text-amber-700':r.status==='approved'||r.status==='executed'?'bg-emerald-100 text-emerald-700':r.status==='rejected'?'bg-rose-100 text-rose-700':'bg-slate-100 text-slate-700'}`}>{r.status}</span>
+                  <span className="badge bg-slate-100 text-slate-700">{r.riskLevel || r.risk_level || 'risk'}</span>
+                  <span className="badge bg-teal-50 text-teal-700 border border-teal-200">{r.actionType}</span>
+                  <span className="badge bg-indigo-50 text-indigo-700 border border-indigo-200">source: {r.requestedBySource || '—'}</span>
+                </div>
+
+                <div className="grid md:grid-cols-2 gap-3">
+                  <div className="rounded-xl border bg-white p-3">
+                    <div className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-1">Why approval is needed</div>
+                    <p className="text-sm text-slate-700">{x.why}</p>
+                  </div>
+                  <div className="rounded-xl border bg-white p-3">
+                    <div className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-1">Expected impact</div>
+                    <ul className="text-sm text-slate-700 list-disc pl-5 space-y-1">{x.impact.map((t,i)=><li key={i}>{t}</li>)}</ul>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border bg-slate-50 p-3">
+                  <div className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-1">Checks & safeguards</div>
+                  <ul className="text-sm text-slate-600 list-disc pl-5 space-y-1">{x.checks.map((t,i)=><li key={i}>{t}</li>)}</ul>
+                  <div className="text-xs text-slate-500 mt-2"><span className="font-medium text-slate-700">On approve:</span> {x.onApprove}</div>
+                </div>
+
+                {preview && (
+                  <div className="rounded-xl border bg-white p-3 text-sm">
+                    <div className="font-medium text-slate-800 mb-1">Simulation / preview</div>
+                    <div className="text-slate-600">Recipients: <b>{preview.recipientCount ?? '—'}</b> · Skipped: <b>{preview.skippedCount ?? 0}</b> · Channel: {preview.channel || r.payload?.channel || '—'}</div>
+                    {preview.template && <div className="text-slate-600">Template: {preview.template.name} ({preview.template.languageCode})</div>}
+                    {Array.isArray(preview.notes) && <ul className="mt-2 list-disc pl-5 text-xs text-slate-500 space-y-1">{preview.notes.map((n:string,i:number)=><li key={i}>{n}</li>)}</ul>}
+                  </div>
+                )}
+
+                <details className="text-xs text-slate-500">
+                  <summary className="cursor-pointer hover:text-slate-700">Audit details & payload</summary>
+                  <div className="mt-2 grid sm:grid-cols-2 gap-2">
+                    <div><span className="font-medium text-slate-700">Resource:</span> {r.resourceType || '—'} {r.resourceId ? `· ${String(r.resourceId).slice(0,8)}`:''}</div>
+                    <div><span className="font-medium text-slate-700">Created:</span> {r.createdAt ? new Date(r.createdAt).toLocaleString() : '—'}</div>
+                    <div><span className="font-medium text-slate-700">Decided:</span> {r.decidedAt ? new Date(r.decidedAt).toLocaleString() : '—'} {r.decisionReason ? `· ${r.decisionReason}`:''}</div>
+                    <div><span className="font-medium text-slate-700">Executed:</span> {r.executedAt ? new Date(r.executedAt).toLocaleString() : '—'}</div>
+                  </div>
+                  {r.result && <pre className="mt-2 bg-slate-950 text-slate-100 rounded-xl p-3 overflow-auto max-h-48">{JSON.stringify(r.result, null, 2)}</pre>}
+                  {r.payload && <pre className="mt-2 bg-slate-100 text-slate-800 rounded-xl p-3 overflow-auto max-h-48">{JSON.stringify(r.payload, null, 2)}</pre>}
+                </details>
+              </div>
+
+              <div className="flex xl:flex-col gap-2 shrink-0">
+                {r.status === 'pending' ? (<>
+                  <button className="btn-primary" onClick={()=>act(r.id,'approve')}>Approve & execute</button>
+                  <button className="btn-secondary" onClick={()=>act(r.id,'reject')}>Reject</button>
+                </>) : <div className="text-sm text-slate-500 px-2 py-1">{r.status==='executed' ? 'Executed & recorded' : r.status==='approved' ? 'Approved' : r.status==='rejected' ? 'Rejected' : 'No actions available'}</div>}
+              </div>
+            </div>
+          </div>
+        );})}
+      </div>
+    </div>
+  );
+}
