@@ -1,8 +1,43 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 
 const API_SCOPES = ["campaigns:read","campaigns:write","conversations:read","conversations:write","contacts:read","tracking:write","inventory:read","inventory:manage"];
+const providerKeyLinks: Record<string, { label: string; href: string }> = {
+  openai: { label: "OpenAI API key", href: "https://platform.openai.com/api-keys" },
+  anthropic: { label: "Anthropic API key", href: "https://console.anthropic.com/settings/keys" },
+  gemini: { label: "Gemini API key", href: "https://aistudio.google.com/app/apikey" },
+};
+
+type SimpleProfile = { about: string; hours: string; policies: string; preset: string };
+const PRESETS: Record<string, { label: string; about: string; hours: string; policies: string }> = {
+  general: { label: "General business", about: "We help customers with our products and services and aim to respond clearly and quickly.", hours: "Message us here anytime. Tell us what you need and the best way to reach you; we usually reply during business hours.", policies: "We answer honestly and do not guess prices, stock, or availability. For refunds, complaints, or anything sensitive, we connect you with a person." },
+  retail: { label: "Shop / retail", about: "We sell products and can help with product questions, availability, pricing, and orders.", hours: "Message us with what you’re looking for (product, size/quantity, and timing). We’ll help as soon as possible.", policies: "We confirm price and availability before promising. Order changes, returns, and refunds are handled by a person." },
+  salon: { label: "Salon / appointments", about: "We offer salon/beauty services and can help with services, guidance, and booking requests.", hours: "Share the service you want and your preferred date/time. We’ll confirm availability and next steps.", policies: "Bookings, cancellations, and final pricing are confirmed by our team. We don’t guess availability." },
+  services: { label: "Professional services", about: "We provide professional services and can explain options, next steps, and how to get started.", hours: "Tell us what you need and how to contact you. We’ll follow up promptly.", policies: "We provide general guidance (not guarantees). Quotes, contracts, complaints, or sensitive issues are handled by a person." },
+};
+
+function splitKnowledge(knowledge: string | null | undefined): SimpleProfile {
+  const text = (knowledge || "").trim();
+  if (!text) return { about: "", hours: "", policies: "", preset: "general" };
+  const get = (label: string) => {
+    const re = new RegExp(`${label}\\s*:\\s*([\\s\\S]*?)(?=\\n\\s*[A-Z][^\\n:]{0,40}:\\s*|$)`, "i");
+    const m = text.match(re);
+    return m ? m[1].trim() : "";
+  };
+  const about = get("About the business") || get("About") || "";
+  const hours = get("Hours & contact") || get("Hours") || get("Contact") || "";
+  const policies = get("Key policies") || get("Policies") || "";
+  if (about || hours || policies) return { about, hours, policies, preset: "general" };
+  return { about: text, hours: "", policies: "", preset: "general" };
+}
+function composeKnowledge(p: SimpleProfile): string {
+  const parts: string[] = [];
+  if (p.about.trim()) parts.push(`About the business:\n${p.about.trim()}`);
+  if (p.hours.trim()) parts.push(`Hours & contact:\n${p.hours.trim()}`);
+  if (p.policies.trim()) parts.push(`Key policies:\n${p.policies.trim()}`);
+  return parts.join("\n\n").trim();
+}
 
 export default function SettingsPage() {
   const [policy, setPolicy] = useState<any>(null);
@@ -37,20 +72,40 @@ export default function SettingsPage() {
   const [newWa, setNewWa] = useState({ phoneNumberId: "", wabaId: "", displayPhone: "", accessToken: "" });
   const [showWaToken, setShowWaToken] = useState(false);
   const [newKey, setNewKey] = useState({ name: "", scopes: ["campaigns:read", "conversations:read"] as string[] });
+  // Simple setup (non-technical)
+  const [profile, setProfile] = useState<SimpleProfile>({ about: "", hours: "", policies: "", preset: "general" });
+  const [simpleMsg, setSimpleMsg] = useState<string | null>(null);
+  const [simpleErr, setSimpleErr] = useState<string | null>(null);
+  const [savingSimple, setSavingSimple] = useState(false);
+  const [localAi, setLocalAi] = useState<any>(null);
+  const [checkingLocal, setCheckingLocal] = useState(false);
+  const [showAdvancedAi, setShowAdvancedAi] = useState(false);
+  const [showAdvancedOps, setShowAdvancedOps] = useState(false);
+  const [waHealth, setWaHealth] = useState<any>(null);
+  const [waTemplates, setWaTemplates] = useState<any[]>([]);
+  const [waTplMsg, setWaTplMsg] = useState<string | null>(null);
+  const [waTplErr, setWaTplErr] = useState<string | null>(null);
+  const [newTpl, setNewTpl] = useState({ name: "", languageCode: "en_US", status: "unknown", category: "", bodyPreview: "", notes: "" });
+  const [savingTpl, setSavingTpl] = useState(false);
 
   const load = async () => {
     try { const r = await api("/automation/policy"); setPolicy(r.policy || r); } catch (e: any) { setErr(e.message); }
     try {
       const r = await api("/ai/config"); const cfg = r.config || r; setAi(cfg);
+      setProfile((p) => ({ ...splitKnowledge(cfg.knowledge), preset: p.preset || "general" }));
       const edits: Record<string, any> = {};
       for (const c of (cfg.capabilities || [])) edits[c.capability] = { provider: c.provider || "", model: c.model || "", baseUrl: c.baseUrl || "", enabled: c.enabled !== false, apiKey: "", clearApiKey: false, hasApiKey: !!c.hasApiKey, source: c.source };
       setCapEdits(edits);
     } catch (e: any) { setAiErr(e.message || "Could not load AI config (check permissions)."); }
     try { const r = await api("/channels/accounts"); setChannels(r.accounts || r.items || r || []); } catch { setChannels([]); }
     try { const r = await api("/whatsapp/accounts"); setWaAccounts(r.accounts || []); } catch { setWaAccounts([]); }
+    try { const r = await api("/whatsapp/health"); setWaHealth(r); } catch { setWaHealth(null); }
+    try { const r = await api("/whatsapp/templates?limit=100"); setWaTemplates(r.items || []); } catch { setWaTemplates([]); }
     try { const r = await api("/api-keys"); setApiKeys(r.apiKeys || r.keys || []); } catch { setApiKeys([]); }
   };
   useEffect(() => { load(); }, []);
+
+  const hasExternalOrLocalModel = useMemo(() => !!(ai?.provider && ai.provider !== "fallback") || (ai?.capabilities || []).some((c: any) => c.source === "configured" && c.provider && c.provider !== "fallback"), [ai]);
 
   const save = async () => {
     setErr(null); setMsg(null);
@@ -79,9 +134,9 @@ export default function SettingsPage() {
   };
 
   const runTest = async () => {
-    setTesting(true); setAiErr(null); setTestResult(null);
+    setTesting(true); setAiErr(null); setSimpleErr(null); setTestResult(null);
     try { const r = await api("/ai/test", { method: "POST", body: JSON.stringify({ message: testText }) }); setTestResult(r.decision || r); }
-    catch (e: any) { setAiErr(e.message || "Test failed"); }
+    catch (e: any) { const m = e.message || "Test failed"; setAiErr(m); setSimpleErr(m); }
     finally { setTesting(false); }
   };
 
@@ -101,9 +156,46 @@ export default function SettingsPage() {
       const edits: Record<string, any> = {};
       for (const c of (cfg.capabilities || [])) edits[c.capability] = { provider: c.provider || "", model: c.model || "", baseUrl: c.baseUrl || "", enabled: c.enabled !== false, apiKey: "", clearApiKey: false, hasApiKey: !!c.hasApiKey, source: c.source };
       setCapEdits(edits);
-      setCapMsg("AI provider routing saved. You can run different providers per capability (e.g. Ollama for chat, OpenAI for copy/images, Runway for video).");
+      setCapMsg("AI provider routing saved.");
     } catch (e: any) { setCapErr(e.message || "Failed to save capabilities"); }
     finally { setSavingCaps(false); }
+  };
+
+  const detectLocal = async () => {
+    setCheckingLocal(true);
+    try { const r = await api("/ai/local-availability"); setLocalAi(r); }
+    catch { setLocalAi({ ollama: { available: false, baseUrl: null, models: [] } }); }
+    finally { setCheckingLocal(false); }
+  };
+
+  const useOllama = async () => {
+    if (!localAi?.ollama?.available) return;
+    setSimpleErr(null); setSimpleMsg(null); setSavingSimple(true);
+    try {
+      const model = localAi.ollama.models?.[0] || "llama3.1";
+      const r = await api("/ai/config", { method: "PUT", body: JSON.stringify({ provider: "ollama", model, baseUrl: localAi.ollama.baseUrl, enabled: true, autoReply: ai?.autoReply ?? true }) });
+      setAi(r.config || r);
+      setSimpleMsg(`Local AI (Ollama) turned on with model "${model}". No external AI keys needed.`);
+    } catch (e: any) { setSimpleErr(e.message || "Could not enable local AI"); }
+    finally { setSavingSimple(false); }
+  };
+
+  const applyPreset = (key: string) => {
+    const p = PRESETS[key] || PRESETS.general;
+    setProfile({ preset: key, about: p.about, hours: p.hours, policies: p.policies });
+  };
+
+  const saveSimple = async () => {
+    setSimpleErr(null); setSimpleMsg(null); setSavingSimple(true);
+    try {
+      const knowledge = composeKnowledge(profile);
+      const systemPrompt = "You are a helpful, polite customer service assistant for this business. Use the business information provided. Never invent prices, stock, availability, policies, or commitments. If you are unsure, or the customer asks for a person, a refund, makes a complaint, or raises anything sensitive, respond with care and help connect them with a human.";
+      const payload: any = { enabled: ai?.enabled ?? true, autoReply: ai?.autoReply ?? true, knowledge: knowledge || null, systemPrompt };
+      const r = await api("/ai/config", { method: "PUT", body: JSON.stringify(payload) });
+      setAi(r.config || r);
+      setSimpleMsg("Saved. Your built-in agent can greet customers, answer basics using this info, collect details, and hand off to a person when needed — no external AI required.");
+    } catch (e: any) { setSimpleErr(e.message || "Could not save setup"); }
+    finally { setSavingSimple(false); }
   };
 
   const addChannel = async () => {
@@ -111,10 +203,15 @@ export default function SettingsPage() {
     if (!newCh.externalId.trim()) { setChErr("External/account ID is required."); return; }
     try {
       await api("/channels/accounts", { method: "POST", body: JSON.stringify({ channel: newCh.channel, name: newCh.name || undefined, externalId: newCh.externalId.trim(), status: newCh.status }) });
-      setChMsg("Channel/account record saved. Configure provider credentials/webhooks for live traffic.");
+      setChMsg("Channel/account saved.");
       setNewCh({ channel: "whatsapp", name: "", externalId: "", status: "active" });
       const r = await api("/channels/accounts"); setChannels(r.accounts || r.items || r || []);
     } catch (e: any) { setChErr(e.message || "Failed to connect channel/account"); }
+  };
+
+  const refreshWaMeta = async () => {
+    try { const h = await api("/whatsapp/health"); setWaHealth(h); } catch { /* ignore */ }
+    try { const t = await api("/whatsapp/templates?limit=100"); setWaTemplates(t.items || []); } catch { /* ignore */ }
   };
 
   const connectWhatsapp = async () => {
@@ -125,16 +222,36 @@ export default function SettingsPage() {
       if (newWa.wabaId.trim()) body.wabaId = newWa.wabaId.trim();
       if (newWa.displayPhone.trim()) body.displayPhone = newWa.displayPhone.trim();
       const r = await api("/whatsapp/accounts", { method: "POST", body: JSON.stringify(body) });
-      setWaMsg(`WhatsApp account connected${r?.account?.verified ? " and verified" : ""}. ${r?.account?.verified ? "" : "In live mode, account must be verified for sending; in log mode it can be used for testing."}`);
+      setWaMsg(`WhatsApp account connected${r?.account?.verified ? " and verified" : ""}.`);
       setNewWa({ phoneNumberId: "", wabaId: "", displayPhone: "", accessToken: "" });
       const w = await api("/whatsapp/accounts"); setWaAccounts(w.accounts || []);
-    } catch (e: any) { setWaErr(e?.data?.error || e?.message || "Failed to connect WhatsApp account. Check credentials/verification."); }
+      await refreshWaMeta();
+    } catch (e: any) { setWaErr(e?.data?.error || e?.message || "Could not connect WhatsApp account. Check the Phone Number ID and access token."); }
   };
 
   const removeWhatsapp = async (id: string) => {
     setWaErr(null); setWaMsg(null);
-    try { await api(`/whatsapp/accounts/${id}`, { method: "DELETE" }); setWaMsg("WhatsApp account removed."); setWaAccounts(await (async()=>{ const w=await api("/whatsapp/accounts"); return w.accounts||[]; })()); }
+    try { await api(`/whatsapp/accounts/${id}`, { method: "DELETE" }); setWaMsg("WhatsApp account removed."); const w = await api("/whatsapp/accounts"); setWaAccounts(w.accounts || []); await refreshWaMeta(); }
     catch (e: any) { setWaErr(e.message || "Failed to remove account"); }
+  };
+
+  const saveWaTemplate = async () => {
+    setWaTplErr(null); setWaTplMsg(null);
+    if (!newTpl.name.trim()) { setWaTplErr("Template name is required (lowercase, numbers, underscores)."); return; }
+    setSavingTpl(true);
+    try {
+      await api("/whatsapp/templates", { method: "POST", body: JSON.stringify({ name: newTpl.name.trim(), languageCode: newTpl.languageCode.trim() || "en_US", status: newTpl.status, category: newTpl.category.trim() || null, bodyPreview: newTpl.bodyPreview.trim() || null, notes: newTpl.notes.trim() || null, components: [] }) });
+      setWaTplMsg("Template saved. You can select it when sending from the Inbox.");
+      setNewTpl({ name: "", languageCode: "en_US", status: "unknown", category: "", bodyPreview: "", notes: "" });
+      const t = await api("/whatsapp/templates?limit=100"); setWaTemplates(t.items || []);
+    } catch (e: any) { setWaTplErr(e?.data?.error || e.message || "Failed to save template"); }
+    finally { setSavingTpl(false); }
+  };
+
+  const deleteWaTemplate = async (id: string) => {
+    setWaTplErr(null); setWaTplMsg(null);
+    try { await api(`/whatsapp/templates/${id}`, { method: "DELETE" }); setWaTplMsg("Template removed."); const t = await api("/whatsapp/templates?limit=100"); setWaTemplates(t.items || []); }
+    catch (e: any) { setWaTplErr(e?.data?.error || e.message || "Failed to delete template"); }
   };
 
   const toggleScope = (s: string) => setNewKey(k => ({ ...k, scopes: k.scopes.includes(s) ? k.scopes.filter(x => x !== s) : [...k.scopes, s] }));
@@ -161,136 +278,256 @@ export default function SettingsPage() {
 
   return (
     <div className="space-y-6 max-w-5xl">
-      <div><h1 className="text-2xl font-semibold">Settings, AI agent & connections</h1><p className="text-sm text-slate-500 mt-1">Configure your business constitution, governed autonomy, the AI agent, external AI/providers, and connections.</p></div>
+      <div>
+        <h1 className="text-2xl font-semibold">Settings</h1>
+        <p className="text-sm text-slate-500 mt-1">Get your customer service agent ready in plain language. The built-in agent works out of the box — external AI is optional.</p>
+      </div>
       {msg && <div className="card p-3 bg-emerald-50 text-emerald-800 text-sm border-emerald-200">{msg}</div>}
       {err && <div className="card p-3 bg-rose-50 text-rose-800 text-sm border-rose-200">{err}</div>}
 
-      <section className="card p-5 space-y-4 bg-gradient-to-br from-slate-50 to-teal-50/40">
-        <div className="flex items-start justify-between gap-3"><div><h2 className="font-semibold">Business constitution & governed autonomy</h2><p className="text-sm text-slate-500 mt-1">Define how the AI operates: goals, guardrails, and what it may do autonomously vs. what requires your mandate. NEXUS acts within these bounds and escalates important decisions.</p></div><span className="badge bg-teal-50 text-teal-700 border border-teal-200">Trust by design</span></div>
-        <div className="grid md:grid-cols-3 gap-3 text-sm">
-          <div className="rounded-xl border bg-white p-3"><div className="font-medium">Outcomes & intent</div><div className="text-slate-500 mt-1">Set goals (leads, bookings, revenue, response quality) and let the system plan actions toward them within policy.</div></div>
-          <div className="rounded-xl border bg-white p-3"><div className="font-medium">Guardrails</div><div className="text-slate-500 mt-1">Consent, brand voice, spend/risk limits, and approvals ensure actions stay safe, compliant, and reversible where possible.</div></div>
-          <div className="rounded-xl border bg-white p-3"><div className="font-medium">Explain & audit</div><div className="text-slate-500 mt-1">Important actions are previewed with expected impact and rationale; decisions and outcomes are recorded in the trust trail.</div></div>
+      {/* Simple, zero-config setup */}
+      <section id="setup" className="card p-5 space-y-4 border-teal-200 bg-gradient-to-br from-teal-50/60 to-white">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="font-semibold">Customer service agent - simple setup</h2>
+            <p className="text-sm text-slate-600 mt-1">Ready in a safe default mode with <b>no AI keys and no external AI subscription</b>. It can greet customers, answer using the business details and catalog context you provide, collect details, and hand off to a person when needed or uncertain. Add clear information below so it can help accurately.</p>
+            <div className="mt-2 text-xs text-slate-600"><span className="font-medium text-slate-800">Active mode:</span> {ai?.provider && ai.provider !== "fallback" ? <span>AI provider connected ({ai.provider}{ai?.model ? ` · ${ai.model}` : ""}). Replies are generated by the configured provider API.</span> : <span>Built-in assistant (no external AI). Replies are grounded in your saved business info and may ask for details or hand off when information is missing - it does not guess.</span>}</div>
+          </div>
+          <span className="badge bg-teal-100 text-teal-800 border border-teal-200">Safe default mode</span>
         </div>
-        <div className="rounded-xl border bg-white p-3 text-sm text-slate-600">
-          <div className="font-medium text-slate-800 mb-1">Autonomy posture (current)</div>
-          <ul className="list-disc pl-5 space-y-1">
-            <li>Routine, low-risk actions: <b>autonomous</b> (within policy).</li>
-            <li>Publishing, broadcasts, ads/spend, high-risk actions: <b>{policy?.autoPublishContent && policy?.autoSendBroadcasts && policy?.autoManageAds ? "can be autonomous if enabled" : "approval-gated by default"}</b> (configurable below).</li>
-            <li>Every important decision: <b>previewed, explainable, auditable</b> in Approvals.</li>
-          </ul>
+        {simpleMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{simpleMsg}</div>}
+        {simpleErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-sm px-3 py-2 border border-rose-200">{simpleErr}</div>}
+        <div className="grid sm:grid-cols-2 gap-3">
+          <label className="flex items-center gap-3 p-3 border rounded-xl bg-white"><input type="checkbox" checked={ai ? !!ai.enabled : true} onChange={e => setAi({ ...(ai || {}), enabled: e.target.checked })} /><div><div className="font-medium">Agent on</div><div className="text-xs text-slate-500">Let NEXUS help with customer messages.</div></div></label>
+          <label className="flex items-center gap-3 p-3 border rounded-xl bg-white"><input type="checkbox" checked={ai ? !!ai.autoReply : true} onChange={e => setAi({ ...(ai || {}), autoReply: e.target.checked })} /><div><div className="font-medium">Reply automatically (safe)</div><div className="text-xs text-slate-500">Send helpful replies when safe; hand off when unsure or for sensitive issues.</div></div></label>
         </div>
-      </section>
+        <div className="grid sm:grid-cols-3 gap-3 items-end">
+          <div className="sm:col-span-2">
+            <label className="label">Business type (quick preset)</label>
+            <select className="input" value={profile.preset} onChange={e => applyPreset(e.target.value)}>
+              {Object.entries(PRESETS).map(([k,v]) => <option key={k} value={k}>{v.label}</option>)}
+            </select>
+            <p className="text-xs text-slate-500 mt-1">Pick a preset to fill examples, then edit in your own words.</p>
+          </div>
+        </div>
+        <div className="grid gap-3">
+          <div><label className="label">What do you do? (products/services)</label><textarea className="input min-h-[90px] bg-white" value={profile.about} onChange={e => setProfile({ ...profile, about: e.target.value })} placeholder="Example: We offer products and services and can help with information, availability, and next steps." /></div>
+          <div><label className="label">Hours & how to reach you</label><textarea className="input min-h-[80px] bg-white" value={profile.hours} onChange={e => setProfile({ ...profile, hours: e.target.value })} placeholder="Example: Open Mon-Sat, 9:00-18:00 (local time). Message us here or share the best contact method." /></div>
+          <div><label className="label">Key policies (pricing, refunds, bookings, delivery, etc.)</label><textarea className="input min-h-[80px] bg-white" value={profile.policies} onChange={e => setProfile({ ...profile, policies: e.target.value })} placeholder="Example: We confirm availability and final pricing before committing. Refunds, complaints, and sensitive issues are handled by our team." /></div>
+        </div>
+        <div className="flex flex-wrap gap-2 items-center">
+          <button className="btn-primary" onClick={saveSimple} disabled={savingSimple}>{savingSimple ? "Saving…" : "Save setup"}</button>
+          <span className="text-xs text-slate-500">This helps the built-in agent answer accurately and know when to involve you. External AI is optional.</span>
+        </div>
 
-      <section className="card p-5 space-y-4">
-        <h2 className="font-semibold">Autonomy controls & mandates</h2>
-        {policy ? (<>
-          <label className="flex items-center justify-between gap-4 p-3 border rounded-xl"><div><div className="font-medium">Auto-publish/schedule content</div><div className="text-sm text-slate-500">Allow content publishing/scheduling without approval (otherwise approval required).</div></div><input type="checkbox" checked={!!policy.autoPublishContent} onChange={e => setPolicy({ ...policy, autoPublishContent: e.target.checked })} /></label>
-          <label className="flex items-center justify-between gap-4 p-3 border rounded-xl"><div><div className="font-medium">Auto-send broadcasts</div><div className="text-sm text-slate-500">Allow bulk/broadcast campaigns without approval (high impact).</div></div><input type="checkbox" checked={!!policy.autoSendBroadcasts} onChange={e => setPolicy({ ...policy, autoSendBroadcasts: e.target.checked })} /></label>
-          <label className="flex items-center justify-between gap-4 p-3 border rounded-xl"><div><div className="font-medium">Auto-manage ads (within threshold)</div><div className="text-sm text-slate-500">Allow ad actions within spend threshold; launches/budget changes can still require approval by rules.</div></div><input type="checkbox" checked={!!policy.autoManageAds} onChange={e => setPolicy({ ...policy, autoManageAds: e.target.checked })} /></label>
-          <div><label className="label">Approval spend threshold (cents)</label><input className="input max-w-xs" type="number" value={policy.approvalSpendThresholdCents ?? 0} onChange={e => setPolicy({ ...policy, approvalSpendThresholdCents: Number(e.target.value) })} /><p className="text-xs text-slate-500 mt-1">Actions/spend above this threshold require approval.</p></div>
-          <div className="pt-2"><button className="btn-primary" onClick={save}>Save policy</button></div>
-        </>) : <div className="text-sm text-slate-500">Policy unavailable.</div>}
-      </section>
+        <div className="border-t pt-4 space-y-3">
+          <h3 className="font-medium">Optional: use an Ollama model (self-hosted, no external API key)</h3>
+          <p className="text-sm text-slate-600">If an <b>Ollama</b> server is reachable from this NEXUS deployment, NEXUS can use it for more natural replies. This check detects Ollama running on the <b>same server/environment as NEXUS</b>. For cloud-hosted NEXUS, Ollama on your personal device is not reachable unless you run a self-hosted Ollama endpoint that this server can access (configure its URL in Advanced AI options). Consumer chat subscriptions (ChatGPT Plus/Claude Pro/etc.) are not API connections.</p>
+          <div className="flex flex-wrap gap-2 items-center">
+            <button className="btn-secondary" onClick={detectLocal} disabled={checkingLocal}>{checkingLocal ? "Checking..." : "Check for Ollama on this server"}</button>
+            {localAi?.ollama?.available && <button className="btn-primary" onClick={useOllama} disabled={savingSimple}>Use detected Ollama</button>}
+            {localAi && !localAi.ollama?.available && <span className="text-sm text-slate-500">No Ollama detected on this NEXUS server. You can keep using the built-in assistant, connect a provider API, or point to a reachable self-hosted Ollama endpoint in Advanced AI options.</span>}
+            {localAi?.ollama?.available && <span className="text-sm text-emerald-700">Ollama detected on this server{localAi.ollama.models?.[0] ? ` (e.g. ${localAi.ollama.models[0]})` : ""} at {localAi.ollama.baseUrl}.</span>}
+          </div>
+        </div>
 
-      <section className="card p-5 space-y-4">
-        <div className="flex items-start justify-between gap-3"><div><h2 className="font-semibold">AI agent & external AI</h2><p className="text-sm text-slate-500 mt-1">Configure the AI agent and connect an external LLM provider (OpenAI, Anthropic, Ollama, or fallback). This is the agent used for replies/assist.</p></div><span className={`badge ${ai?.enabled ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-700'}`}>{ai?.enabled ? 'Enabled' : 'Disabled'}</span></div>
-        {aiMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{aiMsg}</div>}
-        {aiErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-sm px-3 py-2 border border-rose-200">{aiErr}</div>}
-        {ai ? (<>
-          <div className="grid sm:grid-cols-2 gap-4">
-            <label className="flex items-center gap-3 p-3 border rounded-xl"><input type="checkbox" checked={!!ai.enabled} onChange={e => setAi({ ...ai, enabled: e.target.checked })} /><div><div className="font-medium">Enable AI agent</div><div className="text-xs text-slate-500">Allow the agent to assist/respond per settings.</div></div></label>
-            <label className="flex items-center gap-3 p-3 border rounded-xl"><input type="checkbox" checked={!!ai.autoReply} onChange={e => setAi({ ...ai, autoReply: e.target.checked })} /><div><div className="font-medium">Auto-reply</div><div className="text-xs text-slate-500">Automatically reply when safe/confident.</div></div></label>
-            <div><label className="label">Provider</label><select className="input" value={ai.provider || "fallback"} onChange={e => setAi({ ...ai, provider: e.target.value })}><option value="fallback">Fallback (rules, no external AI)</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="ollama">Ollama (local)</option></select></div>
-            <div><label className="label">Model</label><input className="input" value={ai.model || ""} onChange={e => setAi({ ...ai, model: e.target.value })} placeholder="e.g. gpt-4o-mini, claude-3-5-sonnet, llama3.1" /></div>
-            <div className="sm:col-span-2"><label className="label">Base URL (optional)</label><input className="input" value={ai.baseUrl || ""} onChange={e => setAi({ ...ai, baseUrl: e.target.value })} placeholder="Custom API endpoint (e.g. http://localhost:11434 for Ollama)" /></div>
-            <div className="sm:col-span-2"><label className="label">API key (write-only, stored encrypted)</label>
-              <div className="flex gap-2"><input className="input" type={showKey ? "text" : "password"} value={apiKeyInput} onChange={e => setApiKeyInput(e.target.value)} placeholder={ai.hasApiKey ? "API key configured — enter a new key to replace" : "Enter provider API key"} /><button type="button" className="btn-secondary shrink-0" onClick={() => setShowKey(v => !v)}>{showKey ? "Hide" : "Show"}</button></div>
-              <div className="flex items-center gap-3 mt-2 text-sm"><label className="flex items-center gap-2"><input type="checkbox" checked={clearApiKey} onChange={e => setClearApiKey(e.target.checked)} /> Clear saved key</label><span className="text-xs text-slate-500">{ai.hasApiKey ? "A key is currently saved." : "No key saved."}</span></div>
+        <div className="border-t pt-4 space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-medium">Test before enabling auto-reply</h3>
+            <span className="badge bg-slate-100 text-slate-700">{ai?.provider && ai.provider !== "fallback" ? `Active: ${ai.provider} API` : "Active: built-in assistant"}</span>
+          </div>
+          <p className="text-sm text-slate-500">Try a sample customer message to see how the assistant responds using your current setup, business info, and catalog context. Review the reply and handoff behavior before turning on auto-reply.</p>
+          <div className="flex flex-wrap gap-2">
+            {["What are your hours?", "How much does it cost?", "Do you have this in stock?", "I need to speak to a person"].map((s) => (
+              <button key={s} type="button" className="text-xs px-2.5 py-1 rounded-full border bg-white hover:bg-slate-50 text-slate-700" onClick={() => setTestText(s)}>{s}</button>
+            ))}
+          </div>
+          <div className="flex gap-2"><input className="input" value={testText} onChange={e => setTestText(e.target.value)} placeholder="Type a sample customer question..." /><button className="btn-secondary" onClick={runTest} disabled={testing || !testText.trim()}>{testing ? "Testing..." : "Run test"}</button></div>
+          {testResult && (
+            <div className="mt-1 rounded-xl border bg-white p-4 space-y-3 text-sm">
+              <div className="flex flex-wrap gap-2">
+                {testResult.intent && <span className="badge bg-teal-50 text-teal-700 border border-teal-200">Intent: {testResult.intent}</span>}
+                {typeof testResult.handoff === "boolean" && <span className={`badge ${testResult.handoff ? "bg-amber-100 text-amber-700" : "bg-emerald-100 text-emerald-700"}`}>{testResult.handoff ? "Will hand off to a person" : "Can handle"}</span>}
+                {testResult.sentiment && <span className="badge bg-slate-100 text-slate-700">Sentiment: {String(testResult.sentiment)}</span>}
+              </div>
+              {testResult.reply && <div><div className="text-xs font-medium text-slate-500 mb-1">Reply (as the assistant would send)</div><div className="whitespace-pre-wrap rounded-lg bg-slate-50 border p-3 text-slate-800">{String(testResult.reply)}</div></div>}
+              {Array.isArray(testResult.infoUsed) && testResult.infoUsed.length > 0 && (
+                <div className="text-xs text-slate-700">
+                  <b>Information used (from your setup):</b>
+                  <ul className="mt-1 list-disc pl-5 space-y-0.5 text-slate-600">{testResult.infoUsed.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul>
+                </div>
+              )}
+              {Array.isArray(testResult.infoMissing) && testResult.infoMissing.length > 0 && (
+                <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                  <b>Information missing / not confirmed:</b>
+                  <ul className="mt-1 list-disc pl-5 space-y-0.5">{testResult.infoMissing.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul>
+                </div>
+              )}
+              {testResult.reasoning && <div className="text-xs text-slate-600"><b>How it decided:</b> {String(testResult.reasoning)}</div>}
+              {testResult.handoffReason && <div className="text-xs text-slate-600"><b>Handoff reason:</b> {String(testResult.handoffReason)}</div>}
+              {Array.isArray(testResult.nextActions) && testResult.nextActions.length > 0 && <div className="text-xs text-slate-600"><b>Suggested next steps:</b> {testResult.nextActions.join(" · ")}</div>}
+              <div className="text-xs text-slate-500">Tip: If details are missing, add or update your business info, FAQs/policies/hours, and inventory/catalog (or add approved knowledge entries) so the assistant can answer accurately. For anything sensitive or uncertain, keep auto-reply off and handle it personally.</div>
             </div>
-            <div><label className="label">Temperature</label><input className="input" type="number" step="0.1" min="0" max="2" value={ai.temperature ?? 0.7} onChange={e => setAi({ ...ai, temperature: Number(e.target.value) })} /></div>
-            <div><label className="label">Handoff threshold</label><input className="input" type="number" min="0" max="100" value={ai.handoffThreshold ?? 40} onChange={e => setAi({ ...ai, handoffThreshold: Number(e.target.value) })} /></div>
-            <div className="sm:col-span-2"><label className="label">System prompt</label><textarea className="input min-h-[90px]" value={ai.systemPrompt || ""} onChange={e => setAi({ ...ai, systemPrompt: e.target.value })} placeholder="Instructions for how the AI agent should behave…" /></div>
-            <div className="sm:col-span-2"><label className="label">Business knowledge</label><textarea className="input min-h-[90px]" value={ai.knowledge || ""} onChange={e => setAi({ ...ai, knowledge: e.target.value })} placeholder="Products, services, policies, FAQs the agent can use…" /></div>
-          </div>
-          <div className="flex flex-wrap gap-2 pt-1"><button className="btn-primary" onClick={saveAi} disabled={savingAi}>{savingAi ? "Saving…" : "Save AI configuration"}</button></div>
-          <div className="border-t pt-4">
-            <h3 className="font-medium mb-2">Test agent</h3>
-            <div className="flex gap-2"><input className="input" value={testText} onChange={e => setTestText(e.target.value)} /><button className="btn-secondary" onClick={runTest} disabled={testing || !testText.trim()}>{testing ? "Testing…" : "Run test"}</button></div>
-            {testResult && (
-              <div className="mt-3 rounded-xl border bg-slate-50 p-4 space-y-3 text-sm">
-                <div className="flex flex-wrap gap-2">
-                  {testResult.intent && <span className="badge bg-teal-50 text-teal-700 border border-teal-200">Intent: {testResult.intent}</span>}
-                  {testResult.confidence != null && <span className="badge bg-slate-100 text-slate-700">Confidence: {typeof testResult.confidence === "number" ? `${Math.round(testResult.confidence * 100)}%` : String(testResult.confidence)}</span>}
-                  {testResult.action && <span className="badge bg-blue-50 text-blue-700 border border-blue-200">Action: {testResult.action}</span>}
-                  {typeof testResult.shouldHandoff === "boolean" && <span className={`badge ${testResult.shouldHandoff ? "bg-amber-100 text-amber-700" : "bg-emerald-100 text-emerald-700"}`}>{testResult.shouldHandoff ? "Handoff" : "No handoff"}</span>}
-                </div>
-                {(testResult.reply || testResult.message || testResult.response || testResult.text) && (
-                  <div><div className="text-xs font-medium text-slate-500 mb-1">Reply</div><div className="whitespace-pre-wrap rounded-lg bg-white border p-3 text-slate-800">{String(testResult.reply || testResult.message || testResult.response || testResult.text)}</div></div>
-                )}
-                {testResult.reason && <div><div className="text-xs font-medium text-slate-500 mb-1">Reason</div><div className="text-slate-700">{String(testResult.reason)}</div></div>}
-                {Array.isArray(testResult.suggestedReplies) && testResult.suggestedReplies.length > 0 && (
-                  <div><div className="text-xs font-medium text-slate-500 mb-1">Suggested replies</div><div className="flex flex-wrap gap-2">{testResult.suggestedReplies.map((s: string, i: number) => <span key={i} className="rounded-lg bg-white border px-2 py-1 text-xs text-slate-700">{s}</span>)}</div></div>
-                )}
-                <details className="text-xs text-slate-500"><summary className="cursor-pointer hover:text-slate-700">Raw response</summary><pre className="mt-2 bg-slate-950 text-slate-100 rounded-xl p-3 overflow-auto max-h-64">{JSON.stringify(testResult, null, 2)}</pre></details>
-              </div>
-            )}
-          </div>
-        </>) : <div className="text-sm text-slate-500">AI configuration could not be loaded. Ensure you are signed in with permission to manage AI and the API is running.</div>}
-      </section>
-
-      <section className="card p-5 space-y-4">
-        <div className="flex items-start justify-between gap-3"><div><h2 className="font-semibold">AI provider routing (multi-model, run simultaneously)</h2><p className="text-sm text-slate-500 mt-1">Assign different providers/models to different capabilities so you can use their strengths together (e.g. <b>Ollama</b> for chat/assist, <b>OpenAI</b> for ad copy/images, <b>Runway</b> for video). Each capability can have its own provider, model, base URL, and API key.</p></div><span className="badge bg-indigo-50 text-indigo-700 border border-indigo-200">Best-model-per-task</span></div>
-        {capMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{capMsg}</div>}
-        {capErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-sm px-3 py-2 border border-rose-200">{capErr}</div>}
-        <div className="grid lg:grid-cols-2 gap-4">
-          {([
-            { key: "chat", label: "Chat, inbox agent & assist", desc: "Replies, qualification, handoff decisions, and inbox copilot.", providers: [["fallback","Fallback (rules)"],["ollama","Ollama (local)"],["openai","OpenAI"],["anthropic","Anthropic"]] },
-            { key: "content_text", label: "Content & ad copy generation", desc: "Campaign copy, hooks, CTAs, and text variants.", providers: [["fallback","Fallback (templates)"],["ollama","Ollama (local)"],["openai","OpenAI"],["anthropic","Anthropic"]] },
-            { key: "image", label: "Image generation", desc: "Ad creatives and visuals from prompts (or self-hosted/OpenAI-compatible).", providers: [["openai_compatible","OpenAI / OpenAI-compatible (self-hosted)"],["runway","Runway"]] },
-            { key: "video", label: "Video generation", desc: "Short ad videos/reels (async-capable providers like Runway).", providers: [["runway","Runway"],["openai_compatible","OpenAI-compatible video endpoint"]] },
-          ] as const).map((cap) => {
-            const v = capEdits[cap.key] || { provider: "", model: "", baseUrl: "", enabled: false, apiKey: "", clearApiKey: false, hasApiKey: false };
-            return (
-              <div key={cap.key} className="border rounded-xl p-4 space-y-3 bg-white">
-                <div className="flex items-start justify-between gap-2"><div><div className="font-medium">{cap.label}</div><div className="text-xs text-slate-500 mt-0.5">{cap.desc}</div></div><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!v.enabled} onChange={e => setCap(cap.key, { enabled: e.target.checked })} /> Enabled</label></div>
-                <div className="grid sm:grid-cols-2 gap-3">
-                  <div><label className="label">Provider</label><select className="input" value={v.provider || ""} onChange={e => setCap(cap.key, { provider: e.target.value })}>{cap.providers.map(p => <option key={p[0]} value={p[0]}>{p[1]}</option>)}</select></div>
-                  <div><label className="label">Model</label><input className="input" value={v.model || ""} onChange={e => setCap(cap.key, { model: e.target.value })} placeholder={cap.key==="video"?"e.g. gen4_turbo":cap.key==="image"?"e.g. gpt-image-1 / model id":"e.g. llama3.1, gpt-4o-mini"} /></div>
-                  <div className="sm:col-span-2"><label className="label">Base URL (optional / endpoint)</label><input className="input" value={v.baseUrl || ""} onChange={e => setCap(cap.key, { baseUrl: e.target.value })} placeholder={cap.key==="video"?"https://api.dev.runwayml.com (or compatible endpoint)":cap.key==="image"?"https://api.openai.com or self-hosted /v1/images endpoint":"http://localhost:11434 or provider API base"} /></div>
-                  <div className="sm:col-span-2"><label className="label">API key (write-only, encrypted)</label>
-                    <div className="flex gap-2"><input className="input" type={showCapKeys[cap.key] ? "text" : "password"} value={v.apiKey || ""} onChange={e => setCap(cap.key, { apiKey: e.target.value })} placeholder={v.hasApiKey ? "Key saved — enter new key to replace" : "Enter API key / token"} /><button type="button" className="btn-secondary shrink-0" onClick={() => setShowCapKeys(s => ({ ...s, [cap.key]: !s[cap.key] }))}>{showCapKeys[cap.key] ? "Hide" : "Show"}</button></div>
-                    <div className="flex items-center gap-3 mt-2 text-xs"><label className="flex items-center gap-2"><input type="checkbox" checked={!!v.clearApiKey} onChange={e => setCap(cap.key, { clearApiKey: e.target.checked })} /> Clear saved key</label><span className="text-slate-500">{v.hasApiKey ? "Key configured." : "No key saved."}{v.source ? ` · source: ${v.source}` : ""}</span></div>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
+          )}
         </div>
-        <div className="flex flex-wrap gap-2 items-center"><button className="btn-primary" onClick={saveCapabilities} disabled={savingCaps}>{savingCaps ? "Saving…" : "Save provider routing"}</button><span className="text-xs text-slate-500">Tip: for creating ads, combine a strong LLM for strategy/copy, an image model for visuals, and Runway for video — NEXUS routes each task to the configured capability.</span></div>
       </section>
 
+      {/* Channels first - key to actually serving customers */}
       <section className="card p-5 space-y-4">
-        <div><h2 className="font-semibold">WhatsApp accounts (for inbox & broadcasts)</h2><p className="text-sm text-slate-500 mt-1">Connect your WhatsApp Cloud API number here. Required for WhatsApp broadcasts and live sending. Token is stored securely on the server.</p></div>
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+          <div>
+            <h2 className="font-semibold">Connect WhatsApp (main channel)</h2>
+            <p className="text-sm text-slate-500 mt-1">Connect a WhatsApp Business Platform (Cloud API) number so you can receive and reply to customer messages in the Inbox (any supported country/region). The assistant follows your business info, consent/opt-out rules, 24-hour service window, and template requirements.</p>
+          </div>
+          <a href="/inbox" className="btn-secondary text-sm shrink-0">Open Inbox</a>
+        </div>
         {waMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{waMsg}</div>}
         {waErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-sm px-3 py-2 border border-rose-200">{waErr}</div>}
-        <div className="grid sm:grid-cols-2 gap-3">
-          <div><label className="label">Phone Number ID <span className="text-red-500">*</span></label><input className="input" value={newWa.phoneNumberId} onChange={e => setNewWa({ ...newWa, phoneNumberId: e.target.value })} placeholder="Meta phone number ID" /></div>
-          <div><label className="label">WABA ID (optional)</label><input className="input" value={newWa.wabaId} onChange={e => setNewWa({ ...newWa, wabaId: e.target.value })} placeholder="WhatsApp Business Account ID" /></div>
-          <div><label className="label">Display phone (optional)</label><input className="input" value={newWa.displayPhone} onChange={e => setNewWa({ ...newWa, displayPhone: e.target.value })} placeholder="+263..." /></div>
-          <div><label className="label">Access token <span className="text-red-500">*</span></label><div className="flex gap-2"><input className="input" type={showWaToken ? "text" : "password"} value={newWa.accessToken} onChange={e => setNewWa({ ...newWa, accessToken: e.target.value })} placeholder="Meta access token" /><button type="button" className="btn-secondary shrink-0" onClick={() => setShowWaToken(v => !v)}>{showWaToken ? "Hide" : "Show"}</button></div></div>
+        <div className="grid lg:grid-cols-2 gap-4">
+          <div className="space-y-3">
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div><label className="label">Phone Number ID <span className="text-red-500">*</span></label><input className="input" value={newWa.phoneNumberId} onChange={e => setNewWa({ ...newWa, phoneNumberId: e.target.value })} placeholder="From Meta WhatsApp settings" /></div>
+              <div><label className="label">WABA ID (optional)</label><input className="input" value={newWa.wabaId} onChange={e => setNewWa({ ...newWa, wabaId: e.target.value })} placeholder="WhatsApp Business Account ID" /></div>
+              <div><label className="label">Display phone (optional)</label><input className="input" value={newWa.displayPhone} onChange={e => setNewWa({ ...newWa, displayPhone: e.target.value })} placeholder="e.g. +1 555 0100" /></div>
+              <div><label className="label">Access token <span className="text-red-500">*</span></label><div className="flex gap-2"><input className="input" type={showWaToken ? "text" : "password"} value={newWa.accessToken} onChange={e => setNewWa({ ...newWa, accessToken: e.target.value })} placeholder="Meta access token" /><button type="button" className="btn-secondary shrink-0" onClick={() => setShowWaToken(v => !v)}>{showWaToken ? "Hide" : "Show"}</button></div></div>
+            </div>
+            <p className="text-xs text-slate-500">Find these in Meta Business Suite / WhatsApp Manager. Access tokens are stored securely. Live inbound/outbound messaging requires a verified webhook and correct backend credentials/environment configuration.</p>
+            <button className="btn-primary" onClick={connectWhatsapp}>Connect WhatsApp</button>
+          </div>
+          <div className="border rounded-xl p-4 bg-slate-50/60 space-y-2">
+            <div className="font-medium text-sm">Setup checklist (for live WhatsApp)</div>
+            <ol className="text-sm text-slate-700 space-y-1 list-decimal pl-5">
+              <li><b>Connect account:</b> add Phone Number ID and access token (verified by the server when possible).</li>
+              <li><b>Configure webhook:</b> point Meta webhooks to this server&apos;s WhatsApp webhook endpoint and verify it with the configured token.</li>
+              <li><b>Test inbound:</b> send a message from a customer WhatsApp number and confirm it appears in <a href="/inbox" className="text-teal-700 underline">Inbox</a>.</li>
+              <li><b>Reply safely:</b> within 24 hours you can reply freely (subject to consent/rules); outside the window use an <b>approved template</b>.</li>
+              <li><b>Check delivery:</b> message states (queued/sent/delivered/read/failed) are shown in the Inbox thread.</li>
+            </ol>
+            <div className="text-xs text-slate-500">If messages don&apos;t arrive or fail to send, verify credentials, webhook subscription/verification, account status, template approval, and that the backend is running in live mode with required Meta app settings.</div>
+          </div>
         </div>
-        <button className="btn-primary" onClick={connectWhatsapp}>Connect WhatsApp account</button>
-        <div className="overflow-auto border rounded-xl">
+        <div className="overflow-auto border rounded-xl bg-white">
           <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Phone / ID</th><th>WABA</th><th>Status</th><th>Verified</th><th></th></tr></thead><tbody>
-            {waAccounts.map((a: any) => (<tr key={a.id} className="border-t"><td className="p-3"><div className="font-medium">{a.displayPhone || "—"}</div><div className="text-xs font-mono text-slate-500">{a.phoneNumberId}</div></td><td className="font-mono text-xs">{a.wabaId || "—"}</td><td><span className="badge bg-slate-100 text-slate-700">{a.status}</span></td><td><span className={`badge ${a.verified ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}>{a.verified ? "Verified" : "Unverified"}</span></td><td><button className="text-xs text-red-600 hover:underline" onClick={() => removeWhatsapp(a.id)}>Remove</button></td></tr>))}
-            {waAccounts.length === 0 && <tr><td colSpan={5} className="p-4 text-slate-500">No WhatsApp accounts connected.</td></tr>}
+            {waAccounts.map((a: any) => (<tr key={a.id} className="border-t"><td className="p-3"><div className="font-medium">{a.displayPhone || "-"}</div><div className="text-xs font-mono text-slate-500">{a.phoneNumberId}</div></td><td className="font-mono text-xs">{a.wabaId || "-"}</td><td><span className={`badge ${a.status === 'active' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-700'}`}>{a.status || "unknown"}</span></td><td><span className={`badge ${a.verified ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}>{a.verified ? "Verified" : "Needs verification/config"}</span><div className="text-[11px] text-slate-500 mt-1">{a.verified ? "Ready for live use when webhook/backend are configured." : "Live send/receive may be blocked until verified and backend is configured."}</div></td><td><button className="text-xs text-red-600 hover:underline" onClick={() => removeWhatsapp(a.id)}>Remove</button></td></tr>))}
+            {waAccounts.length === 0 && <tr><td colSpan={5} className="p-4 text-slate-500">No WhatsApp accounts connected yet. Add one above to see inbound conversations in the Inbox.</td></tr>}
           </tbody></table>
+        </div>
+
+        <div className="grid lg:grid-cols-2 gap-4 pt-2">
+          <div className="border rounded-xl p-4 bg-white space-y-3">
+            <div className="flex items-center justify-between gap-2"><h3 className="font-medium">Health & troubleshooting</h3><button className="text-sm text-teal-700 hover:underline" onClick={refreshWaMeta}>Refresh</button></div>
+            <p className="text-xs text-slate-500">Non-sensitive diagnostics to help verify your WhatsApp setup (no tokens/secrets shown).</p>
+            {waHealth ? (
+              <div className="text-sm space-y-2">
+                <div className="flex flex-wrap gap-2">
+                  <span className={`badge ${waHealth.sendMode === 'live' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>Mode: {waHealth.sendMode}</span>
+                  <span className="badge bg-slate-100 text-slate-700">Accounts: {waHealth.accounts?.total ?? 0} (active {waHealth.accounts?.active ?? 0}, verified {waHealth.accounts?.verified ?? 0})</span>
+                  <span className="badge bg-slate-100 text-slate-700">Window: {waHealth.serviceWindowHours ?? 24}h</span>
+                </div>
+                <div className="text-xs text-slate-700"><b>Webhook config (server):</b> verify token {waHealth.webhook?.verifyTokenConfigured ? 'configured' : 'not configured'}, app secret {waHealth.webhook?.appSecretConfigured ? 'configured' : 'not configured'}, app ID {waHealth.webhook?.appIdConfigured ? 'configured' : 'not configured'} · expected path <code className="bg-slate-100 px-1 rounded">{waHealth.webhook?.expectedPath || '/webhooks/whatsapp'}</code></div>
+                <ul className="text-xs text-slate-600 list-disc pl-5 space-y-1">{(waHealth.notes || []).map((n: string, i: number) => <li key={i}>{n}</li>)}</ul>
+              </div>
+            ) : <div className="text-sm text-slate-500">Health info unavailable. Ensure you have permission to manage WhatsApp and the API is reachable.</div>}
+          </div>
+
+          <div className="border rounded-xl p-4 bg-white space-y-3">
+            <h3 className="font-medium">Saved templates (for Inbox)</h3>
+            <p className="text-xs text-slate-500">Save approved WhatsApp template names/languages so operators can select them quickly in the Inbox. Template approval and delivery are managed in Meta/WhatsApp; this list is a managed reference.</p>
+            {waTplMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-xs px-3 py-2 border border-emerald-200">{waTplMsg}</div>}
+            {waTplErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-xs px-3 py-2 border border-rose-200">{waTplErr}</div>}
+            <div className="grid sm:grid-cols-2 gap-2">
+              <input className="input" placeholder="Template name (e.g. order_update)" value={newTpl.name} onChange={e => setNewTpl({ ...newTpl, name: e.target.value })} />
+              <input className="input" placeholder="Language (e.g. en_US)" value={newTpl.languageCode} onChange={e => setNewTpl({ ...newTpl, languageCode: e.target.value })} />
+              <select className="input" value={newTpl.status} onChange={e => setNewTpl({ ...newTpl, status: e.target.value })}><option value="unknown">Status: unknown</option><option value="approved">Approved</option><option value="pending">Pending</option><option value="rejected">Rejected</option></select>
+              <input className="input" placeholder="Category (optional)" value={newTpl.category} onChange={e => setNewTpl({ ...newTpl, category: e.target.value })} />
+              <input className="input sm:col-span-2" placeholder="Body preview / description (optional)" value={newTpl.bodyPreview} onChange={e => setNewTpl({ ...newTpl, bodyPreview: e.target.value })} />
+              <input className="input sm:col-span-2" placeholder="Notes (optional, e.g. variables/components)" value={newTpl.notes} onChange={e => setNewTpl({ ...newTpl, notes: e.target.value })} />
+            </div>
+            <button className="btn-secondary" onClick={saveWaTemplate} disabled={savingTpl}>{savingTpl ? "Saving..." : "Save template"}</button>
+            <div className="max-h-56 overflow-auto border rounded-lg">
+              <table className="w-full text-xs"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-2">Name</th><th>Lang</th><th>Status</th><th></th></tr></thead><tbody>
+                {waTemplates.map((t: any) => (<tr key={t.id} className="border-t"><td className="p-2 font-medium">{t.name}<div className="text-slate-500 font-normal">{t.bodyPreview || t.notes || ""}</div></td><td>{t.languageCode}</td><td><span className={`badge ${t.status === 'approved' ? 'bg-emerald-100 text-emerald-700' : t.status === 'rejected' ? 'bg-rose-100 text-rose-700' : t.status === 'pending' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-700'}`}>{t.status}</span></td><td><button className="text-red-600 hover:underline" onClick={() => deleteWaTemplate(t.id)}>Remove</button></td></tr>))}
+                {waTemplates.length === 0 && <tr><td colSpan={4} className="p-3 text-slate-500">No saved templates yet. Add approved template names to make sending from Inbox easier.</td></tr>}
+              </tbody></table>
+            </div>
+          </div>
         </div>
       </section>
 
+      {/* Advanced options - progressive disclosure */}
+      <section className="card p-5 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h2 className="font-semibold">Advanced AI options (optional)</h2>
+            <p className="text-sm text-slate-500 mt-1">For external or specialized AI models (OpenAI, Anthropic, Gemini, Ollama, Runway), per-task routing, and fine-tuning. Not required — the built-in agent works without this.</p>
+          </div>
+          <button className="btn-secondary shrink-0" onClick={() => setShowAdvancedAi(v => !v)}>{showAdvancedAi ? "Hide advanced" : "Show advanced"}</button>
+        </div>
+        {showAdvancedAi && (
+          <div className="space-y-6 pt-2">
+            <div className="space-y-4">
+              <div className="flex items-start justify-between gap-3"><div><h3 className="font-medium">AI agent & model API</h3><p className="text-sm text-slate-500 mt-1">Connect provider APIs for replies/assist. These are provider API credentials (usage-billed), not ChatGPT/Claude subscription sign-ins.</p></div><span className={`badge ${ai?.enabled ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-700'}`}>{ai?.enabled ? 'Enabled' : 'Disabled'}</span></div>
+              {aiMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{aiMsg}</div>}
+              {aiErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-sm px-3 py-2 border border-rose-200">{aiErr}</div>}
+              {ai && (<>
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <label className="flex items-center gap-3 p-3 border rounded-xl"><input type="checkbox" checked={!!ai.enabled} onChange={e => setAi({ ...ai, enabled: e.target.checked })} /><div><div className="font-medium">Enable AI agent</div><div className="text-xs text-slate-500">Allow the agent to assist/respond.</div></div></label>
+                  <label className="flex items-center gap-3 p-3 border rounded-xl"><input type="checkbox" checked={!!ai.autoReply} onChange={e => setAi({ ...ai, autoReply: e.target.checked })} /><div><div className="font-medium">Auto-reply</div><div className="text-xs text-slate-500">Automatically reply when safe/confident.</div></div></label>
+                  <div><label className="label">Provider</label><select className="input" value={ai.provider || "fallback"} onChange={e => setAi({ ...ai, provider: e.target.value })}><option value="fallback">Fallback (built-in, no external AI)</option><option value="openai">OpenAI API</option><option value="anthropic">Anthropic API</option><option value="gemini">Gemini API</option><option value="ollama">Ollama (self-hosted / server-reachable)</option></select></div>
+                  <div><label className="label">Model</label><input className="input" value={ai.model || ""} onChange={e => setAi({ ...ai, model: e.target.value })} placeholder="e.g. gpt-4o-mini, claude-sonnet, gemini-1.5-flash, llama3.1" /></div>
+                  <div className="sm:col-span-2"><label className="label">Base URL (optional)</label><input className="input" value={ai.baseUrl || ""} onChange={e => setAi({ ...ai, baseUrl: e.target.value })} placeholder="Custom endpoint (e.g. http://localhost:11434 for Ollama)" /></div>
+                  <div className="sm:col-span-2"><label className="label">API key (write-only, encrypted)</label>
+                    <div className="flex gap-2"><input className="input" type={showKey ? "text" : "password"} value={apiKeyInput} onChange={e => setApiKeyInput(e.target.value)} placeholder={ai.hasApiKey ? "Key saved — enter a new key to replace" : "Enter provider API key (not needed for fallback/Ollama)"} /><button type="button" className="btn-secondary shrink-0" onClick={() => setShowKey(v => !v)}>{showKey ? "Hide" : "Show"}</button></div>
+                    <div className="flex items-center gap-3 mt-2 text-sm"><label className="flex items-center gap-2"><input type="checkbox" checked={clearApiKey} onChange={e => setClearApiKey(e.target.checked)} /> Clear saved key</label><span className="text-xs text-slate-500">{ai.hasApiKey ? "A key is currently saved." : "No key saved."}</span></div>
+                    {providerKeyLinks[ai.provider] && <a className="inline-block mt-2 text-sm font-medium text-teal-700 hover:underline" href={providerKeyLinks[ai.provider].href} target="_blank" rel="noreferrer">Get {providerKeyLinks[ai.provider].label} ↗</a>}
+                  </div>
+                  <div><label className="label">Temperature</label><input className="input" type="number" step="0.1" min="0" max="2" value={ai.temperature ?? 0.7} onChange={e => setAi({ ...ai, temperature: Number(e.target.value) })} /></div>
+                  <div><label className="label">Handoff threshold</label><input className="input" type="number" min="0" max="100" value={ai.handoffThreshold ?? 40} onChange={e => setAi({ ...ai, handoffThreshold: Number(e.target.value) })} /></div>
+                  <div className="sm:col-span-2"><label className="label">System prompt (advanced)</label><textarea className="input min-h-[90px]" value={ai.systemPrompt || ""} onChange={e => setAi({ ...ai, systemPrompt: e.target.value })} placeholder="Instructions for how the AI agent should behave…" /></div>
+                  <div className="sm:col-span-2"><label className="label">Business knowledge (advanced)</label><textarea className="input min-h-[90px]" value={ai.knowledge || ""} onChange={e => setAi({ ...ai, knowledge: e.target.value })} placeholder="Products, services, policies, FAQs the agent can use…" /></div>
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1"><button className="btn-primary" onClick={saveAi} disabled={savingAi}>{savingAi ? "Saving…" : "Save advanced AI config"}</button></div>
+              </>)}
+            </div>
+
+            <div className="space-y-4 border-t pt-4">
+              <div><h3 className="font-medium">Provider routing per capability (optional)</h3><p className="text-sm text-slate-500 mt-1">Use different providers/models for chat, copy, images, and video. Only needed if you want to mix models.</p></div>
+              {capMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{capMsg}</div>}
+              {capErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-sm px-3 py-2 border border-rose-200">{capErr}</div>}
+              <div className="grid lg:grid-cols-2 gap-4">
+                {([
+                  { key: "chat", label: "Chat, inbox agent & assist", desc: "Replies, qualification, handoff decisions, and inbox copilot.", providers: [["fallback","Fallback (built-in)"],["ollama","Ollama (local)"],["openai","OpenAI API"],["anthropic","Anthropic API"],["gemini","Gemini API"]] },
+                  { key: "content_text", label: "Content & ad copy", desc: "Campaign copy, hooks, CTAs, and text variants.", providers: [["fallback","Fallback (templates)"],["ollama","Ollama (local)"],["openai","OpenAI API"],["anthropic","Anthropic API"],["gemini","Gemini API"]] },
+                  { key: "image", label: "Image generation", desc: "Ad creatives and visuals.", providers: [["openai_compatible","OpenAI / OpenAI-compatible"],["runway","Runway"]] },
+                  { key: "video", label: "Video generation", desc: "Short ad videos/reels.", providers: [["runway","Runway"],["openai_compatible","OpenAI-compatible video endpoint"]] },
+                ] as const).map((cap) => {
+                  const v = capEdits[cap.key] || { provider: "", model: "", baseUrl: "", enabled: false, apiKey: "", clearApiKey: false, hasApiKey: false };
+                  const keyLink = providerKeyLinks[v.provider];
+                  return (
+                    <div key={cap.key} className="border rounded-xl p-4 space-y-3 bg-white">
+                      <div className="flex items-start justify-between gap-2"><div><div className="font-medium">{cap.label}</div><div className="text-xs text-slate-500 mt-0.5">{cap.desc}</div></div><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!v.enabled} onChange={e => setCap(cap.key, { enabled: e.target.checked })} /> Enabled</label></div>
+                      <div className="grid sm:grid-cols-2 gap-3">
+                        <div><label className="label">Provider</label><select className="input" value={v.provider || ""} onChange={e => setCap(cap.key, { provider: e.target.value })}>{cap.providers.map(p => <option key={p[0]} value={p[0]}>{p[1]}</option>)}</select></div>
+                        <div><label className="label">Model</label><input className="input" value={v.model || ""} onChange={e => setCap(cap.key, { model: e.target.value })} placeholder={cap.key==="video"?"e.g. gen4_turbo":cap.key==="image"?"e.g. gpt-image-1":"e.g. gpt-4o-mini, llama3.1"} /></div>
+                        <div className="sm:col-span-2"><label className="label">Base URL (optional)</label><input className="input" value={v.baseUrl || ""} onChange={e => setCap(cap.key, { baseUrl: e.target.value })} placeholder={cap.key==="chat"||cap.key==="content_text"?"http://localhost:11434 or provider API base":"Provider endpoint"} /></div>
+                        <div className="sm:col-span-2"><label className="label">API key (write-only, encrypted)</label>
+                          <div className="flex gap-2"><input className="input" type={showCapKeys[cap.key] ? "text" : "password"} value={v.apiKey || ""} onChange={e => setCap(cap.key, { apiKey: e.target.value })} placeholder={v.hasApiKey ? "Key saved — enter new key to replace" : "Enter API key / token (if required)"} /><button type="button" className="btn-secondary shrink-0" onClick={() => setShowCapKeys(s => ({ ...s, [cap.key]: !s[cap.key] }))}>{showCapKeys[cap.key] ? "Hide" : "Show"}</button></div>
+                          <div className="flex items-center gap-3 mt-2 text-xs"><label className="flex items-center gap-2"><input type="checkbox" checked={!!v.clearApiKey} onChange={e => setCap(cap.key, { clearApiKey: e.target.checked })} /> Clear saved key</label><span className="text-slate-500">{v.hasApiKey ? "Key configured." : "No key saved."}{v.source ? ` · source: ${v.source}` : ""}</span></div>
+                          {keyLink && <a className="inline-block mt-1 text-sm font-medium text-teal-700 hover:underline" href={keyLink.href} target="_blank" rel="noreferrer">Get {keyLink.label} ↗</a>}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap gap-2 items-center"><button className="btn-primary" onClick={saveCapabilities} disabled={savingCaps}>{savingCaps ? "Saving…" : "Save provider routing"}</button></div>
+            </div>
+          </div>
+        )}
+      </section>
+
       <section className="card p-5 space-y-4">
-        <div><h2 className="font-semibold">Channel accounts (Meta & others)</h2><p className="text-sm text-slate-500 mt-1">Register channel/account IDs for Messenger, Instagram, Facebook, etc. Live messaging requires provider credentials/webhooks configured on the backend.</p></div>
+        <div><h2 className="font-semibold">Other channels (optional)</h2><p className="text-sm text-slate-500 mt-1">Register other channel/account IDs (Messenger, Instagram, Facebook, etc.). Live messaging requires provider credentials/webhooks configured on the backend.</p></div>
         {chMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{chMsg}</div>}
         {chErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-sm px-3 py-2 border border-rose-200">{chErr}</div>}
         <div className="grid sm:grid-cols-4 gap-3 items-end">
@@ -299,7 +536,7 @@ export default function SettingsPage() {
           <div><label className="label">External/account ID</label><input className="input" value={newCh.externalId} onChange={e => setNewCh({ ...newCh, externalId: e.target.value })} placeholder="Page ID / handle" /></div>
           <button className="btn-primary" onClick={addChannel}>Save account</button>
         </div>
-        <div className="overflow-auto border rounded-xl">
+        <div className="overflow-auto border rounded-xl bg-white">
           <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Channel</th><th>Name</th><th>External ID</th><th>Status</th></tr></thead><tbody>
             {channels.map((c: any) => (<tr key={c.id} className="border-t"><td className="p-3 font-medium">{c.channel}</td><td>{c.name || "—"}</td><td className="font-mono text-xs">{c.externalId || c.external_id || "—"}</td><td><span className="badge bg-slate-100 text-slate-700">{c.status}</span></td></tr>))}
             {channels.length === 0 && <tr><td colSpan={4} className="p-4 text-slate-500">No channel accounts saved yet.</td></tr>}
@@ -307,22 +544,42 @@ export default function SettingsPage() {
         </div>
       </section>
 
-      <section className="card p-5 space-y-4">
-        <div><h2 className="font-semibold">API keys & external integrations</h2><p className="text-sm text-slate-500 mt-1">Create scoped API keys for external systems or AI clients. MCP is available at <code>/mcp</code> (server endpoint) using API key auth.</p></div>
-        {keyMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{keyMsg}</div>}
-        {keyErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-sm px-3 py-2 border border-rose-200">{keyErr}</div>}
-        {createdSecret && <div className="rounded-lg bg-amber-50 border border-amber-200 p-3"><div className="text-sm font-medium text-amber-900">New API key secret (copy now)</div><code className="block mt-1 text-xs break-all bg-white border rounded p-2">{createdSecret}</code></div>}
-        <div className="grid sm:grid-cols-2 gap-3">
-          <div><label className="label">Key name</label><input className="input" value={newKey.name} onChange={e => setNewKey({ ...newKey, name: e.target.value })} placeholder="e.g. Zapier integration" /></div>
-          <div><label className="label">Scopes</label><div className="flex flex-wrap gap-2">{API_SCOPES.map(s => <label key={s} className={`text-xs px-2 py-1 rounded-lg border cursor-pointer ${newKey.scopes.includes(s) ? "bg-teal-50 border-teal-300 text-teal-800" : "bg-white"}`}><input type="checkbox" className="mr-1" checked={newKey.scopes.includes(s)} onChange={() => toggleScope(s)} />{s}</label>)}</div></div>
+      <section className="card p-5 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div><h2 className="font-semibold">Advanced controls & integrations (optional)</h2><p className="text-sm text-slate-500 mt-1">Autonomy policy, mandates, and developer API keys. Safe defaults are already in place.</p></div>
+          <button className="btn-secondary shrink-0" onClick={() => setShowAdvancedOps(v => !v)}>{showAdvancedOps ? "Hide" : "Show"}</button>
         </div>
-        <button className="btn-primary" onClick={createApiKey}>Create API key</button>
-        <div className="overflow-auto border rounded-xl">
-          <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Name</th><th>Prefix/ID</th><th>Scopes</th><th>Status</th><th></th></tr></thead><tbody>
-            {apiKeys.map((k: any) => (<tr key={k.id} className="border-t"><td className="p-3 font-medium">{k.name}</td><td className="font-mono text-xs">{k.keyPrefix || k.prefix || k.id?.slice(0,8)}</td><td className="text-xs text-slate-600">{Array.isArray(k.scopes) ? k.scopes.join(", ") : "—"}</td><td><span className={`badge ${k.revokedAt ? "bg-rose-100 text-rose-700" : "bg-emerald-100 text-emerald-700"}`}>{k.revokedAt ? "Revoked" : "Active"}</span></td><td>{!k.revokedAt && <button className="text-xs text-red-600 hover:underline" onClick={() => revokeApiKey(k.id)}>Revoke</button>}</td></tr>))}
-            {apiKeys.length === 0 && <tr><td colSpan={5} className="p-4 text-slate-500">No API keys yet.</td></tr>}
-          </tbody></table>
-        </div>
+        {showAdvancedOps && (
+          <div className="space-y-6 pt-2">
+            <div className="space-y-4">
+              <h3 className="font-medium">Autonomy controls & mandates</h3>
+              {policy ? (<>
+                <label className="flex items-center justify-between gap-4 p-3 border rounded-xl"><div><div className="font-medium">Auto-publish/schedule content</div><div className="text-sm text-slate-500">Allow publishing/scheduling without approval (otherwise approval required).</div></div><input type="checkbox" checked={!!policy.autoPublishContent} onChange={e => setPolicy({ ...policy, autoPublishContent: e.target.checked })} /></label>
+                <label className="flex items-center justify-between gap-4 p-3 border rounded-xl"><div><div className="font-medium">Auto-send broadcasts</div><div className="text-sm text-slate-500">Allow bulk/broadcast campaigns without approval (high impact).</div></div><input type="checkbox" checked={!!policy.autoSendBroadcasts} onChange={e => setPolicy({ ...policy, autoSendBroadcasts: e.target.checked })} /></label>
+                <label className="flex items-center justify-between gap-4 p-3 border rounded-xl"><div><div className="font-medium">Auto-manage ads (within threshold)</div><div className="text-sm text-slate-500">Allow ad actions within spend threshold.</div></div><input type="checkbox" checked={!!policy.autoManageAds} onChange={e => setPolicy({ ...policy, autoManageAds: e.target.checked })} /></label>
+                <div><label className="label">Approval spend threshold (cents)</label><input className="input max-w-xs" type="number" value={policy.approvalSpendThresholdCents ?? 0} onChange={e => setPolicy({ ...policy, approvalSpendThresholdCents: Number(e.target.value) })} /></div>
+                <div className="pt-1"><button className="btn-primary" onClick={save}>Save policy</button></div>
+              </>) : <div className="text-sm text-slate-500">Policy unavailable.</div>}
+            </div>
+            <div className="space-y-4 border-t pt-4">
+              <div><h3 className="font-medium">API keys & integrations (developers)</h3><p className="text-sm text-slate-500 mt-1">Create scoped API keys for external systems. MCP is available at <code>/mcp</code>.</p></div>
+              {keyMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{keyMsg}</div>}
+              {keyErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-sm px-3 py-2 border border-rose-200">{keyErr}</div>}
+              {createdSecret && <div className="rounded-lg bg-amber-50 border border-amber-200 p-3"><div className="text-sm font-medium text-amber-900">New API key secret (copy now)</div><code className="block mt-1 text-xs break-all bg-white border rounded p-2">{createdSecret}</code></div>}
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div><label className="label">Key name</label><input className="input" value={newKey.name} onChange={e => setNewKey({ ...newKey, name: e.target.value })} placeholder="e.g. Integration" /></div>
+                <div><label className="label">Scopes</label><div className="flex flex-wrap gap-2">{API_SCOPES.map(s => <label key={s} className={`text-xs px-2 py-1 rounded-lg border cursor-pointer ${newKey.scopes.includes(s) ? "bg-teal-50 border-teal-300 text-teal-800" : "bg-white"}`}><input type="checkbox" className="mr-1" checked={newKey.scopes.includes(s)} onChange={() => toggleScope(s)} />{s}</label>)}</div></div>
+              </div>
+              <button className="btn-primary" onClick={createApiKey}>Create API key</button>
+              <div className="overflow-auto border rounded-xl bg-white">
+                <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Name</th><th>Prefix/ID</th><th>Scopes</th><th>Status</th><th></th></tr></thead><tbody>
+                  {apiKeys.map((k: any) => (<tr key={k.id} className="border-t"><td className="p-3 font-medium">{k.name}</td><td className="font-mono text-xs">{k.keyPrefix || k.prefix || k.id?.slice(0,8)}</td><td className="text-xs text-slate-600">{Array.isArray(k.scopes) ? k.scopes.join(", ") : "—"}</td><td><span className={`badge ${k.revokedAt ? "bg-rose-100 text-rose-700" : "bg-emerald-100 text-emerald-700"}`}>{k.revokedAt ? "Revoked" : "Active"}</span></td><td>{!k.revokedAt && <button className="text-xs text-red-600 hover:underline" onClick={() => revokeApiKey(k.id)}>Revoke</button>}</td></tr>))}
+                  {apiKeys.length === 0 && <tr><td colSpan={5} className="p-4 text-slate-500">No API keys yet.</td></tr>}
+                </tbody></table>
+              </div>
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );

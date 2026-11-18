@@ -26,3 +26,5 @@ DROP POLICY IF EXISTS ai_capability_configs_tenant ON ai_capability_configs;
 CREATE POLICY ai_capability_configs_tenant ON ai_capability_configs
   USING (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
   WITH CHECK (organization_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON ai_capability_configs TO nexus_app;

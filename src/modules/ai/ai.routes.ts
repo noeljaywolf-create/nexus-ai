@@ -29,4 +29,31 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
     const decision = await aiService.testAi(request.orgId as string, request.authUser!.id, input.message, input.capability);
     return reply.send({ decision });
   });
+
+  // Detect locally-available AI runtimes (e.g. Ollama) so the UI can offer one-click setup.
+  // No external AI/provider keys required.
+  app.get("/ai/local-availability", { preHandler: [requirePermission("ai:manage")] }, async (_request, reply) => {
+    const candidates = ["http://localhost:11434", "http://127.0.0.1:11434"];
+    const result: { ollama: { available: boolean; baseUrl: string | null; models: string[] } } = {
+      ollama: { available: false, baseUrl: null, models: [] },
+    };
+    for (const baseUrl of candidates) {
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 1200);
+        const res = await fetch(`${baseUrl}/api/tags`, { signal: controller.signal });
+        clearTimeout(timeout);
+        if (!res.ok) continue;
+        const data: any = await res.json().catch(() => null);
+        const models = Array.isArray(data?.models)
+          ? data.models.map((m: any) => m?.name || m?.model).filter((x: any) => typeof x === "string")
+          : [];
+        result.ollama = { available: true, baseUrl, models };
+        break;
+      } catch {
+        // not available, try next
+      }
+    }
+    return reply.send(result);
+  });
 }

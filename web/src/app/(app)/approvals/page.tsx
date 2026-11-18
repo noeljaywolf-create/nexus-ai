@@ -10,17 +10,22 @@ function explain(r: any) {
   if (preview?.recipientCount != null) impact.push(`Will reach ~${preview.recipientCount} eligible recipient(s)${preview.skippedCount ? ` (${preview.skippedCount} skipped by consent/eligibility).` : "."}`);
   if (r.actionType === "content.publish" || r.actionType === "content.schedule") impact.push("Publishes/schedules content to the selected channel and audience.");
   if (String(r.actionType || "").startsWith("ads.")) impact.push("May create/manage ads or change spend/delivery within connected accounts.");
+  if (r.actionType === "learning.apply") impact.push("Activates a governed learning (knowledge/playbook/example) so future AI replies/assist can use it.");
   if (!impact.length) impact.push("Executes the proposed action within the system and connected services (where enabled).");
-  const why = r.reason || (risk === "high" || risk === "critical" ? "High-impact or risky action requires human approval by policy." : "Policy requires approval for this action.");
+  const why = r.reason || (r.actionType === "learning.apply"
+    ? "Applying learned knowledge changes how the AI behaves and requires human approval and audit."
+    : (risk === "high" || risk === "critical" ? "High-impact or risky action requires human approval by policy." : "Policy requires approval for this action."));
   const checks = [
     `Risk assessed as ${String(risk).toUpperCase()}.`,
     `Requested by ${src} and recorded for audit.`,
     preview ? "Pre-execution preview/simulation available (recipients/eligibility/notes)." : "No pre-execution preview attached; review payload before approving.",
-    r.actionType === "campaign.broadcast" ? "Consent/opt-out and eligibility enforced at execution time." : "Policy and permissions enforced at execution time.",
+    r.actionType === "campaign.broadcast" ? "Consent/opt-out and eligibility enforced at execution time." : r.actionType === "learning.apply" ? "Only approved, auditable learnings become active and influence AI context." : "Policy and permissions enforced at execution time.",
   ];
   const onApprove = r.actionType === "campaign.broadcast"
     ? "Approve & execute will queue eligible messages (or create execution per policy). Delivery depends on provider/template status."
-    : "Approve & execute will perform the action now (or per policy) and record the outcome.";
+    : r.actionType === "learning.apply"
+      ? "Approve & execute will activate this learning so the AI can use it in future responses (auditable, reversible by archiving)."
+      : "Approve & execute will perform the action now (or per policy) and record the outcome.";
   return { why, impact, checks, onApprove };
 }
 

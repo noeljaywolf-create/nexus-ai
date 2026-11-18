@@ -42,6 +42,7 @@ const IMPORTANT_ACTIONS = new Set([
   "ads.create",
   "ads.manage",
   "ads.budget_change",
+  "learning.apply", // governed: applying learned knowledge/playbooks/examples changes AI behavior
 ]);
 
 function defaultRisk(actionType: string, spendCents?: number): RiskLevel {

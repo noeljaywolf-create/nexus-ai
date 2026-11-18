@@ -66,6 +66,9 @@ export default function CampaignsPage() {
       {err && <div className="card p-3 bg-rose-50 text-rose-800 text-sm border-rose-200">{err}</div>}
       <div className="grid lg:grid-cols-3 gap-6">
         <section className="card p-5 lg:col-span-2 space-y-4">
+          <div className="rounded-xl border bg-blue-50/60 border-blue-200 p-3 text-sm text-slate-700">
+            <span className="font-medium text-slate-900">Bring your own content:</span> Upload or link images/videos in <a href="/content" className="text-blue-700 underline">Content</a> and reuse them as ad creatives in <a href="/ads" className="text-blue-700 underline">Ads</a>. AI generation is optional.
+          </div>
           <div>
             <h2 className="font-semibold mb-3">Create campaign (with budget)</h2>
             <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2 items-end">

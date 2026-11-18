@@ -6,6 +6,7 @@ export const capabilityProviderSchema = z.enum([
   "fallback",
   "openai",
   "anthropic",
+  "gemini",
   "ollama",
   "openai_compatible",
   "runway",
@@ -25,7 +26,7 @@ export const updateAiConfigSchema = z
     // Legacy/global fields (backward compatible) - treated as chat/default
     enabled: z.boolean().optional(),
     autoReply: z.boolean().optional(),
-    provider: z.enum(["fallback", "openai", "anthropic", "ollama"]).optional(),
+    provider: z.enum(["fallback", "openai", "anthropic", "gemini", "ollama"]).optional(),
     model: z.string().max(200).nullable().optional(),
     /** Write-only: encrypted at rest, never returned. */
     apiKey: z.string().max(500).optional(),

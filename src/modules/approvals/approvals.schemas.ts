@@ -12,6 +12,7 @@ export const ACTION_TYPES = [
   "ads.create",
   "ads.manage",
   "ads.budget_change",
+  "learning.apply",
 ] as const;
 
 export type ActionType = (typeof ACTION_TYPES)[number];

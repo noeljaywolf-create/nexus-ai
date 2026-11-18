@@ -6,17 +6,24 @@ import { env } from "../../../config/env.js";
 import { normalizeBaseUrl, parseBaseUrls } from "../../../config/outbound-urls.js";
 import { badRequest } from "../../../errors.js";
 
-type Provider = "openai" | "anthropic" | "ollama";
+type Provider = "openai" | "anthropic" | "gemini" | "ollama";
 const defaults: Record<Provider, string> = {
-  openai: "https://api.openai.com", anthropic: "https://api.anthropic.com", ollama: "http://127.0.0.1:11434",
+  openai: "https://api.openai.com",
+  anthropic: "https://api.anthropic.com",
+  gemini: "https://generativelanguage.googleapis.com",
+  ollama: "http://127.0.0.1:11434",
 };
 
 export function approvedLlmBaseUrl(provider: Provider, requested: string | null): string {
   let base: string;
   try { base = normalizeBaseUrl(requested ?? defaults[provider]); }
   catch { throw badRequest("Invalid AI provider base URL", "LLM_URL_BLOCKED"); }
-  const approved = parseBaseUrls(provider === "openai" ? env.LLM_OPENAI_BASE_URLS
-    : provider === "anthropic" ? env.LLM_ANTHROPIC_BASE_URLS : env.LLM_OLLAMA_BASE_URLS);
+  const approved = parseBaseUrls(
+    provider === "openai" ? env.LLM_OPENAI_BASE_URLS
+      : provider === "anthropic" ? env.LLM_ANTHROPIC_BASE_URLS
+        : provider === "gemini" ? env.LLM_GEMINI_BASE_URLS
+          : env.LLM_OLLAMA_BASE_URLS,
+  );
   if (!approved.has(base)) throw badRequest("AI endpoint is not approved by the operator", "LLM_URL_BLOCKED");
   if (new URL(base).protocol !== "https:" && !parseBaseUrls(env.LLM_PRIVATE_BASE_URLS).has(base)) {
     throw badRequest("Plain HTTP AI endpoints need explicit private-endpoint approval", "LLM_URL_BLOCKED");

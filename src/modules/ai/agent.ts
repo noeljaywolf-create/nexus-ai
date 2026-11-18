@@ -35,6 +35,8 @@ export interface AgentDecision {
   entities?: string[] | undefined;
   nextActions?: string[] | undefined;
   reasoning?: string | null;
+  infoUsed?: string[] | undefined;
+  infoMissing?: string[] | undefined;
 }
 
 const decisionSchema = z.object({
@@ -49,12 +51,80 @@ const decisionSchema = z.object({
   entities: z.array(z.string().max(120)).max(10).optional(),
   next_actions: z.array(z.string().max(240)).max(5).optional(),
   reasoning: z.string().max(800).nullish(),
+  info_used: z.array(z.string().max(300)).max(8).optional(),
+  info_missing: z.array(z.string().max(300)).max(8).optional(),
 });
+
+function clipText(s: string, max: number): string {
+  const t = s.replace(/\s+/g, " ").trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
+function splitKnowledgeChunks(knowledge: string): string[] {
+  return knowledge
+    .split(/\n{2,}|(?=^\s*(?:About|Hours|Key policies|Policies|FAQ|Products|Services|Pricing|Delivery|Contact)\b)/gim)
+    .flatMap((b) => b.split(/\n/))
+    .map((l) => l.replace(/^[-*•]\s*/, "").trim())
+    .filter((l) => l.length >= 12);
+}
+
+function topicTerms(question: string): string[] {
+  const q = question.toLowerCase();
+  const terms = new Set<string>();
+  const add = (...xs: string[]) => xs.forEach((x) => terms.add(x));
+  const qWords = q.match(/[a-z0-9]{3,}/g) || [];
+  for (const w of qWords) if (!/^(the|and|for|you|your|are|can|how|what|when|where|with|this|that|have|has|from|our|about|please|want|need|like|much|does|there|any)$/i.test(w)) terms.add(w);
+  if (/(hour|open|close|time|when|schedule)/.test(q)) add("hour", "open", "close", "time", "schedule", "mon", "tue", "wed", "thu", "fri", "sat", "sun");
+  if (/(price|cost|how much|rate|fee|charge|quote)/.test(q)) add("price", "cost", "rate", "fee", "charge", "quote", "$", "usd", "eur", "gbp");
+  if (/(deliver|shipping|ship|pickup|collect|location|address|where)/.test(q)) add("deliver", "delivery", "shipping", "pickup", "collect", "location", "address", "where");
+  if (/(book|appoint|reservation|reserve|schedule)/.test(q)) add("book", "booking", "appointment", "reservation", "reserve", "schedule");
+  if (/(refund|return|cancel|policy|warranty|guarantee)/.test(q)) add("refund", "return", "cancel", "policy", "warranty", "guarantee");
+  if (/(service|product|offer|sell|menu|catalog|option)/.test(q)) add("service", "services", "product", "products", "offer", "menu", "catalog", "option");
+  if (/(stock|available|availability|have)/.test(q)) add("stock", "available", "availability");
+  return [...terms];
+}
+
+function extractRelevantSnippets(text: string | null | undefined, question: string, maxSnippets = 3, maxChars = 700): string[] {
+  if (!text || !text.trim()) return [];
+  const chunks = splitKnowledgeChunks(text);
+  if (chunks.length === 0) return [];
+  const terms = topicTerms(question);
+  const scored = chunks.map((c) => {
+    const lc = c.toLowerCase();
+    let score = 0;
+    for (const t of terms) if (t.length >= 2 && lc.includes(t)) score += t.length >= 5 ? 3 : 2;
+    // slight boost for informative lines (numbers, times, currency, colons)
+    if (/\d/.test(c)) score += 1;
+    if (/[:$€£]/.test(c)) score += 1;
+    return { c, score };
+  }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score || a.c.length - b.c.length);
+
+  const picked: string[] = [];
+  let used = 0;
+  for (const s of scored) {
+    const line = clipText(s.c, 220);
+    if (picked.some((p) => p === line)) continue;
+    if (used + line.length > maxChars) break;
+    picked.push(line);
+    used += line.length;
+    if (picked.length >= maxSnippets) break;
+  }
+  // If nothing scored but knowledge exists and question is general/about, include a short overview
+  if (picked.length === 0 && /(what do you do|about|services|products|business|who are you|tell me)/i.test(question)) {
+    for (const c of chunks.slice(0, 2)) {
+      const line = clipText(c, 220);
+      if (used + line.length > maxChars) break;
+      picked.push(line);
+      used += line.length;
+    }
+  }
+  return picked;
+}
 
 /**
  * Deterministic, dependency-free decision used when no LLM is configured
- * or the configured provider fails. Keeps the channel functional (and the
- * test suite network-free) instead of dropping inbound messages.
+ * or the configured provider fails. Grounds replies in provided business
+ * knowledge/inventory context when available, and never invents facts.
  */
 export function ruleBasedDecision(input: AgentInput): AgentDecision {
   const text = input.latestMessage.toLowerCase();
@@ -77,17 +147,51 @@ export function ruleBasedDecision(input: AgentInput): AgentDecision {
   const firstName = input.contactName?.split(" ")[0] ?? null;
   const lead = firstName ? ` ${firstName}` : "";
 
+  const knowledgeSnippets = extractRelevantSnippets(input.config.knowledge, input.latestMessage, 3, 650);
+  const inventorySnippets = extractRelevantSnippets(input.inventoryContext, input.latestMessage, 2, 350);
+  const hasContext = knowledgeSnippets.length > 0 || inventorySnippets.length > 0;
+
+  const contextBlock = () => {
+    const parts: string[] = [];
+    if (knowledgeSnippets.length) parts.push(knowledgeSnippets.map((s) => `- ${s}`).join("\n"));
+    if (inventorySnippets.length) parts.push(`Inventory/catalog info:\n${inventorySnippets.map((s) => `- ${s}`).join("\n")}`);
+    return parts.join("\n");
+  };
+
   let reply: string;
   if (stop) {
     reply = `Understood${lead}. I can help stop further messages. If you'd like, tell me "STOP" to confirm opt-out, or let me know how I can assist now.`;
   } else if (handoff) {
     reply = `Of course${lead} — I can connect you with a teammate who can help with this personally. Could you share a bit more detail so we can assist you quickly?`;
-  } else if (buyingIntent || availability) {
-    reply = `Thanks for reaching out${lead}! I can help with that. To point you to the best option, could you share what you need (product/service, quantity, and timing)? I'll guide you from there.`;
+    if (hasContext) reply += `\n\nWhat I can confirm from our info:\n${contextBlock()}`;
   } else if (greeting) {
-    reply = `Hi${lead}! How can I help you today — are you looking for information, pricing, availability, or support?`;
+    if (knowledgeSnippets.length) {
+      reply = `Hi${lead}! How can I help you today?\n\nHere is what I can share from our info:\n${knowledgeSnippets.slice(0, 2).map((s) => `- ${s}`).join("\n")}\n\nIf you tell me what you need (information, pricing, availability, or support), I can help further.`;
+    } else {
+      reply = `Hi${lead}! How can I help you today — are you looking for information, pricing, availability, or support?`;
+    }
+  } else if (hasContext) {
+    // Grounded response using available business/inventory facts (no guessing).
+    reply = `Thanks for reaching out${lead}. Here is what I can confirm from our available information:\n${contextBlock()}\n\n`;
+    if (buyingIntent || availability) {
+      reply += "If you share what you need (product/service, quantity, and timing), I can help with the next step. If you need a specific price, stock level, or commitment not shown above, I can connect you with a person to confirm.";
+    } else {
+      reply += "If you need details that are not shown above, tell me and I can help collect the right information or connect you with a person.";
+    }
+  } else if (buyingIntent || availability) {
+    reply = `Thanks for reaching out${lead}! I can help with that. To point you to the best option, could you share what you need (product/service, quantity, and timing)?`;
+    if (input.config.knowledge || input.inventoryContext) {
+      reply += " I don't have that specific detail in the information available to me right now, but I can help you get an accurate answer from our team.";
+    } else {
+      reply += " I'll guide you from there and connect you with a person if specific pricing or availability needs confirmation.";
+    }
   } else {
     reply = `Thanks for your message${lead}. I can help — could you tell me a bit more about what you're looking for so I can give you the most useful answer?`;
+    if (!input.config.knowledge && !input.inventoryContext) {
+      reply += " (Tip: adding your business details, hours, and policies in Settings helps me answer common questions more accurately.)";
+    } else {
+      reply += " I don't want to guess details that aren't available; I can connect you with a person if needed.";
+    }
   }
 
   const intent = stop ? "opt_out" : handoff ? "handoff_request" : buyingIntent ? "purchase_intent" : availability ? "availability" : greeting ? "greeting" : "general_inquiry";
@@ -97,6 +201,16 @@ export function ruleBasedDecision(input: AgentInput): AgentDecision {
     : qualified
       ? ["Answer with accurate info (no guessing)", "Confirm needs and qualify (budget/timeline/fit)", "Offer clear next step (quote, booking, or order)"]
       : ["Understand the request", "Provide helpful information", "Ask a qualifying follow-up question"];
+
+  const infoUsed: string[] = [];
+  if (knowledgeSnippets.length) infoUsed.push(...knowledgeSnippets.slice(0, 3).map((s) => `Business info: ${s}`));
+  if (inventorySnippets.length) infoUsed.push(...inventorySnippets.slice(0, 2).map((s) => `Catalog: ${s}`));
+  const infoMissing: string[] = [];
+  if ((buyingIntent || availability) && !hasContext) infoMissing.push("Specific pricing, availability, or offer details are not in the provided business info/catalog.");
+  if (/(hour|open|close|time|when|schedule)/.test(text) && knowledgeSnippets.length === 0) infoMissing.push("Hours/schedule details not found in provided info.");
+  if (/(price|cost|how much|rate|fee|quote)/.test(text) && !knowledgeSnippets.some((s) => /\d|[$€£]|price|cost|rate|fee/i.test(s)) && !inventorySnippets.some((s) => /\d|[$€£]/.test(s))) infoMissing.push("Exact pricing not confirmed in provided info.");
+  if (/(stock|available|availability|have)/.test(text) && !inventorySnippets.length) infoMissing.push("Live stock/availability not confirmed in provided catalog.");
+  if (!input.config.knowledge && !input.inventoryContext) infoMissing.push("No business details or catalog have been added yet (add them in Settings/Inventory for more accurate answers).");
 
   return {
     reply,
@@ -109,7 +223,11 @@ export function ruleBasedDecision(input: AgentInput): AgentDecision {
     urgency,
     entities,
     nextActions,
-    reasoning: "Rule-based fallback: intent and urgency inferred from the message; response prioritizes helpfulness and safe handoff.",
+    reasoning: hasContext
+      ? "Rule-based fallback grounded in provided business knowledge/inventory context; no facts invented."
+      : "Rule-based fallback: intent inferred from the message; asked for details or offered handoff without guessing missing information.",
+    ...(infoUsed.length ? { infoUsed } : {}),
+    ...(infoMissing.length ? { infoMissing } : {}),
   };
 }
 
@@ -177,6 +295,8 @@ export async function decideReply(input: AgentInput): Promise<AgentDecision> {
       entities: parsed.entities,
       nextActions: parsed.next_actions,
       reasoning: parsed.reasoning ?? null,
+      infoUsed: parsed.info_used,
+      infoMissing: parsed.info_missing,
     };
   } catch (error) {
     console.warn(`[ai] provider "${input.config.provider}" failed, using rule-based fallback: ${(error as Error).message}`);

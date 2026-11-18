@@ -1,0 +1,301 @@
+"use client";
+import { Fragment, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { api, formatDate, formatMoney } from "@/lib/api";
+
+function Card({ title, value, hint, tone = "slate" }: { title: string; value: any; hint?: string; tone?: string }) {
+  const tones: any = { slate: "bg-white", teal: "bg-teal-50 border-teal-100", emerald: "bg-emerald-50 border-emerald-100", amber: "bg-amber-50 border-amber-100", rose: "bg-rose-50 border-rose-100" };
+  return (
+    <div className={`card p-4 ${tones[tone] || tones.slate}`}>
+      <div className="text-sm text-slate-600">{title}</div>
+      <div className="text-2xl font-semibold mt-1 text-slate-900">{value}</div>
+      {hint && <div className="text-xs text-slate-500 mt-1">{hint}</div>}
+    </div>
+  );
+}
+
+function csvEscape(v: any): string {
+  const s = v == null ? "" : String(v);
+  if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+export default function AnalysisPage() {
+  const [days, setDays] = useState(30);
+  const [report, setReport] = useState<any>(null);
+  const [overview, setOverview] = useState<any>(null);
+  const [adPlans, setAdPlans] = useState<any[]>([]);
+  const [adIntegrations, setAdIntegrations] = useState<any>(null);
+  const [adAccounts, setAdAccounts] = useState<any[]>([]);
+  const [orders, setOrders] = useState<any>({ orders: [], total: 0 });
+  const [conversations, setConversations] = useState<any>({ conversations: [], total: 0 });
+  const [attention, setAttention] = useState<any>(null);
+  const [expandedCampaign, setExpandedCampaign] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState<string | null>(null);
+
+  const load = async (d = days) => {
+    setLoading(true); setErr(null);
+    try {
+      const [r, o, p, i, a, ord, conv, att] = await Promise.allSettled([
+        api("/optimization/report"),
+        api(`/campaigns/overview?days=${d}`),
+        api("/ads/plans"),
+        api("/ads/integrations"),
+        api("/ads/accounts"),
+        api("/orders?limit=50"),
+        api("/conversations?limit=50"),
+        api("/operations/attention?limit=30"),
+      ]);
+      if (r.status === "fulfilled") setReport((r.value as any)?.report || r.value);
+      if (o.status === "fulfilled") setOverview((o.value as any)?.overview || o.value);
+      if (p.status === "fulfilled") setAdPlans((p.value as any)?.plans || []);
+      if (i.status === "fulfilled") setAdIntegrations(i.value);
+      if (a.status === "fulfilled") setAdAccounts((a.value as any)?.accounts || []);
+      if (ord.status === "fulfilled") setOrders(ord.value);
+      if (conv.status === "fulfilled") setConversations(conv.value);
+      if (att.status === "fulfilled") setAttention((att.value as any)?.attention || att.value);
+      const failed = [r, o, p, i, a, ord, conv, att].filter((x) => x.status === "rejected").length;
+      if (failed) setErr(`Some data sources could not load (${failed}). Showing available data.`);
+    } catch (e: any) {
+      setErr(e.message || "Failed to load analysis");
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { load(days); }, [days]);
+
+  const campaigns = report?.campaigns || [];
+  const ops = report?.operations || {};
+  const ai = ops.aiContainment || {};
+  const rt = ops.responseTime || {};
+  const ordersByCurrency: any[] = report?.ordersByCurrency || [];
+
+  const totalLeads = campaigns.reduce((n: number, c: any) => n + Number(c.leads || 0), 0);
+  const totalConverted = campaigns.reduce((n: number, c: any) => n + Number(c.converted || 0), 0);
+  const totalSpend = campaigns.reduce((n: number, c: any) => n + Number(c.spendCents || 0), 0);
+  const totalRevenue = campaigns.reduce((n: number, c: any) => n + Number(c.revenueCents || 0), 0);
+  const convRate = totalLeads > 0 ? Math.round((totalConverted / totalLeads) * 1000) / 10 : 0;
+  const roi = totalSpend > 0 ? Math.round(((totalRevenue - totalSpend) / totalSpend) * 1000) / 10 : null;
+
+  const paidOrders = (orders.orders || []).filter((o: any) => ["paid", "fulfilled", "completed"].includes(o.status));
+  const paidRevenueCents = paidOrders.reduce((n: number, o: any) => n + Number(o.totalCents || 0), 0);
+  const paidByCurrency = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const o of paidOrders) {
+      const cur = (o.currency || "USD").toUpperCase();
+      map.set(cur, (map.get(cur) || 0) + Number(o.totalCents || 0));
+    }
+    return Array.from(map.entries()).map(([currency, cents]) => ({ currency, cents }));
+  }, [orders.orders]);
+  const openConvs = (conversations.conversations || []).filter((c: any) => ["open", "pending", "handoff"].includes(c.status)).length;
+  const attentionItems: any[] = attention?.items || [];
+
+  const exportCsv = () => {
+    const lines: string[] = [];
+    lines.push(["campaign", "status", "leads", "converted", "conversionRate", "spendCents", "revenueCents", "roiPercent", "eventBreakdown"].join(","));
+    for (const c of campaigns) {
+      const cr = c.conversionRate ?? (Number(c.leads) > 0 ? Math.round((Number(c.converted) / Number(c.leads)) * 1000) / 10 : 0);
+      const ev = c.eventBreakdown ? Object.entries(c.eventBreakdown).map(([k, v]: any) => `${k}:${v?.count ?? 0}`).join(" | ") : "";
+      lines.push([csvEscape(c.name), csvEscape(c.status), csvEscape(c.leads), csvEscape(c.converted), csvEscape(cr), csvEscape(c.spendCents), csvEscape(c.revenueCents), csvEscape(c.roi ?? ""), csvEscape(ev)].join(","));
+    }
+    lines.push("");
+    lines.push(["metric", "value"].join(","));
+    [["totalLeads", totalLeads], ["totalConverted", totalConverted], ["conversionRatePercent", convRate], ["attributedRevenueCents", totalRevenue], ["attributedSpendCents", totalSpend], ["roiPercent", roi ?? ""], ["ordersPaidRevenueCents", paidRevenueCents], ["aiReplySharePercent", ai.aiReplySharePercent ?? ""], ["avgMinutesToFirstReply", rt.avgMinutesToFirstReply ?? ""], ["medianMinutesToFirstReply", rt.medianMinutesToFirstReply ?? ""]].forEach(([k, v]) => lines.push([csvEscape(k), csvEscape(v)].join(",")));
+    lines.push("");
+    lines.push(["ordersByCurrency", "total", "paidCents"].join(","));
+    for (const r of ordersByCurrency) lines.push([csvEscape(r.currency), csvEscape(r.total), csvEscape(r.paidCents)].join(","));
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a"); a.href = url; a.download = `nexus-analysis-${days}d.csv`; a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const breakdownText = (ev: any) => {
+    if (!ev) return "No tracked events";
+    const parts = Object.entries(ev).map(([k, v]: any) => `${k}: ${v?.count ?? 0}`);
+    return parts.length ? parts.join(" • ") : "No tracked events";
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">Analysis & conversions</h1>
+          <p className="text-sm text-slate-500 mt-1">Track leads, conversions, revenue, campaign/ad performance, SLA/response, and AI handling from data captured in NEXUS (international). Live Meta/Google Ads spend and click/impression sync requires provider API/OAuth configuration.</p>
+        </div>
+        <div className="flex flex-wrap gap-2 items-center">
+          <label className="text-sm text-slate-600">Period:</label>
+          <select className="input py-1.5 text-sm w-28" value={days} onChange={(e) => setDays(Number(e.target.value))}>
+            <option value={7}>7 days</option>
+            <option value={30}>30 days</option>
+            <option value={90}>90 days</option>
+          </select>
+          <button className="btn-secondary" onClick={() => load(days)}>Refresh</button>
+          <button className="btn-secondary" onClick={exportCsv} disabled={loading}>Export CSV</button>
+          <Link href="/ads" className="btn-secondary">Ads</Link>
+          <Link href="/campaigns" className="btn-secondary">Campaigns</Link>
+        </div>
+      </div>
+      {err && <div className="card p-3 bg-amber-50 text-amber-800 text-sm border-amber-200">{err}</div>}
+      {loading && <div className="card p-4 text-sm text-slate-500">Loading analysis...</div>}
+
+      <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <Card title="Leads (tracked)" value={totalLeads} hint={`${totalConverted} converted`} tone="teal" />
+        <Card title="Conversion rate" value={`${convRate}%`} hint={totalLeads > 0 ? "Leads to converted" : "No lead data yet"} tone="emerald" />
+        <Card title="Attributed revenue" value={formatMoney(totalRevenue, "USD")} hint={`Spend ${formatMoney(totalSpend, "USD")} • ROI ${roi == null ? "n/a" : `${roi}%`} (event values)`} tone="emerald" />
+        <Card title="Paid orders (by order currency)" value={paidByCurrency.length <= 1 ? formatMoney(paidRevenueCents, paidByCurrency[0]?.currency || "USD") : `${paidByCurrency.length} currencies`} hint={`${orders.total ?? (orders.orders || []).length} orders total`} tone="slate" />
+      </div>
+
+      <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <Card title="Open conversations" value={openConvs} hint={`${conversations.total ?? 0} total conversations`} />
+        <Card title="Needs attention" value={attention?.summary?.total ?? report?.summary?.handoffConversations ?? 0} hint={attention?.summary ? `${attention.summary.high} high • ${attention.summary.medium} medium` : "Handoffs/SLA signals"} tone={Number(attention?.summary?.high ?? 0) > 0 ? "amber" : "slate"} />
+        <Card title="AI reply share (30d)" value={ai.aiReplySharePercent == null ? "n/a" : `${ai.aiReplySharePercent}%`} hint={`${ai.aiOutboundMessages ?? 0} AI / ${ai.totalOutboundMessages ?? 0} outbound msgs`} tone="teal" />
+        <Card title="Avg first response" value={rt.avgMinutesToFirstReply == null ? "n/a" : `${rt.avgMinutesToFirstReply} min`} hint={`Median ${rt.medianMinutesToFirstReply == null ? "n/a" : `${rt.medianMinutesToFirstReply} min`} • ${rt.samples ?? 0} samples`} tone={rt.avgMinutesToFirstReply != null && rt.avgMinutesToFirstReply > 60 ? "amber" : "slate"} />
+      </div>
+
+      <section className="card p-5">
+        <h2 className="font-semibold mb-3">Conversion funnel (tracked in NEXUS)</h2>
+        <p className="text-sm text-slate-500 mb-4">A simplified view of how conversations and campaigns move toward outcomes (based on captured data). Connect ad platform APIs for live click/impression/platform-conversion sync.</p>
+        <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="rounded-xl border p-4 bg-slate-50"><div className="text-xs text-slate-500">Conversations</div><div className="text-xl font-semibold">{conversations.total ?? 0}</div><div className="text-xs text-slate-500 mt-1">{openConvs} open/pending/handoff</div></div>
+          <div className="rounded-xl border p-4 bg-slate-50"><div className="text-xs text-slate-500">Leads (campaigns)</div><div className="text-xl font-semibold">{totalLeads}</div><div className="text-xs text-slate-500 mt-1">Tracked campaign leads</div></div>
+          <div className="rounded-xl border p-4 bg-slate-50"><div className="text-xs text-slate-500">Converted leads</div><div className="text-xl font-semibold">{totalConverted}</div><div className="text-xs text-slate-500 mt-1">{convRate}% conversion rate</div></div>
+          <div className="rounded-xl border p-4 bg-slate-50"><div className="text-xs text-slate-500">Orders</div><div className="text-xl font-semibold">{orders.total ?? (orders.orders || []).length}</div><div className="text-xs text-slate-500 mt-1">Recorded in platform</div></div>
+          <div className="rounded-xl border p-4 bg-emerald-50 border-emerald-100"><div className="text-xs text-slate-600">Attributed / paid revenue</div><div className="text-xl font-semibold">{formatMoney(totalRevenue || paidRevenueCents, "USD")}</div><div className="text-xs text-slate-500 mt-1">Attributed {formatMoney(totalRevenue, "USD")} • Paid (primary) {formatMoney(paidRevenueCents, paidByCurrency[0]?.currency || "USD")}</div></div>
+        </div>
+      </section>
+
+      <div className="grid xl:grid-cols-2 gap-6">
+        <section className="card p-5">
+          <div className="flex items-center justify-between mb-3"><h2 className="font-semibold">Campaign performance & conversion drilldown</h2><span className="text-xs text-slate-500">Click a row for event breakdown</span></div>
+          <div className="overflow-auto">
+            <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-2">Campaign</th><th>Status</th><th>Leads</th><th>Conv</th><th>Conv %</th><th>Spend</th><th>Revenue</th><th>ROI</th></tr></thead><tbody>
+              {campaigns.map((c: any) => (
+                <Fragment key={c.id}>
+                  <tr className="border-t hover:bg-slate-50 cursor-pointer" onClick={() => setExpandedCampaign(expandedCampaign === c.id ? null : c.id)}>
+                    <td className="p-2 font-medium"><span className="mr-1 text-slate-400">{expandedCampaign === c.id ? "▾" : "▸"}</span>{c.name}</td>
+                    <td><span className="badge bg-slate-100 text-slate-700">{c.status}</span></td><td>{c.leads}</td><td>{c.converted}</td><td>{c.conversionRate ?? (c.leads > 0 ? Math.round((c.converted / c.leads) * 1000) / 10 : 0)}%</td><td>{formatMoney(Number(c.spendCents || 0), "USD")}</td><td>{formatMoney(Number(c.revenueCents || 0), "USD")}</td><td>{c.roi == null ? "-" : `${c.roi}%`}</td>
+                  </tr>
+                  {expandedCampaign === c.id && (
+                    <tr className="bg-slate-50/70"><td colSpan={8} className="p-3 text-xs text-slate-700">
+                      <div className="font-medium mb-1">Conversion & tracking event drilldown</div>
+                      <div className="mb-1">{breakdownText(c.eventBreakdown)}</div>
+                      {c.eventBreakdown && Object.keys(c.eventBreakdown).length > 0 && (
+                        <div className="flex flex-wrap gap-2 mt-2">{Object.entries(c.eventBreakdown).map(([k, v]: any) => <span key={k} className="badge bg-white border border-slate-200 text-slate-700">{k}: {v.count}{v.valueCents ? ` (${formatMoney(Number(v.valueCents), "USD")})` : ""}</span>)}</div>
+                      )}
+                      <div className="mt-2 text-slate-500">Linked/ad platform click/impression/conversion sync from Meta/Google requires provider API setup. Tracked events shown are those ingested in NEXUS.</div>
+                    </td></tr>
+                  )}
+                </Fragment>
+              ))}
+              {campaigns.length === 0 && <tr><td colSpan={8} className="p-4 text-slate-500">No campaign data yet. Create campaigns, track events/leads, and record conversions/orders to see performance here.</td></tr>}
+            </tbody></table>
+          </div>
+          {overview?.summary && <div className="mt-3 text-xs text-slate-500">Campaign overview ({days}d): active {overview.summary.active ?? 0}, leads {overview.summary.leads ?? 0}, conversions {overview.summary.conversions ?? 0}, avg conv {overview.summary.averageConversionRate ?? 0}%.</div>}
+        </section>
+
+        <section className="card p-5">
+          <div className="flex items-center justify-between mb-3"><h2 className="font-semibold">SLA, AI containment & attention</h2><Link href="/inbox" className="text-sm text-teal-700 hover:underline">Open inbox</Link></div>
+          <div className="grid sm:grid-cols-2 gap-3 mb-4">
+            <div className="border rounded-xl p-3"><div className="text-xs text-slate-500">AI containment (30d)</div><div className="text-lg font-semibold">{ai.aiReplySharePercent == null ? "n/a" : `${ai.aiReplySharePercent}%`}</div><div className="text-xs text-slate-500 mt-1">AI outbound {ai.aiOutboundMessages ?? 0} • Agent {ai.agentOutboundMessages ?? 0} • Inbound {ai.inboundMessages ?? 0}</div><div className="text-xs text-slate-500">Conversations with AI activity: {ai.conversationsWithAiActivity ?? 0} • In handoff/paused: {ai.conversationsInHandoffOrPaused ?? 0}</div></div>
+            <div className="border rounded-xl p-3"><div className="text-xs text-slate-500">Response time (30d, indicative)</div><div className="text-lg font-semibold">{rt.avgMinutesToFirstReply == null ? "n/a" : `${rt.avgMinutesToFirstReply} min avg`}</div><div className="text-xs text-slate-500 mt-1">Median {rt.medianMinutesToFirstReply == null ? "n/a" : `${rt.medianMinutesToFirstReply} min`} • Samples {rt.samples ?? 0}</div><div className="text-xs text-slate-500">Approx. first outbound reply within 24h of inbound (tracked messages).</div></div>
+          </div>
+          <div className="text-sm font-medium mb-2">Attention queue (top items)</div>
+          <div className="space-y-2 max-h-72 overflow-auto pr-1">
+            {attentionItems.slice(0, 8).map((it: any) => (
+              <div key={it.id} className={`border rounded-lg p-2 text-sm ${it.priority === "high" ? "bg-rose-50/50 border-rose-100" : it.priority === "medium" ? "bg-amber-50/40 border-amber-100" : "bg-white"}`}>
+                <div className="flex items-center justify-between gap-2"><span className="font-medium">{it.title}</span><span className={`badge ${it.priority === "high" ? "bg-rose-100 text-rose-700" : it.priority === "medium" ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-700"}`}>{it.priority}</span></div>
+                <div className="text-xs text-slate-600 mt-1">{it.reason}</div>
+                <div className="text-xs text-slate-500 mt-1">{it.suggestedAction}{it.sla?.state ? ` • SLA: ${it.sla.state}${it.sla.ageMinutes != null ? ` (${it.sla.ageMinutes}m)` : ""}` : ""}{it.assignedUserName ? ` • ${it.assignedUserName}` : ""}</div>
+              </div>
+            ))}
+            {attentionItems.length === 0 && <div className="text-sm text-slate-500">No attention items right now. Handoffs, overdue replies, hot leads, and stale conversations will appear here.</div>}
+          </div>
+        </section>
+      </div>
+
+      <div className="grid xl:grid-cols-2 gap-6">
+        <section className="card p-5">
+          <div className="flex items-center justify-between mb-3"><h2 className="font-semibold">Ad conversions & delivery status</h2><Link href="/ads" className="text-sm text-teal-700 hover:underline">Manage ads</Link></div>
+          <p className="text-sm text-slate-500 mb-3">Ad plans and creatives prepared in NEXUS. Link plans to internal campaigns (metadata) for conversion drilldowns from tracked data. Live delivery, spend, impressions, clicks, and platform-side conversion sync from Meta/Google require provider API & OAuth setup.</p>
+          <div className="space-y-2">
+            {adPlans.slice(0, 8).map((p: any) => (
+              <div key={p.id} className="border rounded-xl p-3 flex items-center justify-between gap-3">
+                <div><div className="font-medium text-sm">{p.name}</div><div className="text-xs text-slate-500">{p.provider} • {p.objective || "objective n/a"} • daily {p.dailyBudgetCents ?? "-"}c • {(Array.isArray(p.creatives) ? p.creatives.length : 0)} creative(s){p.metadata?.campaignId ? " • linked campaign" : ""}{p.externalCampaignId ? ` • ext ${p.externalCampaignId}` : ""}</div></div>
+                <span className={`badge ${p.status === "active" ? "bg-emerald-100 text-emerald-700" : p.status === "pending_approval" ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-700"}`}>{p.status}</span>
+              </div>
+            ))}
+            {adPlans.length === 0 && <div className="text-sm text-slate-500">No ad plans yet. Create plans in Ads and reuse your own creatives; launch/manage actions are approval-gated.</div>}
+          </div>
+          {adIntegrations?.connectors && (
+            <div className="mt-4 grid sm:grid-cols-3 gap-2">
+              {adIntegrations.connectors.map((c: any) => (
+                <div key={c.provider} className="border rounded-lg p-2 text-xs"><div className="font-medium">{c.name}</div><div className="text-slate-500">{c.status === "account_linked" ? "Account linked" : "Not connected"} • {c.liveSync ? "Live sync on" : "Live sync needs config"}</div></div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="card p-5">
+          <h2 className="font-semibold mb-3">Orders by currency (multi-market)</h2>
+          <p className="text-sm text-slate-500 mb-3">International view: revenue is grouped by order currency. Attributed campaign event values are stored as cents; align currency context per market/account when comparing across regions.</p>
+          <div className="overflow-auto mb-4">
+            <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-2">Currency</th><th>Orders</th><th>Paid revenue</th></tr></thead><tbody>
+              {(ordersByCurrency.length ? ordersByCurrency : paidByCurrency.map((p) => ({ currency: p.currency, total: "-", paidCents: p.cents }))).map((r: any, i: number) => (
+                <tr key={i} className="border-t"><td className="p-2 font-medium">{r.currency || "USD"}</td><td>{r.total}</td><td>{formatMoney(Number(r.paidCents || 0), r.currency || "USD")}</td></tr>
+              ))}
+              {ordersByCurrency.length === 0 && paidByCurrency.length === 0 && <tr><td colSpan={3} className="p-4 text-slate-500">No order currency data yet.</td></tr>}
+            </tbody></table>
+          </div>
+          <div className="flex items-center justify-between mb-2"><h3 className="font-medium">Recent orders</h3><Link href="/orders" className="text-sm text-teal-700 hover:underline">View orders</Link></div>
+          <div className="overflow-auto max-h-56">
+            <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-2">Order</th><th>Status</th><th>Total</th><th>Created</th></tr></thead><tbody>
+              {(orders.orders || []).slice(0, 8).map((o: any) => (
+                <tr key={o.id} className="border-t"><td className="p-2 font-medium">{String(o.id).slice(0, 8)}{o.externalId ? ` • ${o.externalId}` : ""}</td><td><span className="badge bg-slate-100 text-slate-700">{o.status}</span></td><td>{formatMoney(o.totalCents, o.currency || "USD")}</td><td>{formatDate(o.createdAt)}</td></tr>
+              ))}
+              {(orders.orders || []).length === 0 && <tr><td colSpan={4} className="p-4 text-slate-500">No orders yet. Orders linked to conversations/campaigns help close the loop from ads to revenue.</td></tr>}
+            </tbody></table>
+          </div>
+        </section>
+      </div>
+
+      <div className="grid xl:grid-cols-2 gap-6">
+        <section className="card p-5">
+          <h2 className="font-semibold mb-3">Recommendations & insights</h2>
+          <div className="space-y-3">
+            {(report?.recommendations || []).slice(0, 10).map((rec: any, i: number) => (
+              <div key={i} className="rounded-xl border p-3 bg-white">
+                <div className="flex items-center justify-between gap-2"><div className="text-xs uppercase tracking-wide text-slate-500">{rec.type} • {rec.priority}</div>{rec.entityId && <span className="text-[11px] text-slate-400">campaign {String(rec.entityId).slice(0, 8)}</span>}</div>
+                <div className="text-sm mt-1 font-medium">{rec.message}</div>
+                {rec.why && <div className="text-xs text-slate-600 mt-1"><b>Why:</b> {rec.why}</div>}
+                {Array.isArray(rec.suggestedActions) && rec.suggestedActions.length > 0 && <div className="text-xs text-slate-600 mt-1"><b>Suggested actions:</b> {rec.suggestedActions.join(" • ")}</div>}
+              </div>
+            ))}
+            {(!report?.recommendations || report.recommendations.length === 0) && <div className="text-sm text-slate-500">No recommendations yet. As leads, conversations, conversions, orders, and spend data flow in, NEXUS will surface actionable insights.</div>}
+          </div>
+          {Array.isArray(report?.notes) && <ul className="mt-3 text-xs text-slate-500 list-disc pl-5 space-y-1">{report.notes.map((n: string, i: number) => <li key={i}>{n}</li>)}</ul>}
+        </section>
+
+        <section className="card p-5">
+          <h2 className="font-semibold mb-3">Ad plans detail</h2>
+          <p className="text-sm text-slate-500 mb-3">Plans can be linked to internal campaigns via metadata for conversion drilldowns (insights endpoint). External IDs help reconcile with provider campaigns when live sync is configured.</p>
+          <div className="space-y-2 max-h-[420px] overflow-auto pr-1">
+            {adPlans.map((p: any) => (
+              <div key={p.id} className="border rounded-xl p-3">
+                <div className="flex items-center justify-between gap-2"><div className="font-medium text-sm">{p.name}</div><span className={`badge ${p.status === "active" ? "bg-emerald-100 text-emerald-700" : p.status === "pending_approval" ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-700"}`}>{p.status}</span></div>
+                <div className="text-xs text-slate-500 mt-1">{p.provider} • {p.objective || "objective n/a"} • daily {p.dailyBudgetCents ?? "-"}c • lifetime {p.lifetimeBudgetCents ?? "-"}c</div>
+                <div className="text-xs text-slate-500 mt-1">Creatives: {(Array.isArray(p.creatives) ? p.creatives.length : 0)} • Linked campaign: {p.metadata?.campaignId ? String(p.metadata.campaignId).slice(0, 8) : "none"} • External campaign: {p.externalCampaignId || "none"}</div>
+              </div>
+            ))}
+            {adPlans.length === 0 && <div className="text-sm text-slate-500">No ad plans yet.</div>}
+          </div>
+        </section>
+      </div>
+
+      <section className="card p-4 text-sm text-slate-600 bg-slate-50/60">
+        <b>About this analysis (international):</b> Metrics shown are based on data captured in your NEXUS workspace (campaigns/leads/conversions, tracked events, conversations, and orders). AI containment and response times are indicative metrics derived from tracked messages (last 30 days). Attributed campaign values are event-based cents; order revenue is shown by order currency for multi-market clarity. Ad platform metrics (impressions, clicks, platform conversions, live spend) require connecting Meta Ads Manager / Google Ads APIs with OAuth and credentials configured on the server. Actions affecting spend or publishing remain approval-gated by policy.
+      </section>
+    </div>
+  );
+}

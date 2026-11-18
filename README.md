@@ -401,8 +401,13 @@ Transitioning from a revenue status to `cancelled`/`refunded` with `adjustInvent
 
 `GET/PUT /api/v1/ai/config` and `POST /api/v1/ai/test` (all require the
 `ai:manage` permission). Providers: `fallback`, `openai`, `anthropic`,
-`ollama`. Provider API keys are write-only, encrypted at rest, and never
-returned (`hasApiKey` is exposed instead).
+`gemini`, `ollama`. Provider API keys are write-only, encrypted at rest, and
+never returned (`hasApiKey` is exposed instead). These are model API
+connections; consumer plans such as ChatGPT Plus, Claude Pro, or Google AI Pro
+are not API credentials for NEXUS. ChatGPT plan sharing requires an approved
+participating integration, while Claude and Gemini API usage use their own
+developer billing/credentials. NEXUS does not reuse browser or CLI login
+tokens.
 
 Optional follow-up automation can be configured in the same payload (`followup` in responses): `followupEnabled`, `followupDelayMinutes`, `followupMaxAttempts`, `followupTemplateName`/`followupTemplateLanguage` (for out-of-window nudges, requires opted-in consent), and `followupText` (for in-window nudges). When enabled, the worker periodically queues follow-up reminders for eligible stale/unanswered conversations (not opted out, not paused/handoff/closed, cooldown/max-attempt limited), respecting consent and WhatsApp service-window/template rules, with audit records and outbound queueing.
 
@@ -414,6 +419,7 @@ URL allowlists, which default to OpenAI and Anthropic's official HTTPS endpoints
 ```dotenv
 LLM_OPENAI_BASE_URLS=https://api.openai.com
 LLM_ANTHROPIC_BASE_URLS=https://api.anthropic.com
+LLM_GEMINI_BASE_URLS=https://generativelanguage.googleapis.com
 LLM_OLLAMA_BASE_URLS=
 LLM_PRIVATE_BASE_URLS=
 ```

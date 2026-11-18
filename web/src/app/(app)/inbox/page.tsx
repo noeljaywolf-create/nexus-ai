@@ -7,48 +7,193 @@ export default function InboxPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [detail, setDetail] = useState<any>(null);
   const [assist, setAssist] = useState<any>(null);
+  const [selectedSuggestion, setSelectedSuggestion] = useState<{ index: number; text: string; snapshotId?: string } | null>(null);
+  const [assistRated, setAssistRated] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string|null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<string>("");
+  const [channelFilter, setChannelFilter] = useState<string>("whatsapp");
+  const [composeMode, setComposeMode] = useState<"reply" | "template">("reply");
+  const [tplName, setTplName] = useState("");
+  const [tplLang, setTplLang] = useState("en_US");
+  const [savedTemplates, setSavedTemplates] = useState<any[]>([]);
+  const [templatesLoaded, setTemplatesLoaded] = useState(false);
 
   const load = async () => {
     setLoading(true); setErr(null);
-    try { const res = await api("/conversations?limit=50"); setConversations(res.conversations || res.items || []); }
-    catch(e:any){ setErr(e.message); } finally { setLoading(false); }
-  };
-  const openConv = async (id:string) => {
-    setSelected(id); setAssist(null); setDetail(null);
-    try { const res = await api(`/conversations/${id}?limit=50`); setDetail(res); } catch(e:any){ setErr(e.message); }
-  };
-  const getAssist = async () => {
-    if (!selected) return; setBusy(true);
-    try { const res = await api(`/conversations/${selected}/assist`); setAssist(res.assist || res); } catch(e:any){ setErr(e.message); } finally { setBusy(false); }
-  };
-  const send = async (body?: string) => {
-    if (!selected) return; const msg = (body ?? text).trim(); if (!msg) return;
-    setBusy(true); setErr(null);
-    try { await api(`/conversations/${selected}/reply`, { method:"POST", body: JSON.stringify({ text: msg }) }); setText(""); await openConv(selected); }
-    catch(e:any){ setErr(e.message); } finally { setBusy(false); }
+    try {
+      const params = new URLSearchParams({ limit: "50" });
+      if (statusFilter) params.set("status", statusFilter);
+      if (channelFilter) params.set("channel", channelFilter);
+      const res = await api(`/conversations?${params.toString()}`);
+      setConversations(res.conversations || res.items || []);
+    }
+    catch (e: any) { setErr(e.message); } finally { setLoading(false); }
   };
 
-  useEffect(()=>{ load(); }, []);
-  const messages = useMemo(()=> detail?.messages || detail?.conversation?.messages || [], [detail]);
-  const conv = detail?.conversation || conversations.find(c=>c.id===selected);
+  const openConv = async (id: string) => {
+    setSelected(id); setAssist(null); setDetail(null); setSelectedSuggestion(null); setAssistRated(null); setNotice(null); setErr(null); setComposeMode("reply");
+    try { const res = await api(`/conversations/${id}?limit=50`); setDetail(res); }
+    catch (e: any) { setErr(e.message); }
+  };
+
+  const getAssist = async () => {
+    if (!selected) return; setBusy(true); setErr(null); setNotice(null);
+    try {
+      const res = await api(`/conversations/${selected}/assist`);
+      setAssist(res.assist || res);
+      setSelectedSuggestion(null);
+      setAssistRated(null);
+    } catch (e: any) { setErr(e.message); }
+    finally { setBusy(false); }
+  };
+
+  const captureFeedback = async (payload: any, silent = false) => {
+    if (!selected) return;
+    try {
+      await api("/learning/feedback", { method: "POST", body: JSON.stringify({ conversationId: selected, ...payload }) });
+      if (!silent) setNotice("Feedback captured for governed learning.");
+    } catch {
+      // best-effort: feedback should never block the operator
+    }
+  };
+
+  const rateAssist = async (signal: "helpful" | "not_helpful") => {
+    if (!assist?.snapshotId) return;
+    setAssistRated(signal);
+    await captureFeedback({ kind: "assist_rating", signal, assistSnapshotId: assist.snapshotId, details: { intent: assist.intent, confidence: assist.confidence, provider: assist.provider, fallback: assist.fallback } });
+  };
+
+  const pickSuggestion = (s: string, i: number) => {
+    setText(s);
+    setSelectedSuggestion({ index: i, text: s, snapshotId: assist?.snapshotId });
+    setComposeMode("reply");
+  };
+
+  const send = async () => {
+    if (!selected) return; const msg = text.trim(); if (!msg) return;
+    setBusy(true); setErr(null); setNotice(null);
+    try {
+      if (selectedSuggestion?.snapshotId) {
+        const edited = msg !== selectedSuggestion.text;
+        await api(`/conversations/${selected}/assist/reply`, {
+          method: "POST",
+          body: JSON.stringify({ text: msg, suggestionIndex: selectedSuggestion.index, snapshotId: selectedSuggestion.snapshotId }),
+        });
+        await captureFeedback(edited
+          ? { kind: "reply_correction", signal: "edited", assistSnapshotId: selectedSuggestion.snapshotId, originalText: selectedSuggestion.text, finalText: msg, details: { suggestionIndex: selectedSuggestion.index } }
+          : { kind: "assist_used", signal: "used", assistSnapshotId: selectedSuggestion.snapshotId, originalText: selectedSuggestion.text, finalText: msg, details: { suggestionIndex: selectedSuggestion.index } }, true);
+        if (edited) setNotice("Reply sent and correction captured (can inform governed learning).");
+      } else {
+        await api(`/conversations/${selected}/reply`, { method: "POST", body: JSON.stringify({ text: msg }) });
+      }
+      setText("");
+      setSelectedSuggestion(null);
+      await openConv(selected);
+      await load();
+    } catch (e: any) { setErr(e?.data?.error || e.message || "Failed to send"); }
+    finally { setBusy(false); }
+  };
+
+  const sendTemplate = async () => {
+    if (!selected) return;
+    const name = tplName.trim();
+    const lang = tplLang.trim() || "en_US";
+    if (!name) { setErr("Template name is required."); return; }
+    setBusy(true); setErr(null); setNotice(null);
+    try {
+      await api(`/conversations/${selected}/template`, { method: "POST", body: JSON.stringify({ name, languageCode: lang }) });
+      setNotice(`Template "${name}" queued/sent request submitted. Delivery status will update in the thread.`);
+      setTplName("");
+      await openConv(selected);
+      await load();
+    } catch (e: any) { setErr(e?.data?.error || e.message || "Failed to send template"); }
+    finally { setBusy(false); }
+  };
+
+  const logOutcome = async (outcome: string, label: string) => {
+    await captureFeedback({ kind: "outcome", signal: outcome, outcome, details: { label } });
+  };
+
+  const handoff = async () => {
+    if (!selected) return; setBusy(true); setErr(null);
+    try {
+      await api(`/conversations/${selected}/handoff`, { method: "POST", body: JSON.stringify({ reason: "Manual handoff from inbox" }) });
+      await logOutcome("handoff", "Handed off to human");
+      setNotice("Conversation handed off to a human (outcome captured).");
+      await openConv(selected); await load();
+    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  };
+
+  const closeConversation = async () => {
+    if (!selected) return; setBusy(true); setErr(null);
+    try {
+      await api(`/conversations/${selected}/close`, { method: "POST", body: JSON.stringify({}) });
+      await logOutcome("resolved", "Closed/resolved");
+      setNotice("Conversation closed and outcome captured.");
+      await openConv(selected); await load();
+    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  };
+
+  const resume = async () => {
+    if (!selected) return; setBusy(true); setErr(null);
+    try {
+      await api(`/conversations/${selected}/resume`, { method: "POST", body: JSON.stringify({}) });
+      setNotice("AI automation resumed for this conversation.");
+      await openConv(selected); await load();
+    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  };
+
+  useEffect(() => { load(); }, [statusFilter, channelFilter]);
+  useEffect(() => {
+    (async () => {
+      try { const r = await api("/whatsapp/templates?limit=100"); setSavedTemplates(r.items || []); }
+      catch { /* permission/config may not allow; manual entry still works */ }
+      finally { setTemplatesLoaded(true); }
+    })();
+  }, []);
+  const messages = useMemo(() => detail?.messages || detail?.conversation?.messages || [], [detail]);
+  const conv = detail?.conversation || conversations.find(c => c.id === selected);
+
+  const windowInfo = useMemo(() => {
+    const t = conv?.lastInboundAt ? new Date(conv.lastInboundAt).getTime() : NaN;
+    if (!Number.isFinite(t)) return { known: false, open: false, text: "Service window unknown (no inbound message recorded yet). Use an approved template if required." };
+    const open = (Date.now() - t) < 24 * 3600 * 1000;
+    return { known: true, open, text: open ? "Within 24-hour customer service window — you can send a free-form reply (subject to consent/rules)." : "Outside 24-hour service window — send an approved WhatsApp template to message the customer." };
+  }, [conv?.lastInboundAt]);
+
+  const statusBadge = (s: string) => s === "queued" ? "bg-slate-100 text-slate-700" : s === "sent" ? "bg-blue-100 text-blue-700" : s === "delivered" ? "bg-emerald-100 text-emerald-700" : s === "read" ? "bg-teal-100 text-teal-700" : s === "failed" ? "bg-rose-100 text-rose-700" : s === "received" ? "bg-slate-100 text-slate-700" : "bg-slate-100 text-slate-600";
 
   return (
     <div className="grid xl:grid-cols-[360px_1fr] gap-6 min-h-[70vh]">
       <section className="card p-3 flex flex-col">
-        <div className="flex items-center justify-between p-2"><h1 className="font-semibold">Unified Inbox</h1><button className="text-sm text-teal-700 hover:underline" onClick={load}>Refresh</button></div>
-        <p className="text-xs text-slate-500 px-2 pb-2">WhatsApp and connected Meta channels, with AI assist and handoff controls.</p>
+        <div className="flex items-center justify-between p-2"><h1 className="font-semibold">Inbox (WhatsApp)</h1><button className="text-sm text-teal-700 hover:underline" onClick={load}>Refresh</button></div>
+        <p className="text-xs text-slate-500 px-2 pb-2">See and respond to customer conversations from your connected channels (WhatsApp shown by default). Replies follow consent, service-window, and safety rules.</p>
+        <div className="px-2 pb-2 grid grid-cols-2 gap-2">
+          <select className="input text-sm py-1.5" value={channelFilter} onChange={e => setChannelFilter(e.target.value)}>
+            <option value="whatsapp">WhatsApp</option>
+            <option value="">All channels</option>
+          </select>
+          <select className="input text-sm py-1.5" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
+            <option value="">All statuses</option>
+            <option value="open">Open</option>
+            <option value="pending">Pending</option>
+            <option value="handoff">Handoff</option>
+            <option value="closed">Closed</option>
+          </select>
+        </div>
         <div className="flex-1 overflow-auto space-y-1">
-          {loading && <div className="p-3 text-sm text-slate-500">Loading conversations…</div>}
-          {!loading && conversations.length===0 && <div className="p-3 text-sm text-slate-500">No conversations yet. Inbound messages will appear here.</div>}
-          {conversations.map((c:any)=> (
-            <button key={c.id} onClick={()=>openConv(c.id)} className={`w-full text-left rounded-xl p-3 border ${selected===c.id?'bg-teal-50 border-teal-200':'bg-white hover:bg-slate-50 border-transparent'}`}>
-              <div className="flex items-center justify-between gap-2"><div className="font-medium text-sm truncate">{c.contactName || c.contactPhone || c.contactWaId || 'Contact'}</div><span className="text-[11px] text-slate-500">{c.channel || 'whatsapp'}</span></div>
+          {loading && <div className="p-3 text-sm text-slate-500">Loading conversations...</div>}
+          {!loading && conversations.length === 0 && <div className="p-3 text-sm text-slate-500">No conversations yet. Connect WhatsApp in Settings and inbound customer messages will appear here.</div>}
+          {conversations.map((c: any) => (
+            <button key={c.id} onClick={() => openConv(c.id)} className={`w-full text-left rounded-xl p-3 border ${selected === c.id ? 'bg-teal-50 border-teal-200' : 'bg-white hover:bg-slate-50 border-transparent'}`}>
+              <div className="flex items-center justify-between gap-2"><div className="font-medium text-sm truncate">{c.contactName || c.contactPhone || c.contactWaId || 'Contact'}</div><span className="text-[11px] text-slate-500 uppercase">{c.channel || 'whatsapp'}</span></div>
+              {(c.contactPhone || c.contactWaId) && <div className="text-[11px] text-slate-500 truncate mt-0.5">{c.contactPhone || c.contactWaId}</div>}
               <div className="text-xs text-slate-600 truncate mt-1">{c.lastMessagePreview || 'No messages yet'}</div>
-              <div className="flex items-center gap-2 mt-2">{c.status && <span className={`badge ${c.status==='handoff'?'bg-rose-100 text-rose-700':c.status==='open'?'bg-emerald-100 text-emerald-700':'bg-slate-100 text-slate-700'}`}>{c.status}</span>}{c.automationPaused && <span className="badge bg-amber-100 text-amber-700">paused</span>}</div>
+              <div className="flex items-center gap-2 mt-2 flex-wrap">{c.status && <span className={`badge ${c.status === 'handoff' ? 'bg-rose-100 text-rose-700' : c.status === 'open' ? 'bg-emerald-100 text-emerald-700' : c.status === 'pending' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-700'}`}>{c.status}</span>}{c.automationPaused && <span className="badge bg-amber-100 text-amber-700">paused</span>}{c.lastMessageAt && <span className="text-[10px] text-slate-400">{formatDate(c.lastMessageAt)}</span>}</div>
             </button>
           ))}
         </div>
@@ -56,26 +201,40 @@ export default function InboxPage() {
 
       <section className="card p-0 flex flex-col min-h-[70vh]">
         {!selected ? (
-          <div className="flex-1 flex items-center justify-center text-slate-500 p-8 text-center"><div><div className="font-medium text-slate-800">Select a conversation</div><div className="text-sm mt-1">View messages, get AI assist, and reply safely within policy.</div></div></div>
+          <div className="flex-1 flex items-center justify-center text-slate-500 p-8 text-center"><div><div className="font-medium text-slate-800">Select a conversation</div><div className="text-sm mt-1 max-w-md">View your WhatsApp/customer messages here, reply safely (or send approved templates outside the 24h window), use AI assist, hand off when needed, and capture feedback/outcomes for governed improvement.</div></div></div>
         ) : (
           <>
-            <div className="p-4 border-b flex items-center justify-between gap-3">
-              <div><div className="font-semibold">{conv?.contactName || conv?.contactPhone || conv?.contactWaId || 'Conversation'}</div><div className="text-xs text-slate-500">{conv?.channel || 'whatsapp'} · {conv?.status} {conv?.automationPaused?'· AI paused':''}</div></div>
-              <div className="flex gap-2"><button className="btn-secondary" onClick={getAssist} disabled={busy}>{busy?'Working…':'AI assist'}</button></div>
+            <div className="p-4 border-b flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <div className="font-semibold">{conv?.contactName || conv?.contactPhone || conv?.contactWaId || 'Conversation'}</div>
+                <div className="text-xs text-slate-500">{(conv?.channel || 'whatsapp').toUpperCase()} · {conv?.status || 'open'}{conv?.automationPaused ? ' · AI paused' : ''}{conv?.contactPhone || conv?.contactWaId ? ` · ${conv.contactPhone || conv.contactWaId}` : ''}</div>
+                <div className={`text-xs mt-1 ${windowInfo.open ? 'text-emerald-700' : 'text-amber-700'}`}>{windowInfo.text}</div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button className="btn-secondary text-xs" onClick={getAssist} disabled={busy}>{busy ? 'Working...' : 'AI assist'}</button>
+                <button className="btn-secondary text-xs" onClick={handoff} disabled={busy}>Handoff</button>
+                {conv?.automationPaused && <button className="btn-secondary text-xs" onClick={resume} disabled={busy}>Resume AI</button>}
+                <button className="btn-secondary text-xs" onClick={closeConversation} disabled={busy}>Close/Resolved</button>
+              </div>
             </div>
+            {notice && <div className="mx-4 mt-3 rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{notice}</div>}
             {err && <div className="mx-4 mt-3 rounded-lg bg-rose-50 text-rose-700 text-sm px-3 py-2 border border-rose-100">{err}</div>}
             <div className="flex-1 overflow-auto p-4 space-y-3 bg-slate-50/40">
-              {messages.length===0 && <div className="text-sm text-slate-500">No messages loaded.</div>}
-              {[...messages].reverse().map((m:any)=> (
-                <div key={m.id || m.createdAt+Math.random()} className={`max-w-[85%] rounded-2xl px-4 py-2 text-sm border ${m.direction==='outbound'?'ml-auto bg-teal-700 text-white border-teal-700':'bg-white text-slate-800'}`}>
-                  <div className="whitespace-pre-wrap">{m.body || `[${m.type||'message'}]`}</div>
-                  <div className={`text-[11px] mt-1 ${m.direction==='outbound'?'text-teal-100':'text-slate-400'}`}>{m.sender || m.direction} · {m.status || ''} · {formatDate(m.createdAt)}</div>
+              {messages.length === 0 && <div className="text-sm text-slate-500">No messages loaded.</div>}
+              {[...messages].reverse().map((m: any) => (
+                <div key={m.id || m.createdAt + Math.random()} className={`max-w-[85%] rounded-2xl px-4 py-2 text-sm border ${m.direction === 'outbound' ? 'ml-auto bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-800'}`}>
+                  <div className="whitespace-pre-wrap">{m.body || `[${m.type || 'message'}]`}</div>
+                  <div className={`text-[11px] mt-1 flex flex-wrap gap-1 items-center ${m.direction === 'outbound' ? 'text-teal-100' : 'text-slate-400'}`}>
+                    <span>{m.sender || m.direction}</span>
+                    {m.status && <span className={`px-1.5 py-0.5 rounded ${m.direction === 'outbound' ? 'bg-teal-800/60 text-teal-50' : statusBadge(m.status)}`}>{m.status}</span>}
+                    <span>{formatDate(m.createdAt)}</span>
+                  </div>
                 </div>
               ))}
             </div>
             {assist && (
               <div className="border-t bg-white p-4 space-y-3">
-                <div className="flex items-center justify-between"><div className="font-medium text-sm">AI assist</div><span className="badge bg-slate-100 text-slate-700">{assist.intent} · {assist.confidence}{assist.fallback ? " · fallback" : ""}</span></div>
+                <div className="flex items-center justify-between gap-2 flex-wrap"><div className="font-medium text-sm">AI assist</div><div className="flex items-center gap-2 flex-wrap"><span className="badge bg-slate-100 text-slate-700">{assist.intent} · {assist.confidence}{assist.fallback ? " · fallback" : ""}</span>{assist.snapshotId && <div className="flex items-center gap-1 text-xs"><span className="text-slate-500">Useful?</span><button className={`px-2 py-1 rounded border ${assistRated==='helpful'?'bg-emerald-50 border-emerald-300 text-emerald-700':'hover:bg-slate-50'}`} onClick={()=>rateAssist('helpful')} disabled={!!assistRated}>Yes</button><button className={`px-2 py-1 rounded border ${assistRated==='not_helpful'?'bg-rose-50 border-rose-300 text-rose-700':'hover:bg-slate-50'}`} onClick={()=>rateAssist('not_helpful')} disabled={!!assistRated}>No</button></div>}</div></div>
                 <div className="text-sm text-slate-700"><b>Summary:</b> {assist.summary}</div>
                 <div className="text-sm text-slate-700"><b>Next best action:</b> {assist.nextBestAction}</div>
                 {Array.isArray(assist.opportunities) && assist.opportunities.length > 0 && (
@@ -96,13 +255,49 @@ export default function InboxPage() {
                 {assist.reasoning && <div className="text-xs text-slate-500"><b>Reasoning:</b> {assist.reasoning}</div>}
                 <div>
                   <div className="text-sm font-medium text-slate-700 mb-1">Suggested replies</div>
-                  <div className="flex flex-wrap gap-2">{(assist.suggestedReplies||[]).map((s:string,i:number)=>(<button key={i} className="btn-secondary text-xs text-left" onClick={()=>setText(s)} title={s}>{s.slice(0,80)}{s.length>80?'…':''}</button>))}</div>
+                  <div className="flex flex-wrap gap-2">{(assist.suggestedReplies || []).map((s: string, i: number) => (<button key={i} className={`btn-secondary text-xs text-left ${selectedSuggestion?.index===i && selectedSuggestion?.snapshotId===assist.snapshotId ? 'ring-2 ring-teal-400' : ''}`} onClick={() => pickSuggestion(s, i)} title={s}>{s.slice(0, 90)}{s.length > 90 ? '...' : ''}</button>))}</div>
+                  {selectedSuggestion && <div className="text-xs text-slate-500 mt-2">Suggestion selected — edit if needed before sending. Edits are captured as corrections for governed learning.</div>}
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1 border-t">
+                  <span className="text-xs text-slate-500 self-center">Log outcome:</span>
+                  <button className="text-xs px-2 py-1 rounded border hover:bg-slate-50" onClick={() => logOutcome('converted', 'Converted')}>Converted</button>
+                  <button className="text-xs px-2 py-1 rounded border hover:bg-slate-50" onClick={() => logOutcome('resolved', 'Resolved')}>Resolved</button>
+                  <button className="text-xs px-2 py-1 rounded border hover:bg-slate-50" onClick={() => logOutcome('no_response', 'No response')}>No response</button>
+                  <button className="text-xs px-2 py-1 rounded border hover:bg-slate-50" onClick={() => logOutcome('lost', 'Lost')}>Lost</button>
                 </div>
               </div>
             )}
-            <div className="p-4 border-t bg-white">
-              <div className="flex gap-2"><textarea className="input min-h-[44px]" placeholder="Type a reply (sent via safeguarded pipeline)…" value={text} onChange={e=>setText(e.target.value)} /><button className="btn-primary" onClick={()=>send()} disabled={busy || !text.trim()}>Send</button></div>
-              <div className="text-xs text-slate-500 mt-2">Replies respect consent, WhatsApp service window, and account rules. Important autonomous actions remain policy-gated.</div>
+            <div className="p-4 border-t bg-white space-y-3">
+              <div className="flex items-center gap-2 text-sm">
+                <button className={`px-3 py-1.5 rounded-lg border ${composeMode==='reply'?'bg-teal-50 border-teal-300 text-teal-800':'bg-white hover:bg-slate-50'}`} onClick={() => setComposeMode('reply')}>Reply</button>
+                <button className={`px-3 py-1.5 rounded-lg border ${composeMode==='template'?'bg-teal-50 border-teal-300 text-teal-800':'bg-white hover:bg-slate-50'}`} onClick={() => setComposeMode('template')}>Send template</button>
+                <span className="text-xs text-slate-500">Use an approved template outside the 24h service window.</span>
+              </div>
+              {composeMode === 'reply' ? (
+                <>
+                  <div className="flex gap-2"><textarea className="input min-h-[44px]" placeholder="Type a reply (sent via safeguarded pipeline)... Use AI assist for suggestions." value={text} onChange={e => setText(e.target.value)} /><button className="btn-primary" onClick={send} disabled={busy || !text.trim()}>Send</button></div>
+                  <div className="text-xs text-slate-500">Replies respect consent, 24-hour service window, and account rules. Delivery states reflect tracked status: <b>queued</b> (pending send), <b>sent</b>, <b>delivered</b>, <b>read</b>, or <b>failed</b> — <b>queued is not delivered</b>.</div>
+                </>
+              ) : (
+                <>
+                  {savedTemplates.length > 0 && (
+                    <div>
+                      <label className="label">Saved templates</label>
+                      <select className="input" value="" onChange={e => { const t = savedTemplates.find((x: any) => x.id === e.target.value); if (t) { setTplName(t.name); setTplLang(t.languageCode || "en_US"); } }}>
+                        <option value="">Select a saved template...</option>
+                        {savedTemplates.map((t: any) => <option key={t.id} value={t.id}>{t.name} ({t.languageCode}){t.status && t.status !== 'unknown' ? ` · ${t.status}` : ''}</option>)}
+                      </select>
+                    </div>
+                  )}
+                  <div className="grid sm:grid-cols-2 gap-2">
+                    <div><label className="label">Template name <span className="text-red-500">*</span></label><input className="input" value={tplName} onChange={e => setTplName(e.target.value)} placeholder="e.g. order_update (approved in Meta)" /></div>
+                    <div><label className="label">Language code</label><input className="input" value={tplLang} onChange={e => setTplLang(e.target.value)} placeholder="e.g. en_US" /></div>
+                  </div>
+                  <div className="flex gap-2 items-center"><button className="btn-primary" onClick={sendTemplate} disabled={busy || !tplName.trim()}>Send template</button><span className="text-xs text-slate-500">Requires an approved WhatsApp template and valid account/webhook configuration. Templates can be used outside the 24h window (subject to consent/policy).</span></div>
+                  <div className="text-xs text-slate-500">Tip: save/manage templates in <a href="/settings" className="text-teal-700 underline">Settings → WhatsApp</a>. Template name must match an approved template in your WhatsApp Business account. Templates with variables/components may require additional component parameters when sending.</div>
+                </>
+              )}
+              <div className="text-xs text-slate-500">Feedback and corrections are captured for governed, approval-gated learning.</div>
             </div>
           </>
         )}

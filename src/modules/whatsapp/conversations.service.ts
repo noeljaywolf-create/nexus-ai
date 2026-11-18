@@ -11,6 +11,7 @@ import type { ConversationMessagesQuery, ListConversationsQuery, MediaInput, Tem
 import { getAiConfigRow, toAgentConfig } from "../ai/ai.service.js";
 import { generateAssist, type AgentAssist } from "../ai/assist.js";
 import { getInventoryPromptContext } from "../inventory/inventory.service.js";
+import { getActiveLearnedKnowledgeContext } from "../learning/learning.service.js";
 
 export interface ConversationDto {
   id: string;
@@ -147,11 +148,16 @@ export async function listConversations(
 ): Promise<{ conversations: ConversationDto[]; total: number }> {
   return withTenantTransaction(organizationId, userId, async (client) => {
     const params: unknown[] = [];
-    let where = "";
+    const conditions: string[] = [];
     if (query.status) {
       params.push(query.status);
-      where = `WHERE c.status = $${params.length}`;
+      conditions.push(`c.status = $${params.length}`);
     }
+    if (query.channel) {
+      params.push(query.channel);
+      conditions.push(`c.channel = $${params.length}`);
+    }
+    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
 
     const count = await client.query(
       `SELECT count(*)::int AS total FROM conversations c ${where}`,
@@ -571,6 +577,8 @@ export async function getConversationAssist(
       ? await client.query("SELECT goal FROM campaigns WHERE id = $1", [row.campaign_id])
       : { rows: [] as any[] };
     const inventoryContext = await getInventoryPromptContext(client).catch(() => null);
+    const learnedContext = await getActiveLearnedKnowledgeContext(client).catch(() => null);
+    const combinedContext = [inventoryContext, learnedContext].filter(Boolean).join("\n\n") || null;
 
     const assist = await generateAssist({
       organizationName: (orgRows[0]?.name as string | undefined) ?? "this business",
@@ -580,7 +588,7 @@ export async function getConversationAssist(
       automationPaused: Boolean(row.automation_paused),
       config,
       messages: mapped,
-      inventoryContext,
+      inventoryContext: combinedContext,
     });
 
     const snap = await client.query(

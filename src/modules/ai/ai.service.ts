@@ -8,6 +8,7 @@ import type { UpdateAiConfigInput, CapabilityName } from "./ai.schemas.js";
 import { approvedLlmBaseUrl } from "./llm/safe-http.js";
 import { badRequest } from "../../errors.js";
 import { getInventoryPromptContext } from "../inventory/inventory.service.js";
+import { getActiveLearnedKnowledgeContext } from "../learning/learning.service.js";
 
 export interface AiConfigRow {
   organization_id: string;
@@ -219,15 +220,33 @@ export async function getAiConfig(organizationId: string, userId: string | null)
 }
 
 async function upsertCapability(client: pg.PoolClient, organizationId: string, capability: CapabilityName, input: any) {
-  const existing = await client.query(`SELECT * FROM ai_capability_configs WHERE organization_id=$1 AND capability=$2`, [organizationId, capability]).catch(() => ({ rows: [] as any[] }));
-  const row = existing.rows[0];
+  let row: any = undefined;
+  try {
+    const existing = await client.query(
+      `SELECT * FROM ai_capability_configs WHERE organization_id=$1 AND capability=$2`,
+      [organizationId, capability],
+    );
+    row = existing.rows[0];
+  } catch (err: any) {
+    // Table may not exist before migration 0025; ignore only missing-relation.
+    const code = err?.code || err?.routine;
+    if (code === "42P01" /* undefined_table */) {
+      row = undefined;
+    } else {
+      throw err;
+    }
+  }
+
   let apiKeyEncrypted = row?.api_key_encrypted ?? null;
-  if (input.clearApiKey) apiKeyEncrypted = null;
-  else if (input.apiKey && String(input.apiKey).trim()) apiKeyEncrypted = encryptSecret(String(input.apiKey).trim());
-  const provider = input.provider ?? row?.provider ?? (capability === "video" ? "runway" : capability === "image" ? "openai_compatible" : "fallback");
-  const model = input.model !== undefined ? input.model : (row?.model ?? null);
-  const baseUrl = input.baseUrl !== undefined ? (input.baseUrl || null) : (row?.base_url ?? null);
-  const enabled = input.enabled ?? row?.enabled ?? true;
+  if (input?.clearApiKey) apiKeyEncrypted = null;
+  else if (input?.apiKey && String(input.apiKey).trim()) apiKeyEncrypted = encryptSecret(String(input.apiKey).trim());
+
+  const providerRaw = input?.provider ?? row?.provider ?? (capability === "video" ? "runway" : capability === "image" ? "openai_compatible" : "fallback");
+  const provider = typeof providerRaw === "string" && providerRaw.trim() ? providerRaw.trim() : (capability === "video" ? "runway" : capability === "image" ? "openai_compatible" : "fallback");
+  const model = input?.model !== undefined ? (input.model || null) : (row?.model ?? null);
+  const baseUrl = input?.baseUrl !== undefined ? (input.baseUrl || null) : (row?.base_url ?? null);
+  const enabled = input?.enabled ?? row?.enabled ?? true;
+
   await client.query(
     `INSERT INTO ai_capability_configs (organization_id, capability, provider, model, api_key_encrypted, base_url, enabled, updated_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,now())
@@ -245,7 +264,14 @@ export async function updateAiConfig(organizationId: string, userId: string, inp
     // Upsert per-capability configs if provided
     if (input.capabilities) {
       for (const [cap, cfg] of Object.entries(input.capabilities)) {
-        await upsertCapability(client, organizationId, cap as CapabilityName, cfg);
+        try {
+          await upsertCapability(client, organizationId, cap as CapabilityName, cfg);
+        } catch (err: any) {
+          const detail = err?.detail || err?.hint || err?.message || "Failed to save capability config";
+          const e: any = badRequest(`Could not save ${cap} configuration: ${detail}`);
+          e.cause = err;
+          throw e;
+        }
       }
     }
 
@@ -260,8 +286,8 @@ export async function updateAiConfig(organizationId: string, userId: string, inp
     if (input.provider !== undefined || input.baseUrl !== undefined) {
       if (provider === "fallback") {
         // allow null base
-      } else if (provider === "openai" || provider === "anthropic" || provider === "ollama") {
-        try { approvedLlmBaseUrl(provider as "openai" | "anthropic" | "ollama", baseUrl); } catch (e) { /* allow custom endpoints in capability mode; legacy strictness best-effort */ if (input.provider !== undefined) throw e; }
+      } else if (provider === "openai" || provider === "anthropic" || provider === "gemini" || provider === "ollama") {
+        try { approvedLlmBaseUrl(provider as "openai" | "anthropic" | "gemini" | "ollama", baseUrl); } catch (e) { /* allow custom endpoints in capability mode; legacy strictness best-effort */ if (input.provider !== undefined) throw e; }
       }
     }
     const systemPrompt = input.systemPrompt !== undefined ? input.systemPrompt : existing?.system_prompt ?? null;
@@ -317,17 +343,32 @@ export async function updateAiConfig(organizationId: string, userId: string, inp
 export async function testAi(organizationId: string, userId: string | null, message: string, capability?: string): Promise<AgentDecision> {
   return withTenantTransaction(organizationId, userId, async (client) => {
     const configRow = await getAiConfigRow(organizationId, client);
-    const cap = (capability === "content_text" ? await getResolvedCapabilities(organizationId, client).then(cs => cs.find(c => c.capability === "content_text")!) : null);
-    const chatCap = await getResolvedCapabilities(organizationId, client).then(cs => cs.find(c => c.capability === "chat")!);
-    const useCap = capability === "content_text" && cap ? cap : chatCap;
-    const config = resolvedToAgentConfig(configRow, useCap);
-    const { rows: orgRows } = await client.query("SELECT name FROM organizations WHERE id = $1", [organizationId]);
+    const caps = await getResolvedCapabilities(organizationId, client);
+    const chatCap = caps.find((c) => c.capability === "chat");
+    const contentCap = caps.find((c) => c.capability === "content_text");
+    const useCap = capability === "content_text" ? (contentCap || chatCap) : chatCap;
+    const fallbackCap: ResolvedCapability = { capability: "chat", provider: "fallback", model: null, apiKey: null, baseUrl: null, enabled: true, source: "default" };
+    const config = resolvedToAgentConfig(configRow, useCap || fallbackCap);
+
+    let organizationName = "this business";
+    try {
+      const { rows: orgRows } = await client.query("SELECT name FROM organizations WHERE id = $1", [organizationId]);
+      organizationName = (orgRows[0]?.name as string | undefined) ?? organizationName;
+    } catch {
+      // ignore and use fallback name
+    }
+
     const inventoryContext = await getInventoryPromptContext(client).catch(() => null);
+    const learnedContext = await getActiveLearnedKnowledgeContext(client).catch(() => null);
+    const combinedContext = [inventoryContext, learnedContext].filter(Boolean).join("\n\n") || null;
     return decideReply({
-      organizationName: (orgRows[0]?.name as string | undefined) ?? "this business",
-      contactName: null, campaignGoal: null,
+      organizationName,
+      contactName: null,
+      campaignGoal: null,
       config: config.provider ? config : { provider: "fallback", model: null, apiKey: null, baseUrl: null, systemPrompt: null, knowledge: null, temperature: 0.3, handoffThreshold: 40 },
-      history: [], latestMessage: message, inventoryContext,
+      history: [],
+      latestMessage: message,
+      inventoryContext: combinedContext,
     });
   });
 }

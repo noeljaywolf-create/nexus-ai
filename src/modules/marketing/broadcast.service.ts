@@ -90,7 +90,7 @@ export async function buildBroadcastPlan(organizationId: string, userId: string 
   });
 }
 
-export async function executeBroadcastPlan(organizationId: string, userId: string | null, plan: BroadcastPlan, approvalRequestId?: string | null): Promise<{ queued: number; skipped: number; messageIds: string[] }> {
+export async function executeBroadcastPlan(organizationId: string, userId: string | null, plan: BroadcastPlan, approvalRequestId?: string | null): Promise<{ queued: number; skipped: number; messageIds: string[]; receipts: Array<{ contactId: string; waId: string; conversationId?: string; messageId: string; status: "queued" }> }> {
   return withTenantTransaction(organizationId, userId, async (client) => {
     let queued = 0;
     const messageIds: string[] = [];

@@ -15,17 +15,23 @@ export default function DashboardPage() {
   const [recent, setRecent] = useState<any>(null);
   const [opt, setOpt] = useState<any>(null);
   const [policy, setPolicy] = useState<any>(null);
+  const [ai, setAi] = useState<any>(null);
+  const [channels, setChannels] = useState<any[]>([]);
+  const [waAccounts, setWaAccounts] = useState<any[]>([]);
   const [err, setErr] = useState<string|null>(null);
   useEffect(() => {
     (async () => {
       try {
-        const [a, o, ap, op, pol, rec] = await Promise.allSettled([
+        const [a, o, ap, op, pol, rec, aiCfg, ch, wa] = await Promise.allSettled([
           api("/operations/attention?limit=10"),
           api("/campaigns/overview?days=30"),
           api("/approvals?status=pending&limit=10"),
           api("/optimization/report"),
           api("/automation/policy"),
           api("/approvals?limit=8"),
+          api("/ai/config"),
+          api("/channels/accounts"),
+          api("/whatsapp/accounts"),
         ]);
         if (a.status==="fulfilled") setAttention(a.value.attention || a.value);
         if (o.status==="fulfilled") setOverview(o.value.overview || o.value);
@@ -33,6 +39,9 @@ export default function DashboardPage() {
         if (op.status==="fulfilled") setOpt(op.value.report || op.value);
         if (pol.status==="fulfilled") setPolicy(pol.value.policy || pol.value);
         if (rec.status==="fulfilled") setRecent(rec.value);
+        if (aiCfg.status==="fulfilled") setAi(aiCfg.value.config || aiCfg.value);
+        if (ch.status==="fulfilled") setChannels(ch.value.accounts || ch.value.items || ch.value || []);
+        if (wa.status==="fulfilled") setWaAccounts(wa.value.accounts || wa.value.items || wa.value || []);
       } catch(e:any){ setErr(e.message); }
     })();
   }, []);
@@ -44,9 +53,32 @@ export default function DashboardPage() {
     policy.autoSendBroadcasts ? "broadcasts: auto" : "broadcasts: approval-gated",
     policy.autoManageAds ? "ads: auto (within threshold)" : "ads: approval-gated",
   ] : [];
+  const hasBusinessInfo = !!((ai?.knowledge && String(ai.knowledge).trim().length >= 20) || (ai?.systemPrompt && String(ai.systemPrompt).trim().length >= 20));
+  const hasChannel = (waAccounts?.length || 0) > 0 || (channels?.length || 0) > 0;
+  const needsSetup = !hasBusinessInfo || !hasChannel;
 
   return (
     <div className="space-y-6">
+      {needsSetup && (
+        <section className="card p-5 border-teal-200 bg-gradient-to-r from-teal-50 to-white">
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+            <div>
+              <div className="text-xs uppercase tracking-wide text-teal-700 font-medium">Get started</div>
+              <h2 className="text-lg font-semibold mt-1">Set up your customer service agent in a few minutes</h2>
+              <p className="text-sm text-slate-600 mt-1 max-w-2xl">NEXUS can help reply to customers right away in a <b>safe default mode</b> (no external AI or keys required). Add a few basics about your business and connect a channel so it can greet customers, answer common questions, collect details, and hand off to you when needed.</p>
+              <ul className="mt-3 text-sm text-slate-700 space-y-1">
+                <li>{hasBusinessInfo ? "✅" : "⬜"} <b>Tell NEXUS about your business</b> (what you do, hours/contact, key policies) — plain language, no technical setup.</li>
+                <li>{hasChannel ? "✅" : "⬜"} <b>Connect a channel</b> (e.g. WhatsApp) so customers can reach you.</li>
+                <li>✅ <b>Built-in agent is ready</b> by default — external AI (OpenAI, Ollama, etc.) is optional and can be added later.</li>
+              </ul>
+            </div>
+            <div className="flex flex-col sm:flex-row lg:flex-col gap-2 min-w-[220px]">
+              <Link href="/settings" className="btn-primary text-center">Simple setup</Link>
+              <Link href="/inbox" className="btn-secondary text-center">Open inbox</Link>
+            </div>
+          </div>
+        </section>
+      )}
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">Governed command center</h1>

@@ -3,6 +3,7 @@ import { pool, withTenantTransaction } from "../../db.js";
 import { recordAudit } from "../audit/audit.service.js";
 import { decideReply } from "../ai/agent.js";
 import { getAiConfigRow, toAgentConfig } from "../ai/ai.service.js";
+import { getActiveLearnedKnowledgeContext } from "../learning/learning.service.js";
 import { enqueueOutbound, recordDeliveryReceipt, type DeliveryReceipt } from "./outbound.service.js";
 import { recordConsent } from "../contacts/consent.service.js";
 import { cancelUnsent, lockConversation } from "./conversation-controls.js";
@@ -457,9 +458,22 @@ async function maybeReplyWithAi(
   if (conversation.automation_paused || conversation.status === "handoff") return;
 
   const configRow = await getAiConfigRow(organizationId, client);
-  if (!configRow || !configRow.enabled) return;
+  const effectiveEnabled = configRow ? configRow.enabled : true; // safe default: on
+  if (!effectiveEnabled) return;
 
-  const config = toAgentConfig(configRow);
+  const effectiveAutoReply = configRow ? configRow.auto_reply : true; // safe default: help customers, handoff when unsure/sensitive
+  const config = configRow
+    ? toAgentConfig(configRow)
+    : {
+        provider: "fallback",
+        model: null,
+        apiKey: null,
+        baseUrl: null,
+        systemPrompt: null,
+        knowledge: null,
+        temperature: 0.3,
+        handoffThreshold: 40,
+      };
 
   const { rows: orgRows } = await client.query(
     "SELECT name FROM organizations WHERE id = $1",
@@ -474,6 +488,8 @@ async function maybeReplyWithAi(
     params.providerMessageId,
   );
   const inventoryContext = await getInventoryPromptContext(client).catch(() => null);
+  const learnedContext = await getActiveLearnedKnowledgeContext(client).catch(() => null);
+  const combinedContext = [inventoryContext, learnedContext].filter(Boolean).join("\n\n") || null;
 
   const decision = await decideReply({
     organizationName,
@@ -482,12 +498,12 @@ async function maybeReplyWithAi(
     config,
     history,
     latestMessage: params.latestMessage,
-    inventoryContext,
+    inventoryContext: combinedContext,
   });
 
   let status = "draft";
 
-  if (configRow.auto_reply && conversation.last_inbound_at &&
+  if (effectiveAutoReply && conversation.last_inbound_at &&
       Date.now() - conversation.last_inbound_at.getTime() < env.WHATSAPP_SERVICE_WINDOW_HOURS * 3_600_000) {
     status = "queued";
   }
@@ -510,8 +526,8 @@ async function maybeReplyWithAi(
         qualified: decision.qualified,
         handoff: decision.handoff,
         handoffReason: decision.handoffReason,
-        provider: configRow.provider,
-        autoReply: configRow.auto_reply,
+        provider: config.provider,
+        autoReply: effectiveAutoReply,
         whatsappAccountId: account.id,
         phoneNumberId: account.phone_number_id,
       }),
@@ -602,7 +618,7 @@ async function maybeReplyWithAi(
         score: decision.score,
         qualified: decision.qualified,
         handoff: decision.handoff,
-        provider: configRow.provider,
+        provider: config.provider,
       },
     },
     client,

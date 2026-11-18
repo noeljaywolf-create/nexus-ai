@@ -8,9 +8,69 @@ export async function getOptimizationReport(organizationId: string, userId: stri
         GREATEST(COALESCE((SELECT SUM(CASE WHEN event_type='converted' THEN COALESCE((metadata->>'valueCents')::bigint,0) WHEN event_type='refunded' THEN -COALESCE((metadata->>'valueCents')::bigint,0) ELSE 0 END) FROM tracking_events t WHERE t.campaign_id=c.id),0),0)::bigint AS revenue_cents,
         COALESCE((SELECT SUM(CASE WHEN event_type='spend' THEN COALESCE((metadata->>'valueCents')::bigint,0) ELSE 0 END) FROM tracking_events t WHERE t.campaign_id=c.id),0)::bigint AS spend_cents
         FROM campaigns c ORDER BY c.updated_at DESC LIMIT 50`);
+    const campaignIds = campaigns.rows.map((c: any) => c.id);
+    let eventRows: any[] = [];
+    if (campaignIds.length > 0) {
+      const ev = await client.query(
+        `SELECT campaign_id, event_type, count(*)::int AS count,
+                COALESCE(SUM(COALESCE((metadata->>'valueCents')::bigint,0)) FILTER (WHERE event_type IN ('converted','spend','refunded')),0)::bigint AS value_cents
+         FROM tracking_events WHERE campaign_id = ANY($1::uuid[]) GROUP BY campaign_id, event_type`,
+        [campaignIds],
+      );
+      eventRows = ev.rows;
+    }
+    const eventsByCampaign = new Map<string, Record<string, { count: number; valueCents: number }>>();
+    for (const row of eventRows) {
+      const id = row.campaign_id as string;
+      const map = eventsByCampaign.get(id) || (eventsByCampaign.set(id, {}), eventsByCampaign.get(id)!);
+      map[row.event_type as string] = { count: Number(row.count), valueCents: Number(row.value_cents) };
+    }
+
     const orders = await client.query(`SELECT count(*)::int AS total, COALESCE(SUM(CASE WHEN status IN ('paid','fulfilled') THEN total_cents ELSE 0 END),0)::bigint AS paid_cents FROM orders`);
+    const ordersByCurrency = await client.query(`SELECT currency, count(*)::int AS total, COALESCE(SUM(CASE WHEN status IN ('paid','fulfilled','completed') THEN total_cents ELSE 0 END),0)::bigint AS paid_cents FROM orders GROUP BY currency ORDER BY total DESC`);
     const convs = await client.query(`SELECT count(*)::int AS open, count(*) FILTER (WHERE status='handoff')::int AS handoff FROM conversations WHERE status IN ('open','pending','handoff')`);
     const attention = await client.query(`SELECT count(*)::int AS pending_approvals FROM approval_requests WHERE status='pending'`);
+
+    // AI containment & response/ops metrics (derived from existing tracked data)
+    const msgStats = await client.query(
+      `SELECT
+         count(*) FILTER (WHERE direction='inbound')::int AS inbound,
+         count(*) FILTER (WHERE direction='outbound' AND (sender='ai' OR ai_generated=true))::int AS ai_outbound,
+         count(*) FILTER (WHERE direction='outbound' AND sender='agent')::int AS agent_outbound,
+         count(*) FILTER (WHERE direction='outbound' AND sender='system')::int AS system_outbound
+       FROM messages WHERE created_at >= now() - interval '30 days'`,
+    );
+    const aiConversations = await client.query(
+      `SELECT count(DISTINCT conversation_id)::int AS cnt FROM messages
+       WHERE (sender='ai' OR ai_generated=true) AND created_at >= now() - interval '30 days'`,
+    );
+    const handoffConversations = await client.query(
+      `SELECT count(*)::int AS cnt FROM conversations WHERE status='handoff' OR automation_paused=true`,
+    );
+    const responseTime = await client.query(
+      `WITH inbound AS (
+         SELECT conversation_id, created_at AS inbound_at,
+                ROW_NUMBER() OVER (PARTITION BY conversation_id, date_trunc('hour', created_at) ORDER BY created_at) AS rn
+         FROM messages WHERE direction='inbound' AND created_at >= now() - interval '30 days'
+       ), first_reply AS (
+         SELECT i.conversation_id, i.inbound_at,
+                MIN(m.created_at) AS reply_at
+         FROM inbound i
+         JOIN messages m ON m.conversation_id = i.conversation_id AND m.direction='outbound' AND m.created_at > i.inbound_at AND m.created_at < i.inbound_at + interval '24 hours'
+         WHERE i.rn = 1
+         GROUP BY i.conversation_id, i.inbound_at
+       )
+       SELECT count(*)::int AS samples,
+              ROUND(AVG(EXTRACT(EPOCH FROM (reply_at - inbound_at))/60.0))::int AS avg_minutes,
+              percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (reply_at - inbound_at))/60.0)::int AS median_minutes
+       FROM first_reply`,
+    );
+
+    const inbound = Number(msgStats.rows[0]?.inbound ?? 0);
+    const aiOutbound = Number(msgStats.rows[0]?.ai_outbound ?? 0);
+    const agentOutbound = Number(msgStats.rows[0]?.agent_outbound ?? 0);
+    const totalOutbound = aiOutbound + agentOutbound + Number(msgStats.rows[0]?.system_outbound ?? 0);
+    const aiContainmentRate = totalOutbound > 0 ? Math.round((aiOutbound / totalOutbound) * 1000) / 10 : null;
 
     const recommendations: Array<{ type: string; priority: string; message: string; entityId?: string; why?: string; impact?: string; suggestedActions?: string[] }> = [];
     for (const c of campaigns.rows) {
@@ -67,13 +127,39 @@ export async function getOptimizationReport(organizationId: string, userId: stri
         handoffConversations: handoffCount,
         pendingApprovals,
       },
-      campaigns: campaigns.rows.map((c) => {
+      campaigns: campaigns.rows.map((c: any) => {
         const leads = Number(c.leads), converted = Number(c.converted), spendCents = Number(c.spend_cents), revenueCents = Number(c.revenue_cents);
-        return { id: c.id, name: c.name, status: c.status, leads, converted, spendCents, revenueCents, conversionRate: leads > 0 ? Math.round((converted / leads) * 1000) / 10 : 0, roi: spendCents > 0 ? Math.round(((revenueCents - spendCents) / spendCents) * 1000) / 10 : null };
+        return {
+          id: c.id, name: c.name, status: c.status, leads, converted, spendCents, revenueCents,
+          conversionRate: leads > 0 ? Math.round((converted / leads) * 1000) / 10 : 0,
+          roi: spendCents > 0 ? Math.round(((revenueCents - spendCents) / spendCents) * 1000) / 10 : null,
+          eventBreakdown: eventsByCampaign.get(c.id) || {},
+        };
       }),
+      operations: {
+        aiContainment: {
+          windowDays: 30,
+          inboundMessages: inbound,
+          aiOutboundMessages: aiOutbound,
+          agentOutboundMessages: agentOutbound,
+          totalOutboundMessages: totalOutbound,
+          aiReplySharePercent: aiContainmentRate,
+          conversationsWithAiActivity: Number(aiConversations.rows[0]?.cnt ?? 0),
+          conversationsInHandoffOrPaused: Number(handoffConversations.rows[0]?.cnt ?? 0),
+        },
+        responseTime: {
+          windowDays: 30,
+          samples: Number(responseTime.rows[0]?.samples ?? 0),
+          avgMinutesToFirstReply: responseTime.rows[0]?.avg_minutes == null ? null : Number(responseTime.rows[0].avg_minutes),
+          medianMinutesToFirstReply: responseTime.rows[0]?.median_minutes == null ? null : Number(responseTime.rows[0].median_minutes),
+        },
+      },
+      ordersByCurrency: ordersByCurrency.rows.map((r: any) => ({ currency: r.currency || "USD", total: Number(r.total), paidCents: Number(r.paid_cents) })),
       recommendations,
       notes: [
         "Closed-loop optimization uses internal tracking/orders/conversations now; connect Meta Ads/commerce/channel analytics for richer automated optimization.",
+        "Attributed campaign revenue/spend are tracked as value cents in events; confirm currency context per market/account when comparing across regions.",
+        "AI containment and response metrics are derived from tracked messages/conversations (last 30 days) and are indicative, not billing-grade guarantees.",
         "Insights are advisory: autonomous optimizations that change spend, budgets, or public publishing remain approval-gated by policy.",
       ],
     };

@@ -53,6 +53,12 @@ async function dispatchExecution(organizationId: string, userId: string, req: an
     return { kind: "broadcast", ...res };
   }
 
+  if (actionType === "learning.apply") {
+    const { executeApprovedKnowledgeApplication } = await import("../learning/learning.service.js");
+    const res = await executeApprovedKnowledgeApplication(organizationId, userId, payload ?? {});
+    return { kind: "learning", ...res };
+  }
+
   await withTenantTransaction(organizationId, userId, async (client) => {
     await recordAudit({ organizationId, actorUserId: userId, action: "approval.executed_noop", resourceType: "approval_request", resourceId: req.id, metadata: { actionType } }, client);
   });

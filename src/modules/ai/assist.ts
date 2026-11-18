@@ -52,6 +52,25 @@ function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
+function relevantFacts(question: string, sources: Array<string | null | undefined>, max = 3): string[] {
+  const q = question.toLowerCase();
+  const terms = Array.from(new Set((q.match(/[a-z0-9]{3,}/g) || []).filter((w) => !/^(the|and|for|you|your|are|can|how|what|when|where|with|this|that|have|has|from|our|about|please|want|need|like|much|does|there|any)$/i.test(w))));
+  const out: string[] = [];
+  for (const src of sources) {
+    if (!src) continue;
+    const lines = src.split(/\n+/).map((l) => l.replace(/^[-*•]\s*/, "").trim()).filter((l) => l.length >= 10);
+    for (const l of lines) {
+      const lc = l.toLowerCase();
+      const score = terms.reduce((n, t) => n + (lc.includes(t) ? 1 : 0), 0) + (/(price|hour|open|deliver|policy|book|address|stock|available)/.test(q) && /(price|hour|open|deliver|policy|book|address|stock|avail|\d|[$€£])/.test(lc) ? 1 : 0);
+      if (score <= 0) continue;
+      const fact = clip(l.replace(/\s+/g, " "), 180);
+      if (!out.includes(fact)) out.push(fact);
+      if (out.length >= max) return out;
+    }
+  }
+  return out;
+}
+
 export function ruleBasedAssist(input: AssistInput): AgentAssist {
   const convo = input.messages.filter((m) => m.role !== "system" && m.content.trim());
   const lastUser = [...convo].reverse().find((m) => m.role === "user")?.content ?? "";
@@ -63,6 +82,9 @@ export function ruleBasedAssist(input: AssistInput): AgentAssist {
   const optedOut = /(stop|unsubscribe|opt out)/.test(text);
   const intent = asksHuman ? "handoff_request" : buying ? "purchase_intent" : optedOut ? "opt_out" : greeting ? "greeting" : lastUser ? "general_inquiry" : "no_recent_message";
 
+  const facts = relevantFacts(lastUser || "services hours pricing availability", [input.config.knowledge ?? null, input.inventoryContext ?? null], 3);
+  const factBlock = facts.length ? `\n\nRelevant info I can confirm:\n${facts.map((f) => `- ${f}`).join("\n")}` : "";
+
   const parts: string[] = [];
   if (input.contactName) parts.push(`Contact: ${input.contactName}.`);
   if (input.campaignGoal) parts.push(`Campaign goal: ${clip(input.campaignGoal, 140)}.`);
@@ -70,6 +92,7 @@ export function ruleBasedAssist(input: AssistInput): AgentAssist {
   if (lastUser) parts.push(`Latest customer message: "${clip(lastUser.replace(/\s+/g, " "), 200)}".`);
   if (lastAssistant) parts.push(`Latest assistant reply: "${clip(lastAssistant.replace(/\s+/g, " "), 160)}".`);
   if (convo.length) parts.push(`${convo.length} recent messages in context.`);
+  if (facts.length) parts.push(`Matched ${facts.length} relevant business fact(s).`);
   const summary = parts.join(" ") || "No conversation messages available.";
 
   let nextBestAction: string;
@@ -79,31 +102,37 @@ export function ruleBasedAssist(input: AssistInput): AgentAssist {
     nextBestAction = "Take ownership: review context, address the concern with empathy, confirm resolution, then resume AI only when safe and appropriate.";
     suggestedReplies = [
       `Hi${name}, thanks for reaching out — I'm here to help. Could you share a bit more detail so I can assist you right away?`,
-      `Thanks for your patience${name}. I’m looking into this now and will get back to you with the best next step shortly.`,
+      `Thanks for your patience${name}. I'm looking into this now and will get back to you with the best next step shortly.${facts.length ? ` Based on what I can confirm: ${facts[0]}` : ""}`,
       `I understand${name}. Let me confirm the details and make sure we resolve this for you.`,
     ];
   } else if (buying) {
-    nextBestAction = "Confirm needs (product/service, quantity, timing, budget), share accurate pricing/availability from known info, and guide to a clear next step (quote/booking/order).";
+    nextBestAction = facts.length
+      ? "Share the confirmed details above, clarify anything missing (exact price/stock/timing), and guide to a clear next step (quote/booking/order)."
+      : "Confirm needs (product/service, quantity, timing, budget), share only accurate known info, and guide to a clear next step (quote/booking/order). If details are unavailable, connect with a person to confirm.";
     suggestedReplies = [
-      `Great question${name}! I can help with that. What are you looking for (product/service, quantity, and timing) so I can recommend the best option?`,
-      `Thanks for your interest${name}. I can confirm the right option for you — which specific item or service are you considering?`,
-      `Happy to help${name}. If you share your requirements, I’ll suggest the best fit and the next step to move forward.`,
+      `Great question${name}!${facts.length ? ` Here's what I can confirm: ${facts.slice(0, 2).join(" ")}` : " I can help with that."} What are you looking for (product/service, quantity, and timing) so I can guide the next step?`,
+      `Thanks for your interest${name}. ${facts.length ? `From our info: ${facts[0]}.` : "I don't want to guess specific pricing or availability."} Which option are you considering so I can help you move forward?`,
+      `Happy to help${name}.${facts.length ? ` ${facts[0]}` : ""} If you share your requirements, I can suggest the best fit and the next step${facts.length ? "" : ", and connect you with a person to confirm any details not shown"}.`,
     ];
   } else if (!lastUser) {
     nextBestAction = "No inbound message to act on; consider an approved, consent-respecting follow-up or wait for the customer.";
     suggestedReplies = [
       `Hi${name}, just checking in — is there anything I can help you with today?`,
-      `Hello${name}, we’re here if you have any questions. How can we help?`,
-      `Hi${name}, let me know if you’d like details or support with anything.`,
+      `Hello${name}, we're here if you have any questions. How can we help?`,
+      `Hi${name}, let me know if you'd like details or support with anything.`,
     ];
   } else {
-    nextBestAction = "Answer clearly and helpfully, reduce uncertainty, and ask a focused follow-up to move toward the customer’s goal (and campaign goal if relevant).";
+    nextBestAction = facts.length
+      ? "Answer using the confirmed business facts, be clear about anything unknown, and ask a focused follow-up toward the customer's goal."
+      : "Answer clearly and helpfully without guessing missing details, and ask a focused follow-up (or offer human help) to move toward the goal.";
     suggestedReplies = [
-      `Thanks for your message${name}. Could you tell me a bit more about what you need so I can give you the most helpful answer?`,
-      `Happy to help${name}! What outcome are you hoping for, and what details should I know?`,
-      `Got it${name}. I can assist with that — what would be the most useful next step for you?`,
+      `Thanks for your message${name}.${facts.length ? ` ${facts[0]}` : ""} Could you tell me a bit more about what you need so I can give you the most helpful answer?`,
+      `Happy to help${name}! ${facts.length ? `What I can confirm: ${facts[0]}.` : "I don't want to guess details that aren't available."} What outcome are you hoping for?`,
+      `Got it${name}.${facts.length ? ` ${facts.slice(0, 2).join(" ")}` : ""} What would be the most useful next step for you?`,
     ];
   }
+
+  const keyFacts = [lastUser ? `Latest need/request: ${clip(lastUser.replace(/\s+/g, " "), 160)}` : null, ...facts.map((f) => `Known info: ${f}`)].filter(Boolean) as string[];
 
   return {
     summary,
@@ -113,8 +142,10 @@ export function ruleBasedAssist(input: AssistInput): AgentAssist {
     suggestedReplies,
     ...(buying ? { opportunities: ["Potential conversion: qualify needs and propose a clear next step"] } : {}),
     ...(asksHuman || optedOut ? { risks: ["Customer may need human handling or has expressed opt-out/sensitivity"] } : {}),
-    ...(lastUser ? { keyFacts: [`Latest need/request: ${clip(lastUser.replace(/\s+/g, " "), 160)}`] } : {}),
-    reasoning: "Rule-based assist: prioritized responsiveness, qualification, and safe escalation based on detected intent.",
+    ...(keyFacts.length ? { keyFacts } : {}),
+    reasoning: facts.length
+      ? "Rule-based assist grounded in available business knowledge/inventory context; missing details flagged for confirmation."
+      : "Rule-based assist: prioritized responsiveness, qualification, and safe escalation without guessing missing information.",
     provider: "fallback",
     fallback: true,
   };

@@ -94,8 +94,89 @@ export async function getAdInsights(organizationId: string, userId: string | nul
   return withTenantTransaction(organizationId, userId, async (client) => {
     const cur = await client.query(`SELECT * FROM ad_campaign_plans WHERE id=$1`, [id]);
     if (!cur.rows[0]) throw notFound("Ad plan not found");
-    // Scaffold insights: combine stored insights with any linked campaign/order ROI signals (closed-loop foundation).
     const plan = cur.rows[0];
-    return { planId: id, provider: plan.provider, status: plan.status, insights: plan.insights ?? {}, recommendations: ["Connect Meta Marketing API to sync live spend/impressions/clicks/conversions.", "Tie ad external IDs to tracking/campaigns to close the loop to leads and orders."] };
+    const meta = (plan.metadata ?? {}) as Record<string, any>;
+    const linkedCampaignId = typeof meta.campaignId === "string" ? meta.campaignId : null;
+    let linkedCampaign: any = null;
+    let conversionDrilldown: any = null;
+    if (linkedCampaignId) {
+      const c = await client.query(`SELECT id, name, status FROM campaigns WHERE id=$1`, [linkedCampaignId]);
+      if (c.rows[0]) {
+        linkedCampaign = { id: c.rows[0].id, name: c.rows[0].name, status: c.rows[0].status };
+        const events = await client.query(
+          `SELECT event_type, count(*)::int AS count,
+                  COALESCE(SUM(COALESCE((metadata->>'valueCents')::bigint,0)) FILTER (WHERE event_type IN ('converted','spend','refunded')),0)::bigint AS value_cents
+           FROM tracking_events WHERE campaign_id=$1 GROUP BY event_type ORDER BY count DESC`,
+          [linkedCampaignId],
+        );
+        const leads = await client.query(
+          `SELECT status, count(*)::int AS count FROM campaign_leads WHERE campaign_id=$1 GROUP BY status`,
+          [linkedCampaignId],
+        );
+        const recent = await client.query(
+          `SELECT id, event_type, external_id, metadata, occurred_at
+           FROM tracking_events WHERE campaign_id=$1
+           ORDER BY occurred_at DESC LIMIT 20`,
+          [linkedCampaignId],
+        );
+        conversionDrilldown = {
+          eventBreakdown: events.rows.map((r: any) => ({ eventType: r.event_type, count: Number(r.count), valueCents: Number(r.value_cents) })),
+          leadsByStatus: leads.rows.map((r: any) => ({ status: r.status, count: Number(r.count) })),
+          recentEvents: recent.rows.map((r: any) => ({ id: r.id, eventType: r.event_type, externalId: r.external_id, metadata: r.metadata ?? {}, occurredAt: r.occurred_at?.toISOString?.() || r.occurred_at })),
+        };
+      }
+    }
+    const externalIds = { externalCampaignId: plan.external_campaign_id ?? null, externalAdId: meta.externalAdId ?? null, externalAdSetId: meta.externalAdSetId ?? null };
+    return {
+      planId: id,
+      provider: plan.provider,
+      status: plan.status,
+      externalIds,
+      linkedCampaign,
+      conversionDrilldown,
+      insights: plan.insights ?? {},
+      recommendations: [
+        "Connect provider APIs (Meta Marketing API / Google Ads API) and OAuth to sync live spend/impressions/clicks/conversions.",
+        "Link an internal campaign and/or external ad IDs to close the loop from ads to tracked leads, conversions, and orders.",
+        linkedCampaign ? "Linked campaign conversion drilldown shown from in-platform tracking data (not live platform ad metrics)." : "No linked internal campaign set - add metadata.campaignId to enable conversion drilldown from tracked events.",
+      ],
+    };
+  });
+}
+
+export async function getAdsIntegrationStatus(organizationId: string, userId: string | null) {
+  return withTenantTransaction(organizationId, userId, async (client) => {
+    const { rows } = await client.query(`SELECT provider, count(*)::int AS accounts FROM ad_accounts GROUP BY provider`);
+    const byProvider: Record<string, number> = {};
+    for (const r of rows) byProvider[r.provider] = Number(r.accounts);
+    return {
+      connectors: [
+        { provider: "meta", name: "Meta Ads Manager", status: byProvider.meta ? "account_linked" : "not_connected", liveSync: false, requirements: ["Meta app with Marketing API access", "OAuth login/authorization for the ad account", "Server-side credentials (app id/secret) and webhook/config as needed"], capabilities: ["Campaign/ad set/ad management", "Creatives (BYO or generated)", "Budget/spend controls & approvals", "Reporting & insights sync"] },
+        { provider: "google", name: "Google Ads", status: byProvider.google ? "account_linked" : "not_connected", liveSync: false, requirements: ["Google Ads developer token", "OAuth consent & authorization", "Customer/account IDs and API credentials configured on server"], capabilities: ["Campaign/ad group/ad management", "Creatives/assets (BYO or generated)", "Budget/bidding controls & approvals", "Reporting & conversion sync"] },
+        { provider: "tiktok", name: "TikTok Ads", status: byProvider.tiktok ? "account_linked" : "not_connected", liveSync: false, requirements: ["TikTok for Business developer access", "OAuth authorization", "Advertiser/account configuration"], capabilities: ["Campaign/ad management (scaffold)", "Creatives (BYO)", "Reporting sync (scaffold)"] },
+      ],
+      accountsByProvider: byProvider,
+      notes: [
+        "Live ad delivery, spend, and reporting require provider API/OAuth setup in your environment.",
+        "Plans and creatives can be prepared now using your own assets; actions remain approval-gated by policy.",
+      ],
+    };
+  });
+}
+
+export async function syncAdsData(organizationId: string, userId: string, provider?: string) {
+  return withTenantTransaction(organizationId, userId, async (client) => {
+    const meta = { provider: provider || "all", liveSync: false, reason: "Provider API credentials/OAuth not configured in this environment" };
+    await recordAudit({ organizationId, actorUserId: userId, action: "ads.sync_requested", resourceType: "ads", metadata: meta }, client);
+    return {
+      synced: false,
+      provider: provider || "all",
+      message: "Sync scaffold: connect provider APIs and OAuth to enable live campaign/insight sync. Account links and draft plans are stored locally.",
+      requirements: provider === "google"
+        ? ["Google Ads developer token", "OAuth credentials", "Linked customer/account ID"]
+        : provider === "meta"
+          ? ["Meta Marketing API access", "OAuth for ad account", "App credentials configured"]
+          : ["Provider-specific API/OAuth credentials configured on the server"],
+    };
   });
 }

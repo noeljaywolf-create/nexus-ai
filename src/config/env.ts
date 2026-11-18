@@ -44,6 +44,7 @@ const envSchema = z.object({
   MCP_ALLOWED_ORIGINS: z.string().default(""),
   LLM_OPENAI_BASE_URLS: z.string().default("https://api.openai.com"),
   LLM_ANTHROPIC_BASE_URLS: z.string().default("https://api.anthropic.com"),
+  LLM_GEMINI_BASE_URLS: z.string().default("https://generativelanguage.googleapis.com"),
   LLM_OLLAMA_BASE_URLS: z.string().default(""),
   /** Additional approval for private addresses or plain HTTP on an allowed URL. */
   LLM_PRIVATE_BASE_URLS: z.string().default(""),
@@ -131,7 +132,7 @@ const envSchema = z.object({
     if (!value.WHATSAPP_APP_SECRET) issue("WHATSAPP_APP_SECRET", "Live verification requires the Meta app secret");
     if (!value.WHATSAPP_VERIFY_TOKEN) issue("WHATSAPP_VERIFY_TOKEN", "Live webhooks require a verification token");
   }
-  for (const field of ["LLM_OPENAI_BASE_URLS", "LLM_ANTHROPIC_BASE_URLS", "LLM_OLLAMA_BASE_URLS", "LLM_PRIVATE_BASE_URLS"] as const) {
+  for (const field of ["LLM_OPENAI_BASE_URLS", "LLM_ANTHROPIC_BASE_URLS", "LLM_GEMINI_BASE_URLS", "LLM_OLLAMA_BASE_URLS", "LLM_PRIVATE_BASE_URLS"] as const) {
     try { parseBaseUrls(value[field]); }
     catch { issue(field, "Expected comma-separated exact HTTP(S) base URLs without credentials, queries, or fragments"); }
   }
