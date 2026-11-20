@@ -19,6 +19,13 @@ export function buildApp(): FastifyInstance {
   const app = Fastify({
     logger: {
       level: env.NODE_ENV === "production" ? "info" : "debug",
+      serializers: {
+        // Webhook handshakes carry verify tokens in query parameters. Never log them.
+        req(request) {
+          return { method: request.method, url: request.url.split("?")[0] ?? "",
+            host: request.headers.host ?? "", remoteAddress: request.ip };
+        },
+      },
     },
     trustProxy,
   });

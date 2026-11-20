@@ -1,6 +1,7 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, formatDate } from "@/lib/api";
+import { currentAiDraft } from '@/lib/inbox-drafts';
 
 export default function InboxPage() {
   const [conversations, setConversations] = useState<any[]>([]);
@@ -21,6 +22,12 @@ export default function InboxPage() {
   const [tplLang, setTplLang] = useState("en_US");
   const [savedTemplates, setSavedTemplates] = useState<any[]>([]);
   const [templatesLoaded, setTemplatesLoaded] = useState(false);
+  const selectedRef = useRef<string | null>(null);
+  const usedDrafts = useRef(new Set<string>());
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const textRef = useRef(text);
+  textRef.current = text;
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   const load = async () => {
     setLoading(true); setErr(null);
@@ -35,17 +42,33 @@ export default function InboxPage() {
   };
 
   const openConv = async (id: string) => {
+    const switched = selectedRef.current !== id;
+    selectedRef.current = id;
+    if (switched) setText('');
     setSelected(id); setAssist(null); setDetail(null); setSelectedSuggestion(null); setAssistRated(null); setNotice(null); setErr(null); setComposeMode("reply");
-    try { const res = await api(`/conversations/${id}?limit=50`); setDetail(res); }
+    try { const res = await api(`/conversations/${id}?limit=50`); if (selectedRef.current === id) setDetail(res); }
     catch (e: any) { setErr(e.message); }
   };
 
   const getAssist = async () => {
     if (!selected) return; setBusy(true); setErr(null); setNotice(null);
+    const requestedId = selected;
     try {
       const res = await api(`/conversations/${selected}/assist`);
-      setAssist(res.assist || res);
-      setSelectedSuggestion(null);
+      if (selectedRef.current !== requestedId) return;
+      const result = res.assist || res;
+      setAssist(result);
+      const first = result.suggestedReplies?.[0];
+      if (first && !textRef.current.trim()) {
+        // Never overwrite text entered while the AI request was running.
+        setText(first);
+        setSelectedSuggestion({index:0,text:first,snapshotId:result.snapshotId});
+        setNotice('AI draft placed in the reply field. Review/edit it, then click Send.');
+        setComposeMode('reply');
+        composerRef.current?.focus();
+      } else {
+        setNotice('Your typed reply was kept. Select an AI suggestion below if you want to replace it.');
+      }
       setAssistRated(null);
     } catch (e: any) { setErr(e.message); }
     finally { setBusy(false); }
@@ -74,7 +97,12 @@ export default function InboxPage() {
   };
 
   const send = async () => {
-    if (!selected) return; const msg = text.trim(); if (!msg) return;
+    if (!selected || busy) return; const msg = text.trim(); if (!msg) return;
+    const submittedText = text;
+    const submittedSuggestion = selectedSuggestion;
+    // A saved draft must not immediately refill the composer after Send.
+    messages.filter((m: any) => m.status === 'draft').forEach((m: any) => usedDrafts.current.add(m.id));
+    setText(''); setSelectedSuggestion(null);
     setBusy(true); setErr(null); setNotice(null);
     try {
       if (selectedSuggestion?.snapshotId) {
@@ -86,15 +114,17 @@ export default function InboxPage() {
         await captureFeedback(edited
           ? { kind: "reply_correction", signal: "edited", assistSnapshotId: selectedSuggestion.snapshotId, originalText: selectedSuggestion.text, finalText: msg, details: { suggestionIndex: selectedSuggestion.index } }
           : { kind: "assist_used", signal: "used", assistSnapshotId: selectedSuggestion.snapshotId, originalText: selectedSuggestion.text, finalText: msg, details: { suggestionIndex: selectedSuggestion.index } }, true);
-        if (edited) setNotice("Reply sent and correction captured (can inform governed learning).");
+        if (edited) setNotice("Reply queued and correction captured (can inform governed learning).");
       } else {
         await api(`/conversations/${selected}/reply`, { method: "POST", body: JSON.stringify({ text: msg }) });
       }
-      setText("");
-      setSelectedSuggestion(null);
       await openConv(selected);
       await load();
-    } catch (e: any) { setErr(e?.data?.error || e.message || "Failed to send"); }
+    } catch (e: any) {
+      setText(current => current.trim() ? current : submittedText);
+      if (!textRef.current.trim()) setSelectedSuggestion(submittedSuggestion);
+      setErr(e?.data?.error || e.message || "Failed to send");
+    }
     finally { setBusy(false); }
   };
 
@@ -149,6 +179,23 @@ export default function InboxPage() {
 
   useEffect(() => { load(); }, [statusFilter, channelFilter]);
   useEffect(() => {
+    if (!selected) return;
+    let cancelled = false;
+    let running = false;
+    const refresh = async () => {
+      if (running || document.hidden) return;
+      running = true;
+      try {
+        const res = await api(`/conversations/${selected}?limit=50`);
+        if (!cancelled && selectedRef.current === selected) { setDetail(res); setSyncError(null); }
+      } catch {
+        if (!cancelled) setSyncError('Live status refresh failed. Check the API connection; queued does not mean delivered.');
+      } finally { running = false; }
+    };
+    const timer = window.setInterval(refresh, 3000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [selected]);
+  useEffect(() => {
     (async () => {
       try { const r = await api("/whatsapp/templates?limit=100"); setSavedTemplates(r.items || []); }
       catch { /* permission/config may not allow; manual entry still works */ }
@@ -156,7 +203,16 @@ export default function InboxPage() {
     })();
   }, []);
   const messages = useMemo(() => detail?.messages || detail?.conversation?.messages || [], [detail]);
-  const conv = detail?.conversation || conversations.find(c => c.id === selected);
+  const conv = detail?.conversation || (detail?.id ? detail : conversations.find(c => c.id === selected));
+
+  useEffect(() => {
+    if (!selected || busy || text.trim()) return;
+    const draft = currentAiDraft<any>(messages);
+    if (!draft || usedDrafts.current.has(draft.id)) return;
+    usedDrafts.current.add(draft.id);
+    setText(draft.body); setComposeMode('reply'); setSelectedSuggestion(null);
+    setNotice('AI draft placed in your reply field—not sent. Edit it, then click Send.');
+  }, [messages, selected, text, busy]);
 
   const windowInfo = useMemo(() => {
     const t = conv?.lastInboundAt ? new Date(conv.lastInboundAt).getTime() : NaN;
@@ -189,7 +245,7 @@ export default function InboxPage() {
           {loading && <div className="p-3 text-sm text-slate-500">Loading conversations...</div>}
           {!loading && conversations.length === 0 && <div className="p-3 text-sm text-slate-500">No conversations yet. Connect WhatsApp in Settings and inbound customer messages will appear here.</div>}
           {conversations.map((c: any) => (
-            <button key={c.id} onClick={() => openConv(c.id)} className={`w-full text-left rounded-xl p-3 border ${selected === c.id ? 'bg-teal-50 border-teal-200' : 'bg-white hover:bg-slate-50 border-transparent'}`}>
+            <button key={c.id} disabled={busy} onClick={() => openConv(c.id)} className={`w-full text-left rounded-xl p-3 border ${selected === c.id ? 'bg-teal-50 border-teal-200' : 'bg-white hover:bg-slate-50 border-transparent'}`}>
               <div className="flex items-center justify-between gap-2"><div className="font-medium text-sm truncate">{c.contactName || c.contactPhone || c.contactWaId || 'Contact'}</div><span className="text-[11px] text-slate-500 uppercase">{c.channel || 'whatsapp'}</span></div>
               {(c.contactPhone || c.contactWaId) && <div className="text-[11px] text-slate-500 truncate mt-0.5">{c.contactPhone || c.contactWaId}</div>}
               <div className="text-xs text-slate-600 truncate mt-1">{c.lastMessagePreview || 'No messages yet'}</div>
@@ -211,7 +267,7 @@ export default function InboxPage() {
                 <div className={`text-xs mt-1 ${windowInfo.open ? 'text-emerald-700' : 'text-amber-700'}`}>{windowInfo.text}</div>
               </div>
               <div className="flex flex-wrap gap-2">
-                <button className="btn-secondary text-xs" onClick={getAssist} disabled={busy}>{busy ? 'Working...' : 'AI assist'}</button>
+                <button className="btn-secondary text-xs" onClick={getAssist} disabled={busy}>{busy ? 'Working...' : 'Draft reply with AI'}</button>
                 <button className="btn-secondary text-xs" onClick={handoff} disabled={busy}>Handoff</button>
                 {conv?.automationPaused && <button className="btn-secondary text-xs" onClick={resume} disabled={busy}>Resume AI</button>}
                 <button className="btn-secondary text-xs" onClick={closeConversation} disabled={busy}>Close/Resolved</button>
@@ -219,16 +275,18 @@ export default function InboxPage() {
             </div>
             {notice && <div className="mx-4 mt-3 rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{notice}</div>}
             {err && <div className="mx-4 mt-3 rounded-lg bg-rose-50 text-rose-700 text-sm px-3 py-2 border border-rose-100">{err}</div>}
+            {syncError && <div role="alert" className="mx-4 mt-3 text-sm text-amber-800">{syncError}</div>}
             <div className="flex-1 overflow-auto p-4 space-y-3 bg-slate-50/40">
               {messages.length === 0 && <div className="text-sm text-slate-500">No messages loaded.</div>}
-              {[...messages].reverse().map((m: any) => (
+              {[...messages].reverse().filter((m: any) => m.status !== 'draft').map((m: any) => (
                 <div key={m.id || m.createdAt + Math.random()} className={`max-w-[85%] rounded-2xl px-4 py-2 text-sm border ${m.direction === 'outbound' ? 'ml-auto bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-800'}`}>
                   <div className="whitespace-pre-wrap">{m.body || `[${m.type || 'message'}]`}</div>
                   <div className={`text-[11px] mt-1 flex flex-wrap gap-1 items-center ${m.direction === 'outbound' ? 'text-teal-100' : 'text-slate-400'}`}>
                     <span>{m.sender || m.direction}</span>
-                    {m.status && <span className={`px-1.5 py-0.5 rounded ${m.direction === 'outbound' ? 'bg-teal-800/60 text-teal-50' : statusBadge(m.status)}`}>{m.status}</span>}
+                    {m.status && <span className={`px-1.5 py-0.5 rounded ${m.direction === 'outbound' ? 'bg-teal-800/60 text-teal-50' : statusBadge(m.status)}`}>{m.direction === 'outbound' && (m.metadata?.mode === 'log' || m.providerMessageId?.startsWith('log_')) ? 'Simulated—not delivered' : m.status === 'sent' && m.direction === 'outbound' ? 'Sent to Meta—not yet confirmed delivered' : m.status}</span>}
                     <span>{formatDate(m.createdAt)}</span>
                   </div>
+                  {m.deliveryFailure && <div role="alert" className="mt-2 rounded bg-white p-2 text-rose-800"><b>Delivery error {m.deliveryFailure.code}</b><p>{m.deliveryFailure.message}</p></div>}
                 </div>
               ))}
             </div>
@@ -268,6 +326,13 @@ export default function InboxPage() {
               </div>
             )}
             <div className="p-4 border-t bg-white space-y-3">
+              {messages.some((m: any) => m.sender === 'ai' && m.status === 'draft' && m.body) && <button className="btn-secondary text-xs" disabled={busy} onClick={() => {
+                const draft = messages.find((m: any) => m.sender === 'ai' && m.status === 'draft' && m.body);
+                if (text.trim() && !window.confirm('Replace your typed reply with the latest saved AI draft?')) return;
+                setText(draft.body); usedDrafts.current.add(draft.id); setComposeMode('reply'); setSelectedSuggestion(null);
+                setNotice('Saved AI draft loaded—not sent. Check that it still answers the latest message.');
+                composerRef.current?.focus();
+              }}>Load saved AI draft</button>}
               <div className="flex items-center gap-2 text-sm">
                 <button className={`px-3 py-1.5 rounded-lg border ${composeMode==='reply'?'bg-teal-50 border-teal-300 text-teal-800':'bg-white hover:bg-slate-50'}`} onClick={() => setComposeMode('reply')}>Reply</button>
                 <button className={`px-3 py-1.5 rounded-lg border ${composeMode==='template'?'bg-teal-50 border-teal-300 text-teal-800':'bg-white hover:bg-slate-50'}`} onClick={() => setComposeMode('template')}>Send template</button>
@@ -275,7 +340,7 @@ export default function InboxPage() {
               </div>
               {composeMode === 'reply' ? (
                 <>
-                  <div className="flex gap-2"><textarea className="input min-h-[44px]" placeholder="Type a reply (sent via safeguarded pipeline)... Use AI assist for suggestions." value={text} onChange={e => setText(e.target.value)} /><button className="btn-primary" onClick={send} disabled={busy || !text.trim()}>Send</button></div>
+                  <div className="flex gap-2"><textarea ref={composerRef} aria-label="Reply—review and edit before sending" className="input min-h-[80px]" placeholder="Type a reply, or click AI assist to draft here. Nothing is sent until you click Send." value={text} onChange={e => setText(e.target.value)} /><button className="btn-primary" onClick={send} disabled={busy || !text.trim()}>Send</button></div>
                   <div className="text-xs text-slate-500">Replies respect consent, 24-hour service window, and account rules. Delivery states reflect tracked status: <b>queued</b> (pending send), <b>sent</b>, <b>delivered</b>, <b>read</b>, or <b>failed</b> — <b>queued is not delivered</b>.</div>
                 </>
               ) : (

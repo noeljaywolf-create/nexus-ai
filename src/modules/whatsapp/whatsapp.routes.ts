@@ -4,10 +4,46 @@ import { requirePermission } from "../../middleware/rbac.js";
 import { env } from "../../config/env.js";
 import * as accountsService from "./whatsapp.accounts.js";
 import { connectAccountSchema } from "./whatsapp.schemas.js";
+import { z } from "zod";
+import { forbidden } from "../../errors.js";
+import { getWhatsappSetup, publicWhatsappSetup, saveWhatsappSetup, whatsappSetupSchema } from "./whatsapp.setup.js";
+import { traceWhatsappAccount } from "./whatsapp.diagnostics.js";
+import { getWhatsappControls, saveWhatsappControls } from './whatsapp.controls.js';
 
 export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
   app.addHook("preHandler", requireAuth);
   app.addHook("preHandler", requireOrgMembership);
+
+  const setupAdmin = async (request: any) => {
+    if (!["owner", "admin"].includes(request.membershipRole)) throw forbidden("Only workspace owners and admins can configure the Meta app");
+  };
+  app.get('/whatsapp/controls', {preHandler: [requirePermission('whatsapp:manage'), setupAdmin]}, async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return {controls: await getWhatsappControls(request.orgId!)};
+  });
+  app.put('/whatsapp/controls', {preHandler: [requirePermission('whatsapp:manage'), setupAdmin]}, async (request, reply) => {
+    const input = z.object({sendMode:z.enum(['log','live']), receiveEnabled:z.boolean()}).strict().parse(request.body);
+    reply.header('Cache-Control', 'no-store');
+    return {controls: await saveWhatsappControls(request.orgId!, request.authUser!.id, input)};
+  });
+  app.get("/whatsapp/setup", { preHandler: [requirePermission("whatsapp:manage"), setupAdmin] }, async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return { setup: await publicWhatsappSetup(request.orgId!) };
+  });
+  app.put("/whatsapp/setup", { preHandler: [requirePermission("whatsapp:manage"), setupAdmin] }, async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return { setup: await saveWhatsappSetup(request.orgId!, request.authUser!.id, whatsappSetupSchema.parse(request.body)) };
+  });
+  app.post("/whatsapp/accounts/:id/verify", { preHandler: [requirePermission("whatsapp:manage")] }, async (request) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    return { account: await accountsService.verifyAccount(request.orgId!, request.authUser!.id, id) };
+  });
+
+  app.get("/whatsapp/accounts/:id/trace", { preHandler: [requirePermission("whatsapp:manage")] }, async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    reply.header("Cache-Control", "no-store");
+    return { trace: await traceWhatsappAccount(request.orgId!, request.authUser!.id, id) };
+  });
 
   app.get(
     "/whatsapp/accounts",
@@ -57,18 +93,21 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
       const accounts = await accountsService.listAccounts(request.orgId as string, request.authUser!.id);
       const verified = accounts.filter((a: any) => a.verified);
       const active = accounts.filter((a: any) => a.status === "active");
+      const setup = await getWhatsappSetup(request.orgId!);
+      const controls = await getWhatsappControls(request.orgId!);
       return reply.send({
-        sendMode: env.WHATSAPP_SEND_MODE === "live" ? "live" : "log",
+        sendMode: controls.sendMode,
+        receiveEnabled: controls.receiveEnabled,
         serviceWindowHours: env.WHATSAPP_SERVICE_WINDOW_HOURS,
         webhook: {
-          verifyTokenConfigured: Boolean(env.WHATSAPP_VERIFY_TOKEN),
-          appSecretConfigured: Boolean(env.WHATSAPP_APP_SECRET),
-          appIdConfigured: Boolean(env.WHATSAPP_APP_ID),
-          expectedPath: "/webhooks/whatsapp",
+          verifyTokenConfigured: Boolean(setup.verifyToken),
+          appSecretConfigured: Boolean(setup.appSecret),
+          appIdConfigured: Boolean(setup.appId),
+          expectedPath: setup.source === "workspace" ? `/webhooks/whatsapp/${request.orgId!}` : "/webhooks/whatsapp",
         },
         accounts: { total: accounts.length, active: active.length, verified: verified.length },
         notes: [
-          env.WHATSAPP_SEND_MODE === "live"
+          controls.sendMode === "live"
             ? "Live mode: outbound/inbound WhatsApp delivery depends on valid credentials, verified webhook subscription, and approved templates (outside 24h window)."
             : "Log/test mode: messages are not delivered to WhatsApp. Switch to live mode with proper Meta app/webhook configuration for real messaging.",
           "Inbound messages appear in Inbox only when Meta webhooks are correctly configured and reachable.",

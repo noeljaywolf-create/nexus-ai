@@ -8,6 +8,7 @@ import { enqueueOutbound, recordDeliveryReceipt, type DeliveryReceipt } from "./
 import { recordConsent } from "../contacts/consent.service.js";
 import { cancelUnsent, lockConversation } from "./conversation-controls.js";
 import { env } from "../../config/env.js";
+import { getWhatsappSetup } from "./whatsapp.setup.js";
 import {
   getAccountByPhoneNumberId,
   type WhatsappAccountRow,
@@ -94,7 +95,10 @@ async function resolveOrgForPhone(
   phoneNumberId: string,
 ): Promise<string | null> {
   if (env.WHATSAPP_SEND_MODE === "live") {
-    const verified = await pool.query("SELECT whatsapp_org_for_verified_phone($1, $2) AS organization_id", [phoneNumberId, env.WHATSAPP_APP_ID ?? null]);
+    const resolved = await pool.query("SELECT whatsapp_org_for_phone($1) AS organization_id", [phoneNumberId]);
+    const orgId = resolved.rows[0]?.organization_id as string | undefined;
+    const setup = orgId ? await getWhatsappSetup(orgId) : null;
+    const verified = await pool.query("SELECT whatsapp_org_for_verified_phone($1, $2) AS organization_id", [phoneNumberId, setup?.appId ?? null]);
     if (verified.rows[0]?.organization_id) return verified.rows[0].organization_id as string;
     const legacy = await pool.query("SELECT whatsapp_org_for_phone($1) AS organization_id", [phoneNumberId]);
     if (legacy.rows[0]?.organization_id) throw new Error("WhatsApp account requires live ownership verification");
@@ -503,7 +507,7 @@ async function maybeReplyWithAi(
 
   let status = "draft";
 
-  if (effectiveAutoReply && conversation.last_inbound_at &&
+  if (effectiveAutoReply && !decision.handoff && contact.wa_id && conversation.last_inbound_at &&
       Date.now() - conversation.last_inbound_at.getTime() < env.WHATSAPP_SERVICE_WINDOW_HOURS * 3_600_000) {
     status = "queued";
   }

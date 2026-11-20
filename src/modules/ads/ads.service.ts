@@ -149,15 +149,21 @@ export async function getAdsIntegrationStatus(organizationId: string, userId: st
     const { rows } = await client.query(`SELECT provider, count(*)::int AS accounts FROM ad_accounts GROUP BY provider`);
     const byProvider: Record<string, number> = {};
     for (const r of rows) byProvider[r.provider] = Number(r.accounts);
+    const configurations = await client.query('SELECT provider,verified_at,last_checked_at,verification IS NOT NULL AS checked FROM marketing_integrations WHERE organization_id=$1',[organizationId]);
+    const connection = (provider:string,fallback:string) => {
+      const config = configurations.rows.find(r=>r.provider===provider);
+      return {status:config?.verified_at?'read_access_verified':config?.checked?'check_failed':config?'saved_unverified':fallback,verifiedAt:config?.verified_at?.toISOString()??null,configurationUrl:'/ads/configuration',liveSync:false};
+    };
     return {
       connectors: [
-        { provider: "meta", name: "Meta Ads Manager", status: byProvider.meta ? "account_linked" : "not_connected", liveSync: false, requirements: ["Meta app with Marketing API access", "OAuth login/authorization for the ad account", "Server-side credentials (app id/secret) and webhook/config as needed"], capabilities: ["Campaign/ad set/ad management", "Creatives (BYO or generated)", "Budget/spend controls & approvals", "Reporting & insights sync"] },
-        { provider: "google", name: "Google Ads", status: byProvider.google ? "account_linked" : "not_connected", liveSync: false, requirements: ["Google Ads developer token", "OAuth consent & authorization", "Customer/account IDs and API credentials configured on server"], capabilities: ["Campaign/ad group/ad management", "Creatives/assets (BYO or generated)", "Budget/bidding controls & approvals", "Reporting & conversion sync"] },
+        { provider: "meta", name: "Meta Ads Manager", ...connection('meta_ads',byProvider.meta ? 'account_linked':'not_connected'), requirements: ["Ad account number (and optional dataset/pixel)", "Optional one-time helper setup for automatic connection checks", "Live reporting and publishing are not set up yet"], capabilities: ["Simple guided setup", "Optional connection check", "Safe conversion previews", "Draft planning"] },
+        { provider: "google", name: "Google Ads & Manager", ...connection('google_ads',byProvider.google ? 'account_linked':'not_connected'), requirements: ["Ads account number (and manager number if used)", "Optional one-time helper setup for automatic connection checks", "Live reporting and conversion sending are not set up yet"], capabilities: ["Simple guided setup", "Optional connection check", "Safe conversion previews", "Draft planning"] },
+        { provider: 'ga4', name:'Google Analytics 4', ...connection('ga4','not_connected'), requirements:['Property number and measurement ID (G-...)','Tracking installed on your website (separately)','Optional one-time helper setup for automatic connection checks'], capabilities:['Simple guided setup','Optional connection check','Safe conversion previews'] },
         { provider: "tiktok", name: "TikTok Ads", status: byProvider.tiktok ? "account_linked" : "not_connected", liveSync: false, requirements: ["TikTok for Business developer access", "OAuth authorization", "Advertiser/account configuration"], capabilities: ["Campaign/ad management (scaffold)", "Creatives (BYO)", "Reporting sync (scaffold)"] },
       ],
       accountsByProvider: byProvider,
       notes: [
-        "Live ad delivery, spend, and reporting require provider API/OAuth setup in your environment.",
+        "Connect and save details in Ads → Connect analytics & ad accounts. Checking a connection is read-only and does not enable live sync, uploads, or ad publishing.",
         "Plans and creatives can be prepared now using your own assets; actions remain approval-gated by policy.",
       ],
     };
@@ -166,12 +172,12 @@ export async function getAdsIntegrationStatus(organizationId: string, userId: st
 
 export async function syncAdsData(organizationId: string, userId: string, provider?: string) {
   return withTenantTransaction(organizationId, userId, async (client) => {
-    const meta = { provider: provider || "all", liveSync: false, reason: "Provider API credentials/OAuth not configured in this environment" };
+    const meta = { provider: provider || "all", liveSync: false, reason: "Live reporting adapter is not implemented; saved credentials or verified read access do not enable sync" };
     await recordAudit({ organizationId, actorUserId: userId, action: "ads.sync_requested", resourceType: "ads", metadata: meta }, client);
     return {
       synced: false,
       provider: provider || "all",
-      message: "Sync scaffold: connect provider APIs and OAuth to enable live campaign/insight sync. Account links and draft plans are stored locally.",
+      message: "No live sync performed: the reporting adapter is not implemented. Configure and verify access under Ads → Configure integrations; account links and draft plans remain local.",
       requirements: provider === "google"
         ? ["Google Ads developer token", "OAuth credentials", "Linked customer/account ID"]
         : provider === "meta"

@@ -12,6 +12,7 @@ import { getAiConfigRow, toAgentConfig } from "../ai/ai.service.js";
 import { generateAssist, type AgentAssist } from "../ai/assist.js";
 import { getInventoryPromptContext } from "../inventory/inventory.service.js";
 import { getActiveLearnedKnowledgeContext } from "../learning/learning.service.js";
+import { whatsappDeliveryFailure, whatsappSendFailure } from './whatsapp.delivery-errors.js';
 
 export interface ConversationDto {
   id: string;
@@ -47,6 +48,7 @@ export interface MessageDto {
   body: string | null;
   status: string;
   aiGenerated: boolean;
+  deliveryFailure?: {code: number; message: string} | null;
   providerMessageId: string | null;
   metadata: Record<string, unknown>;
   media: Record<string, unknown>[];
@@ -123,6 +125,7 @@ function toMessageDto(row: Record<string, unknown>): MessageDto {
     aiGenerated: Boolean(row.ai_generated),
     providerMessageId: (row.provider_message_id as string | null) ?? null,
     metadata: (row.metadata as Record<string, unknown> | null) ?? {},
+    deliveryFailure: row.status === 'failed' ? whatsappDeliveryFailure(row.delivery_errors) ?? whatsappSendFailure(row.outbound_error) : null,
     media: (row.media as Record<string, unknown>[] | undefined) ?? [],
     createdAt: (row.created_at as Date).toISOString(),
   };
@@ -205,7 +208,10 @@ export async function getConversation(
     params.push(options.limit + 1);
     const messages = await client.query(
       `SELECT m.id, m.conversation_id, m.direction, m.sender, m.type, m.body, m.status,
-              m.ai_generated, m.provider_message_id, m.metadata, m.created_at
+               m.ai_generated, m.provider_message_id, m.metadata, m.created_at,
+               (SELECT r.errors FROM whatsapp_delivery_receipts r WHERE r.message_id=m.id
+                  AND r.delivery_status='failed' ORDER BY r.received_at DESC LIMIT 1) AS delivery_errors,
+               (SELECT j.last_error FROM outbound_jobs j WHERE j.message_id=m.id LIMIT 1) AS outbound_error
               , (SELECT COALESCE(jsonb_agg(jsonb_build_object(
                   'id', mm.id, 'type', mm.media_type, 'mimeType', mm.mime_type,
                   'fileName', mm.file_name, 'byteSize', mm.byte_size,

@@ -4,6 +4,7 @@ import { pool, withTenantTransaction } from "../../db.js";
 import { recordAudit } from "../audit/audit.service.js";
 import { accountAccessToken, getAccountById } from "./whatsapp.accounts.js";
 import { sendWhatsAppMedia, sendWhatsAppTemplate, sendWhatsAppText, WhatsAppSendError } from "./whatsapp.client.js";
+import { getWhatsappControls } from './whatsapp.controls.js';
 import type { MediaInput, TemplateInput } from "./whatsapp.schemas.js";
 
 export type OutboundPayload = { kind: "text"; text: string }
@@ -200,7 +201,8 @@ export async function processOutboundJob(job: OutboundJob): Promise<void> {
       return null;
     }
     await client.query("UPDATE outbound_jobs SET status = 'sending', attempts = attempts + 1, updated_at = now() WHERE id = $1", [job.id]);
-    return { phoneNumberId: account.phone_number_id, accessToken: token, to: job.recipient, callbackData: job.message_id };
+    const controls = await getWhatsappControls(job.organization_id, client);
+    return { phoneNumberId: account.phone_number_id, accessToken: token, to: job.recipient, callbackData: job.message_id, sendMode: controls.sendMode };
   });
   if (!destination) return;
   // No open database transaction during the external network request.

@@ -8,11 +8,13 @@ export interface SendTextInput {
   to: string;
   text: string;
   callbackData?: string | undefined;
+  sendMode?: 'log' | 'live';
 }
 
 export type WhatsAppMediaType = "image" | "audio" | "video" | "document";
 
 export interface SendMediaInput {
+  sendMode?: 'log' | 'live';
   phoneNumberId: string;
   accessToken: string;
   to: string;
@@ -25,6 +27,7 @@ export interface SendMediaInput {
 }
 
 export interface SendTemplateInput {
+  sendMode?: 'log' | 'live';
   phoneNumberId: string;
   accessToken: string;
   to: string;
@@ -50,8 +53,8 @@ export class WhatsAppSendError extends Error {
   }
 }
 
-function logModeSummary(kind: string, input: { phoneNumberId: string; to: string }): void {
-  if (env.WHATSAPP_SEND_MODE !== "log") return;
+function logModeSummary(kind: string, input: { phoneNumberId: string; to: string; sendMode?: 'log' | 'live' }): void {
+  if ((input.sendMode ?? env.WHATSAPP_SEND_MODE) !== "log") return;
   console.log(
     `[whatsapp:log] kind=${kind} phone=${input.phoneNumberId} to=${input.to}`,
   );
@@ -61,8 +64,9 @@ async function postMessage(
   phoneNumberId: string,
   accessToken: string,
   payload: Record<string, unknown>,
+  mode: 'log' | 'live' = env.WHATSAPP_SEND_MODE,
 ): Promise<SendResult> {
-  if (env.WHATSAPP_SEND_MODE === "log") {
+  if (mode === "log") {
     return { providerMessageId: `log_${randomUUID()}`, mode: "log" };
   }
 
@@ -125,7 +129,7 @@ export async function sendWhatsAppText(
     type: "text",
     ...(input.callbackData ? { biz_opaque_callback_data: input.callbackData } : {}),
     text: { body: input.text, preview_url: false },
-  });
+  }, input.sendMode);
 }
 
 export async function sendWhatsAppMedia(
@@ -148,7 +152,7 @@ export async function sendWhatsAppMedia(
     type: input.type,
     ...(input.callbackData ? { biz_opaque_callback_data: input.callbackData } : {}),
     [input.type]: media,
-  });
+  }, input.sendMode);
 }
 
 export async function sendWhatsAppTemplate(
@@ -171,5 +175,5 @@ export async function sendWhatsAppTemplate(
     type: "template",
     ...(input.callbackData ? { biz_opaque_callback_data: input.callbackData } : {}),
     template,
-  });
+  }, input.sendMode);
 }

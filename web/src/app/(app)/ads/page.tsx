@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api, formatMoney } from "@/lib/api";
+import Link from 'next/link';
 
 type Creative = { assetId?: string; type?: string; url?: string; name?: string; source?: string; headline?: string; primaryText?: string };
 
@@ -116,6 +117,7 @@ export default function AdsPage() {
 
   return (
     <div className="space-y-6">
+      <Link href="/ads/configuration" className="btn-secondary inline-flex">Connect analytics & ad accounts</Link>
       <div><h1 className="text-2xl font-semibold">Ads (Meta & Google, governed)</h1><p className="text-sm text-slate-500 mt-1">Create and manage ad plans with your own creatives (BYO from Content) or AI-generated assets. Connect Meta Ads Manager / Google Ads accounts, prepare campaigns, and control spend with approvals. Live API sync/delivery requires provider OAuth/credentials configured on the server.</p></div>
       {msg && <div className="card p-3 bg-emerald-50 text-emerald-800 text-sm border-emerald-200">{msg}</div>}
       {err && <div className="card p-3 bg-rose-50 text-rose-800 text-sm border-rose-200">{err}</div>}
@@ -127,12 +129,13 @@ export default function AdsPage() {
           <div className="grid md:grid-cols-3 gap-3">
             {integrations.connectors.map((c: any) => (
               <div key={c.provider} className="border rounded-xl p-4 space-y-2">
-                <div className="flex items-center justify-between"><div className="font-medium">{c.name}</div><span className={`badge ${c.status === 'account_linked' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-700'}`}>{c.status === 'account_linked' ? 'account linked' : 'not connected'}</span></div>
-                <div className="text-xs text-slate-600"><span className="font-medium">Live sync:</span> {c.liveSync ? 'enabled' : 'requires configuration'}</div>
+                <div className="flex items-center justify-between gap-2"><div className="font-medium">{c.name}</div><span className={`badge ${c.status === 'read_access_verified' ? 'bg-emerald-100 text-emerald-700' : c.status === 'saved_unverified' ? 'bg-amber-100 text-amber-700' : c.status === 'check_failed' ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-700'}`}>{c.status === 'read_access_verified' ? 'connected & checked' : c.status === 'saved_unverified' ? 'saved' : c.status === 'check_failed' ? 'needs attention' : c.status === 'account_linked' ? 'account ID saved' : 'not connected'}</span></div>
+                <div className="text-xs text-slate-600"><span className="font-medium">Automatic sync:</span> {c.liveSync ? 'on' : 'not set up yet'}</div>
                 <div className="text-xs text-slate-600"><span className="font-medium">Requirements:</span>
                   <ul className="list-disc pl-4 mt-1 space-y-0.5">{(c.requirements||[]).map((r: string, i: number) => <li key={i}>{r}</li>)}</ul>
                 </div>
                 <button className="btn-secondary text-xs w-full" onClick={() => sync(c.provider)} disabled={busy}>Sync {c.provider} (scaffold)</button>
+                {c.configurationUrl && <Link className="block text-xs text-teal-700 underline" href={c.configurationUrl}>Open connection setup</Link>}
               </div>
             ))}
           </div>

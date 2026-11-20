@@ -6,6 +6,8 @@ import { recordAudit } from "../audit/audit.service.js";
 import type { ConnectAccountInput } from "./whatsapp.schemas.js";
 import { env } from "../../config/env.js";
 import { verifyWhatsAppAccount } from "./whatsapp.verification.js";
+import { getWhatsappSetup } from "./whatsapp.setup.js";
+import { getWhatsappControls } from './whatsapp.controls.js';
 
 export interface WhatsappAccountRow {
   id: string;
@@ -32,7 +34,8 @@ export async function connectAccount(
   userId: string,
   input: ConnectAccountInput,
 ): Promise<PublicWhatsappAccount> {
-  const verification = await verifyWhatsAppAccount(input);
+  const setup = await getWhatsappSetup(organizationId);
+  const verification = await verifyWhatsAppAccount(input, { appId: setup.appId, appSecret: setup.appSecret });
   const encrypted = encryptSecret(input.accessToken);
 
   return withTenantTransaction(organizationId, userId, async (client) => {
@@ -69,7 +72,7 @@ export async function connectAccount(
         },
         client,
       );
-      return toPublic(rows[0] as Record<string, unknown>);
+      return toPublic(rows[0] as Record<string, unknown>, setup.appId);
     }
 
     try {
@@ -100,7 +103,7 @@ export async function connectAccount(
         },
         client,
       );
-      return toPublic(rows[0] as Record<string, unknown>);
+      return toPublic(rows[0] as Record<string, unknown>, setup.appId);
     } catch (error) {
       if ((error as { code?: string }).code === "23505") {
         throw conflict(
@@ -116,12 +119,43 @@ export async function listAccounts(
   organizationId: string,
   userId: string | null,
 ): Promise<PublicWhatsappAccount[]> {
+  const setup = await getWhatsappSetup(organizationId);
   return withTenantTransaction(organizationId, userId, async (client) => {
     const { rows } = await client.query(
       `SELECT id, phone_number_id, waba_id, display_phone, status, verified_at, verified_app_id
        FROM whatsapp_accounts ORDER BY created_at`,
     );
-    return rows.map((row) => toPublic(row as Record<string, unknown>));
+    return rows.map((row) => toPublic(row as Record<string, unknown>, setup.appId));
+  });
+}
+
+/** Verify saved credentials against Meta without sending a message or changing send mode. */
+export async function verifyAccount(organizationId: string, userId: string, accountId: string) {
+  const setup = await getWhatsappSetup(organizationId);
+  const account = await withTenantTransaction(organizationId, userId, async (client) => {
+    const { rows } = await client.query("SELECT * FROM whatsapp_accounts WHERE id=$1", [accountId]);
+    if (!rows[0]) throw notFound("WhatsApp account not found");
+    return rows[0];
+  });
+  const verification = await verifyWhatsAppAccount({
+    phoneNumberId: account.phone_number_id,
+    accessToken: decryptSecret(account.access_token_encrypted),
+    ...(account.waba_id ? { wabaId: account.waba_id } : {}),
+  }, { force: true, appId: setup.appId, appSecret: setup.appSecret });
+  return withTenantTransaction(organizationId, userId, async (client) => {
+    const config = await client.query("SELECT * FROM whatsapp_setup WHERE organization_id=$1 FOR UPDATE", [organizationId]);
+    const current = config.rows[0];
+    if ((current?.app_id ?? env.WHATSAPP_APP_ID ?? null) !== setup.appId ||
+        (current ? decryptSecret(current.app_secret_encrypted) : env.WHATSAPP_APP_SECRET ?? null) !== setup.appSecret) {
+      throw conflict("Meta app settings changed during verification. Please verify again.");
+    }
+    const { rows } = await client.query(`UPDATE whatsapp_accounts SET verified_at=$2, verified_app_id=$3,
+      display_phone=COALESCE($4,display_phone), updated_at=now()
+      WHERE id=$1 AND access_token_encrypted=$5 AND waba_id IS NOT DISTINCT FROM $6 RETURNING *`,
+    [accountId, verification.verifiedAt, verification.appId, verification.displayPhone, account.access_token_encrypted, account.waba_id]);
+    if (!rows[0]) throw conflict("Account changed during verification. Please verify again.");
+    await recordAudit({ organizationId, actorUserId: userId, action: "whatsapp.account_verified", resourceType: "whatsapp_account", resourceId: accountId, metadata: { appId: setup.appId } }, client);
+    return toPublic(rows[0], setup.appId);
   });
 }
 
@@ -161,9 +195,9 @@ export async function getAccountByPhoneNumberId(
             access_token_encrypted, status
      FROM whatsapp_accounts
      WHERE organization_id = $1 AND phone_number_id = $2 AND status = 'active'
-       AND ($3::boolean OR (verified_at IS NOT NULL AND verified_app_id = $4))
+        AND ($3::boolean OR (verified_at IS NOT NULL AND verified_app_id = COALESCE((SELECT app_id FROM whatsapp_setup WHERE organization_id=$1),$4)))
      LIMIT 1`,
-    [organizationId, phoneNumberId, env.WHATSAPP_SEND_MODE === "log", env.WHATSAPP_APP_ID ?? null],
+    [organizationId, phoneNumberId, (await getWhatsappControls(organizationId, client)).sendMode === 'log', env.WHATSAPP_APP_ID ?? null],
   );
   return (rows[0] as WhatsappAccountRow | undefined) ?? null;
 }
@@ -182,9 +216,9 @@ export async function getAccountById(
             access_token_encrypted, status
      FROM whatsapp_accounts
      WHERE organization_id = $1 AND id = $2 AND status = 'active'
-       AND ($3::boolean OR (verified_at IS NOT NULL AND verified_app_id = $4))
+        AND ($3::boolean OR (verified_at IS NOT NULL AND verified_app_id = COALESCE((SELECT app_id FROM whatsapp_setup WHERE organization_id=$1),$4)))
      LIMIT 1`,
-    [organizationId, accountId, env.WHATSAPP_SEND_MODE === "log", env.WHATSAPP_APP_ID ?? null],
+    [organizationId, accountId, (await getWhatsappControls(organizationId, client)).sendMode === 'log', env.WHATSAPP_APP_ID ?? null],
   );
   return (rows[0] as WhatsappAccountRow | undefined) ?? null;
 }
@@ -199,10 +233,10 @@ export async function getActiveAccount(
             access_token_encrypted, status
      FROM whatsapp_accounts
      WHERE organization_id = $1 AND status = 'active'
-       AND ($2::boolean OR (verified_at IS NOT NULL AND verified_app_id = $3))
+        AND ($2::boolean OR (verified_at IS NOT NULL AND verified_app_id = COALESCE((SELECT app_id FROM whatsapp_setup WHERE organization_id=$1),$3)))
      ORDER BY created_at
      LIMIT 1`,
-    [organizationId, env.WHATSAPP_SEND_MODE === "log", env.WHATSAPP_APP_ID ?? null],
+    [organizationId, (await getWhatsappControls(organizationId, client)).sendMode === 'log', env.WHATSAPP_APP_ID ?? null],
   );
   return (rows[0] as WhatsappAccountRow | undefined) ?? null;
 }
@@ -211,14 +245,14 @@ export function accountAccessToken(account: WhatsappAccountRow): string {
   return decryptSecret(account.access_token_encrypted);
 }
 
-function toPublic(row: Record<string, unknown>): PublicWhatsappAccount {
+function toPublic(row: Record<string, unknown>, appId: string | null = env.WHATSAPP_APP_ID ?? null): PublicWhatsappAccount {
   return {
     id: row.id as string,
     phoneNumberId: row.phone_number_id as string,
     wabaId: (row.waba_id as string | null) ?? null,
     displayPhone: (row.display_phone as string | null) ?? null,
     status: row.status as string,
-    verified: Boolean(row.verified_at) && row.verified_app_id === env.WHATSAPP_APP_ID,
+    verified: Boolean(row.verified_at) && Boolean(appId) && row.verified_app_id === appId,
     verifiedAt: row.verified_at ? (row.verified_at as Date).toISOString() : null,
   };
 }

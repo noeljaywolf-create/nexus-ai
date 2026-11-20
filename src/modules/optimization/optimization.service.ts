@@ -1,4 +1,5 @@
 import { withTenantTransaction } from "../../db.js";
+import { getGa4DashboardReport } from "../ads/ga4-reports.service.js";
 
 export async function getOptimizationReport(organizationId: string, userId: string | null) {
   return withTenantTransaction(organizationId, userId, async (client) => {
@@ -117,6 +118,9 @@ export async function getOptimizationReport(organizationId: string, userId: stri
     if (openCount >= 15) recommendations.push({ type: "ops", priority: "medium", message: `${openCount} open/pending conversations in queue.`, why: "Volume may outpace response capacity.", impact: "Medium: slower replies can reduce conversion.", suggestedActions: ["Triage by intent/urgency, use AI assist drafts, and prioritize hot leads/handoffs"] });
     if (pendingApprovals > 0) recommendations.push({ type: "approvals", priority: "medium", message: `${pendingApprovals} important action(s) waiting for approval.`, why: "Governed actions (publish/broadcast/ads/spend) pause until reviewed.", impact: "Medium: delays execution of planned work.", suggestedActions: ["Review approval queue, inspect why/impact/preview, then approve & execute or reject with guidance"] });
 
+    let ga4: any = null;
+    try { ga4 = await getGa4DashboardReport(organizationId, userId, 30); } catch { ga4 = { connected: false, required: true, message: "Could not load Google Analytics data right now.", reports: {}, available: null, errors: ["Could not load Google Analytics data"] }; }
+
     return {
       generatedAt: new Date().toISOString(),
       summary: {
@@ -155,11 +159,13 @@ export async function getOptimizationReport(organizationId: string, userId: stri
         },
       },
       ordersByCurrency: ordersByCurrency.rows.map((r: any) => ({ currency: r.currency || "USD", total: Number(r.total), paidCents: Number(r.paid_cents) })),
+      ga4,
       recommendations,
       notes: [
         "Closed-loop optimization uses internal tracking/orders/conversations now; connect Meta Ads/commerce/channel analytics for richer automated optimization.",
         "Attributed campaign revenue/spend are tracked as value cents in events; confirm currency context per market/account when comparing across regions.",
         "AI containment and response metrics are derived from tracked messages/conversations (last 30 days) and are indicative, not billing-grade guarantees.",
+        "Google Analytics (GA4) report data is shown when GA4 is connected with read access (required for GA4 dashboard metrics).",
         "Insights are advisory: autonomous optimizations that change spend, budgets, or public publishing remain approval-gated by policy.",
       ],
     };

@@ -143,6 +143,31 @@ export default function DashboardPage() {
         </section>
       </div>
 
+      <section className="card p-5 space-y-4">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h2 className="font-semibold">Google Analytics (GA4) metrics</h2>
+            <p className="text-sm text-slate-500 mt-1">GA4 report data for the connected property. Read access is required to show GA4 metrics in the dashboard.</p>
+          </div>
+          <div className="flex gap-2"><Link href="/analysis" className="btn-secondary text-sm">Full GA4 report</Link><Link href="/ads/configuration" className="btn-secondary text-sm">GA4 setup</Link></div>
+        </div>
+        {(() => {
+          const ga4 = opt?.ga4;
+          if (!ga4 || !ga4.connected || !ga4.reports?.overview) {
+            return <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 space-y-2">
+              <p className="font-medium">{ga4?.message || "Google Analytics data is not available."}</p>
+              <p>Read access to your GA4 reports is required to display Google Analytics metrics in NEXUS.</p>
+              <Link href="/ads/configuration" className="inline-block text-teal-800 underline font-medium">Open GA4 connection setup</Link>
+            </div>;
+          }
+          const ov = ga4.reports.overview.rows?.[0] || {};
+          const fmt = (v:any)=>{ const n=Number(v); return Number.isFinite(n)? (Number.isInteger(n)? n.toLocaleString() : (Math.round(n*100)/100).toLocaleString()) : '0'; };
+          const items = [["Total users", ov.totalUsers],["Sessions", ov.sessions],["Engaged sessions", ov.engagedSessions],["Page/screen views", ov.screenPageViews],["Event count", ov.eventCount],["Conversions", ov.conversions]];
+          return <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">{items.map(([label,val]:any)=><div key={label} className="rounded-xl border p-3 bg-slate-50"><div className="text-xs text-slate-500">{label}</div><div className="text-xl font-semibold mt-1">{fmt(val)}</div></div>)}</div>;
+        })()}
+        {opt?.ga4?.available && <p className="text-xs text-slate-500">Available in GA4 for this property: {opt.ga4.available.metricCount} metrics, {opt.ga4.available.dimensionCount} dimensions. Open Full GA4 report to view detailed tables and the complete catalog.</p>}
+      </section>
+
       <div className="grid xl:grid-cols-2 gap-6">
         <section className="card p-5">
           <div className="flex items-center justify-between mb-4"><h2 className="font-semibold">Optimization & closed-loop insights</h2><span className="text-xs text-slate-500">Learn → recommend → act (governed)</span></div>

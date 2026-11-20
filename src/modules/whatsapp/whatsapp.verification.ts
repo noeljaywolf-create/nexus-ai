@@ -17,8 +17,15 @@ async function graphJson<T>(url: URL, accessToken: string): Promise<T> {
       redirect: "error", signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) {
+      const body = await response.json().catch(() => null) as { error?: { code?: number } } | null;
+      const code = body?.error?.code;
+      // Only known, fixed messages: never echo provider response bodies or credential-bearing URLs.
+      const hint = code === 190 ? "Meta rejected or expired the access token. Generate a new token in Meta API Setup."
+        : code === 10 || code === 200 ? "Meta denied access. Check WhatsApp management and messaging permissions and account assignment."
+        : code === 100 ? "Meta could not access the supplied ID. Check the App ID, Phone Number ID and optional WABA ID."
+        : "Meta could not verify account access. Check the matching App ID, App Secret and access token.";
       throw new AppError(response.status >= 500 || response.status === 429 ? 503 : 400,
-        "Meta could not verify account access", "WHATSAPP_VERIFICATION_FAILED");
+        hint, "WHATSAPP_VERIFICATION_FAILED");
     }
     return await response.json() as T;
   } catch (error) {
@@ -29,30 +36,45 @@ async function graphJson<T>(url: URL, accessToken: string): Promise<T> {
 }
 
 /** Real token/app/scope and WABA membership checks precede routing activation. */
-export async function verifyWhatsAppAccount(input: ConnectAccountInput): Promise<{
+export async function verifyWhatsAppAccount(input: ConnectAccountInput, options?: {
+  force?: boolean;
+  appId: string | null;
+  appSecret: string | null;
+}): Promise<{
   verifiedAt: Date | null; appId: string | null; displayPhone: string | null;
 }> {
-  if (env.WHATSAPP_SEND_MODE === "log") {
+  if (env.WHATSAPP_SEND_MODE === "log" && !options?.force) {
     return { verifiedAt: null, appId: null, displayPhone: input.displayPhone ?? null };
   }
-  if (!env.WHATSAPP_APP_ID || !env.WHATSAPP_APP_SECRET) {
-    throw new AppError(503, "Meta ownership verification is not configured", "WHATSAPP_VERIFICATION_UNAVAILABLE");
+  const appId = options ? options.appId : env.WHATSAPP_APP_ID;
+  const appSecret = options ? options.appSecret : env.WHATSAPP_APP_SECRET;
+  if (!appId || !appSecret) {
+    const missing = [!appId ? "Meta App ID" : null, !appSecret ? "Meta App Secret" : null].filter(Boolean).join(" and ");
+    throw new AppError(503, `${missing} is missing from the saved configuration. Open Meta app setup, save the matching App ID and App Secret, then verify again. No request was sent to Meta.`, "WHATSAPP_VERIFICATION_UNAVAILABLE");
   }
-  if (!/^\d+$/.test(input.phoneNumberId) || !input.wabaId || !/^\d+$/.test(input.wabaId)) {
-    throw badRequest("Live onboarding requires numeric phoneNumberId and wabaId", "WHATSAPP_VERIFICATION_FAILED");
+  if (!/^\d+$/.test(input.phoneNumberId) || (input.wabaId && !/^\d+$/.test(input.wabaId))) {
+    throw badRequest("Phone Number ID and optional WABA ID must contain only digits", "WHATSAPP_VERIFICATION_FAILED");
   }
   const root = `https://graph.facebook.com/${env.WHATSAPP_API_VERSION}`;
   const debug = new URL(`${root}/debug_token`);
   debug.searchParams.set("input_token", input.accessToken);
-  const debugResult = await graphJson<{ data?: TokenData }>(debug, `${env.WHATSAPP_APP_ID}|${env.WHATSAPP_APP_SECRET}`);
+  const debugResult = await graphJson<{ data?: TokenData }>(debug, `${appId}|${appSecret}`);
   const data = debugResult?.data;
   const now = Date.now() / 1000;
   const expired = (value: number | undefined): boolean => value !== undefined && (typeof value !== "number" || !Number.isFinite(value) || (value !== 0 && value <= now));
-  if (data?.is_valid !== true || String(data.app_id) !== env.WHATSAPP_APP_ID ||
+  if (data?.is_valid !== true || String(data.app_id) !== appId ||
       !Array.isArray(data.scopes) || !data.scopes.includes("whatsapp_business_management") || !data.scopes.includes("whatsapp_business_messaging") ||
       typeof data.expires_at !== "number" ||
       expired(data.expires_at) || expired(data.data_access_expires_at)) {
     throw badRequest("Token must be valid for this Meta app with WhatsApp management and messaging permissions", "WHATSAPP_VERIFICATION_FAILED");
+  }
+  if (!input.wabaId) {
+    // WABA is genuinely optional: prove the token can access this exact phone.
+    const phoneUrl = new URL(`${root}/${input.phoneNumberId}`);
+    phoneUrl.searchParams.set("fields", "id,display_phone_number");
+    const phone = await graphJson<{ id?: string; display_phone_number?: string }>(phoneUrl, input.accessToken);
+    if (phone.id !== input.phoneNumberId) throw badRequest("Token cannot access this WhatsApp Phone Number ID", "WHATSAPP_VERIFICATION_FAILED");
+    return { verifiedAt: new Date(), appId, displayPhone: phone.display_phone_number ?? null };
   }
   let cursor: string | undefined;
   for (let page = 0; page < 20; page++) {
@@ -66,7 +88,7 @@ export async function verifyWhatsAppAccount(input: ConnectAccountInput): Promise
     }>(url, input.accessToken);
     if (!Array.isArray(result?.data)) throw new AppError(503, "Meta account response was incomplete", "WHATSAPP_VERIFICATION_UNAVAILABLE");
     const phone = result.data.find((entry) => entry?.id === input.phoneNumberId);
-    if (phone) return { verifiedAt: new Date(), appId: env.WHATSAPP_APP_ID, displayPhone: phone.display_phone_number ?? null };
+    if (phone) return { verifiedAt: new Date(), appId, displayPhone: phone.display_phone_number ?? null };
     const after = result.paging?.cursors?.after;
     if (!result.paging?.next || !after || after === cursor) break;
     // Never follow a credential-bearing or arbitrary paging URL from a body.

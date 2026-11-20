@@ -37,6 +37,13 @@ const envSchema = z.object({
     .positive()
     .default(24),
 
+  /** Google OAuth (platform-level) for one-click Google connect (GA4/Ads). */
+  GOOGLE_OAUTH_CLIENT_ID: z.string().trim().min(1).optional(),
+  GOOGLE_OAUTH_CLIENT_SECRET: z.string().trim().min(1).optional(),
+  GOOGLE_OAUTH_REDIRECT_URI: z.string().url().optional(),
+  /** Public base URL of this API, used for OAuth callbacks when redirect URI is not explicitly set. */
+  API_PUBLIC_URL: z.string().url().optional(),
+
   /** Where inbound media is stored when WHATSAPP_SEND_MODE=live. */
   MEDIA_STORAGE_DIR: z.string().default("./storage/media"),
   MEDIA_MAX_BYTES: z.coerce.number().int().positive().max(100_000_000).default(25_000_000),

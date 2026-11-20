@@ -122,7 +122,7 @@ export default function AnalysisPage() {
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">Analysis & conversions</h1>
-          <p className="text-sm text-slate-500 mt-1">Track leads, conversions, revenue, campaign/ad performance, SLA/response, and AI handling from data captured in NEXUS (international). Live Meta/Google Ads spend and click/impression sync requires provider API/OAuth configuration.</p>
+          <p className="text-sm text-slate-500 mt-1">Track leads, conversions, revenue, campaign/ad performance, SLA/response, AI handling, and Google Analytics (GA4) metrics from your connected property. GA4 dashboard data requires read access to your GA4 reports.</p>
         </div>
         <div className="flex flex-wrap gap-2 items-center">
           <label className="text-sm text-slate-600">Period:</label>
@@ -134,6 +134,7 @@ export default function AnalysisPage() {
           <button className="btn-secondary" onClick={() => load(days)}>Refresh</button>
           <button className="btn-secondary" onClick={exportCsv} disabled={loading}>Export CSV</button>
           <Link href="/ads" className="btn-secondary">Ads</Link>
+          <Link href="/ads/configuration" className="btn-secondary">Connect analytics & ads</Link>
           <Link href="/campaigns" className="btn-secondary">Campaigns</Link>
         </div>
       </div>
@@ -293,9 +294,95 @@ export default function AnalysisPage() {
         </section>
       </div>
 
+      <Ga4Section ga4={report?.ga4} days={days} />
+
       <section className="card p-4 text-sm text-slate-600 bg-slate-50/60">
-        <b>About this analysis (international):</b> Metrics shown are based on data captured in your NEXUS workspace (campaigns/leads/conversions, tracked events, conversations, and orders). AI containment and response times are indicative metrics derived from tracked messages (last 30 days). Attributed campaign values are event-based cents; order revenue is shown by order currency for multi-market clarity. Ad platform metrics (impressions, clicks, platform conversions, live spend) require connecting Meta Ads Manager / Google Ads APIs with OAuth and credentials configured on the server. Actions affecting spend or publishing remain approval-gated by policy.
+        <b>About this analysis (international):</b> Metrics shown are based on data captured in your NEXUS workspace (campaigns/leads/conversions, tracked events, conversations, and orders) and, when connected with read access, Google Analytics (GA4) report metrics for the connected property. AI containment and response times are indicative metrics derived from tracked messages (last 30 days). Attributed campaign values are event-based cents; order revenue is shown by order currency for multi-market clarity. Live Meta/Google Ads spend, clicks/impressions, and platform-side conversion sync require separate provider integrations. Actions affecting spend or publishing remain approval-gated by policy.
       </section>
     </div>
+  );
+}
+
+function ga4Num(v: any) { const n = Number(v); return Number.isFinite(n) ? n : 0; }
+function ga4Fmt(v: any, type?: string) {
+  const n = ga4Num(v);
+  if (type === "percent" || (typeof v === "string" && v.includes(".") && n > 0 && n <= 1 && String(v).length < 8)) return `${Math.round(n * 1000) / 10}%`;
+  if (Math.abs(n) >= 1000 && Number.isInteger(n)) return n.toLocaleString();
+  if (!Number.isInteger(n)) return (Math.round(n * 100) / 100).toLocaleString();
+  return n.toLocaleString();
+}
+function Ga4Table({ title, report, max = 20 }: { title: string; report: any; max?: number }) {
+  if (!report) return <div className="text-sm text-slate-500">No data available.</div>;
+  const dims = (report.dimensionHeaders || []).map((h: any) => h.name);
+  const mets = (report.metricHeaders || []).map((h: any) => h.name);
+  const rows = (report.rows || []).slice(0, max);
+  if (rows.length === 0) return <div className="text-sm text-slate-500">No rows for this period.</div>;
+  return (
+    <div className="overflow-auto">
+      <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr>{[...dims, ...mets].map((h: string) => <th key={h} className="p-2 whitespace-nowrap">{h}</th>)}</tr></thead>
+        <tbody>{rows.map((r: any, i: number) => <tr key={i} className="border-t">{[...dims, ...mets].map((h: string) => <td key={h} className="p-2 align-top break-all max-w-[260px]">{ga4Fmt(r[h])}</td>)}</tr>)}</tbody></table>
+      {report.rowCount > rows.length && <div className="text-xs text-slate-500 mt-1">Showing {rows.length} of {report.rowCount} rows.</div>}
+    </div>
+  );
+}
+function Ga4Section({ ga4, days }: { ga4: any; days: number }) {
+  if (!ga4) return null;
+  if (!ga4.connected || ga4.reports == null || (ga4.errors?.length && !ga4.reports?.overview)) {
+    return (
+      <section className="card p-5 space-y-3 border-amber-200 bg-amber-50/40">
+        <div className="flex items-center justify-between gap-3 flex-wrap"><h2 className="text-lg font-semibold">Google Analytics (GA4) metrics</h2><Link href="/ads/configuration" className="btn-primary text-sm">Connect GA4 read access</Link></div>
+        <p className="text-sm text-slate-700">{ga4.message || "Google Analytics data is not available."}</p>
+        <p className="text-sm font-medium text-amber-900">Read access to your GA4 reports is required to show Google Analytics metrics in the NEXUS dashboard.</p>
+        {Array.isArray(ga4.errors) && ga4.errors.length > 0 && <ul className="text-xs text-rose-700 list-disc pl-5 space-y-1">{ga4.errors.map((e: string, i: number) => <li key={i}>{e}</li>)}</ul>}
+      </section>
+    );
+  }
+  const ov = ga4.reports?.overview?.rows?.[0] || {};
+  const prev = ga4.reports?.overviewPrevious?.rows?.[0] || {};
+  const cards = [
+    ["Total users", ov.totalUsers, prev.totalUsers], ["New users", ov.newUsers, prev.newUsers], ["Active users", ov.activeUsers, prev.activeUsers], ["Sessions", ov.sessions, prev.sessions],
+    ["Engaged sessions", ov.engagedSessions, prev.engagedSessions], ["Engagement rate", ov.engagementRate, prev.engagementRate, "percent"], ["Avg session duration (s)", ov.averageSessionDuration, prev.averageSessionDuration],
+    ["Page/screen views", ov.screenPageViews, prev.screenPageViews], ["Views per session", ov.screenPageViewsPerSession, prev.screenPageViewsPerSession], ["Event count", ov.eventCount, prev.eventCount],
+    ["Conversions", ov.conversions, prev.conversions], ["Total revenue", ov.totalRevenue, prev.totalRevenue],
+  ];
+  const tables: Array<[string, string]> = [["Daily trend", "daily"], ["Events", "events"], ["Pages", "pages"], ["Traffic channels", "channels"], ["Traffic sources / medium", "sources"], ["Countries", "countries"], ["Devices", "devices"], ["Landing pages", "landingPages"]];
+  return (
+    <section className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold">Google Analytics (GA4) metrics</h2>
+          <p className="text-sm text-slate-500 mt-1">Live report data from your connected GA4 property (read-only). Property {ga4.propertyId} • {ga4.measurementId} • last {ga4.periodDays || days} days{ga4.fetchedAt ? ` • fetched ${new Date(ga4.fetchedAt).toLocaleString()}` : ""}</p>
+        </div>
+        <Link href="/ads/configuration" className="btn-secondary text-sm">Manage GA4 connection</Link>
+      </div>
+      {Array.isArray(ga4.errors) && ga4.errors.length > 0 && <div className="card p-3 bg-amber-50 text-amber-800 text-sm border-amber-200">Some GA4 reports could not load: {ga4.errors.join(" | ")}</div>}
+      <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+        {cards.map(([label, val, prevVal, type]: any) => {
+          const cur = ga4Num(val), p = ga4Num(prevVal);
+          const delta = p ? Math.round(((cur - p) / p) * 1000) / 10 : null;
+          return <div key={label} className="card p-4"><div className="text-sm text-slate-600">{label}</div><div className="text-xl font-semibold mt-1">{ga4Fmt(val, type)}</div>{delta != null && <div className={`text-xs mt-1 ${delta >= 0 ? "text-emerald-700" : "text-rose-700"}`}>{delta >= 0 ? "▲" : "▼"} {Math.abs(delta)}% vs previous period</div>}</div>;
+        })}
+      </div>
+      {tables.map(([title, key]) => (
+        <section key={key} className="card p-5 space-y-3">
+          <h3 className="font-semibold">{title}</h3>
+          <Ga4Table title={title} report={ga4.reports?.[key]} max={key === "daily" ? 31 : 25} />
+        </section>
+      ))}
+      {ga4.available && (
+        <section className="card p-5 space-y-3">
+          <h3 className="font-semibold">Available GA4 metrics & dimensions (property catalog)</h3>
+          <p className="text-sm text-slate-600">{ga4.available.metricCount} metrics and {ga4.available.dimensionCount} dimensions are available for this property via the GA4 API. Standard report views are shown above. {ga4.note || ""}</p>
+          <details className="rounded-xl border bg-slate-50 p-3">
+            <summary className="cursor-pointer font-medium text-sm">Metrics ({ga4.available.metricCount})</summary>
+            <div className="overflow-auto mt-2 max-h-80"><table className="w-full text-xs"><thead className="text-left text-slate-500"><tr><th className="p-2">API name</th><th>UI name</th><th>Category</th><th>Type</th><th>Description</th></tr></thead><tbody>{(ga4.available.metrics || []).map((m: any) => <tr key={m.apiName} className="border-t"><td className="p-2 font-mono">{m.apiName}</td><td>{m.uiName}</td><td>{m.category}</td><td>{m.type}</td><td className="max-w-md">{m.description}</td></tr>)}</tbody></table></div>
+          </details>
+          <details className="rounded-xl border bg-slate-50 p-3">
+            <summary className="cursor-pointer font-medium text-sm">Dimensions ({ga4.available.dimensionCount})</summary>
+            <div className="overflow-auto mt-2 max-h-80"><table className="w-full text-xs"><thead className="text-left text-slate-500"><tr><th className="p-2">API name</th><th>UI name</th><th>Category</th><th>Description</th></tr></thead><tbody>{(ga4.available.dimensions || []).map((d: any) => <tr key={d.apiName} className="border-t"><td className="p-2 font-mono">{d.apiName}</td><td>{d.uiName}</td><td>{d.category}</td><td className="max-w-md">{d.description}</td></tr>)}</tbody></table></div>
+          </details>
+        </section>
+      )}
+    </section>
   );
 }

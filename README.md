@@ -4,6 +4,36 @@ Multi-tenant WhatsApp AI CRM / ERP SaaS — API foundation (Node.js + Fastify + 
 
 ## Stack
 
+### WhatsApp setup in the app
+
+After applying migration `0030_whatsapp_setup`, workspace owners/admins can use
+**Settings → WhatsApp → Meta app setup** to save their App ID and App Secret.
+The secret and generated webhook verify token are encrypted at rest; the App Secret
+is never returned to the browser. Blank secret input retains an existing workspace
+secret. Changing app settings invalidates prior account verification.
+
+Save the Phone Number ID and access token, then click **Verify connection** on the
+saved account. This makes read-only Meta checks even in `WHATSAPP_SEND_MODE=log`;
+it never sends a message or changes sending mode. WABA ID is optional: if supplied,
+membership is checked; otherwise exact phone access is checked directly.
+
+The setup panel shows a workspace-specific webhook path and verify token. Use a
+public HTTPS API origin plus that path in Meta, and subscribe to messages. This
+endpoint checks signatures with that workspace's App Secret and accepts only its
+verified phone IDs. Server-global credentials remain a legacy fallback. Database
+setup does not configure Messenger/Instagram credentials.
+
+No `.env` edits/restart are needed to save these workspace credentials or verify
+them. Live sending remains a separate server/deployment policy; existing live-mode
+startup requirements still apply. Keep log mode for no-delivery testing. Verification
+is not proof that a public webhook is subscribed or messages will be delivered.
+
+Safe regression test (mocked Meta API, no live messages):
+`npm run test:whatsapp-setup` with `WHATSAPP_SEND_MODE=log`, `EMAIL_SEND_MODE=log`
+and a local test database with migrations applied.
+
+### Runtime stack
+
 - Node.js 24, TypeScript (strict), Fastify 5
 - PostgreSQL 17 with Row-Level Security (RLS)
 - Zod 4 for validation, `pg` for parameterized SQL, `tsx` for running TS directly
@@ -537,3 +567,14 @@ Sessions are bounded, in-memory, and lost on restart; multi-instance deployments
 need sticky routing or stateless clients. SSE responses close after one result;
 resumable streams, server-push notifications, and GET SSE are not implemented
 (`GET /mcp` returns 405).
+# Workspace WhatsApp sending and receiving controls
+
+For GA4, Google Ads Manager, Meta Ads, and conversion mapping setup, see [Marketing integration setup](docs/MARKETING_SETUP.md) or open `/ads/configuration`. Provider access checks and local conversion previews are implemented; live sync, conversion uploads, and ad publishing are not enabled by saving credentials.
+
+Owners/admins can use **Settings → WhatsApp → WhatsApp sending & receiving** to enable real sending, return to simulation, or pause/resume receiving. These settings are workspace-scoped, audited, and take effect without editing `.env` or restarting. Real sending requires an active account verified for the current Meta app. New manual replies and enabled AI auto-replies use the selected mode; old simulated messages are not replayed. Meta's recipient, consent, template, window, and billing rules still apply.
+
+`WHATSAPP_SEND_MODE` remains the fallback for workspaces without saved controls. Simulation is labeled **Simulated—not delivered** in Inbox, including historical `log_` messages. A real `sent` message means Meta accepted it, not that the recipient received it; delivery/read receipts provide that confirmation.
+
+Pausing receiving returns HTTP 503 with Retry-After to authenticated webhook deliveries. Meta retries only for a limited period, so long pauses can lose events. Already captured events can still be processed. Enabling receiving does not configure Meta subscriptions or start an HTTPS tunnel.
+
+Migration: `0031_whatsapp_controls.sql`. API: owner/admin-only `GET/PUT /api/v1/whatsapp/controls`, body `{ "sendMode": "log" | "live", "receiveEnabled": true | false }`.
