@@ -6,14 +6,24 @@ import { marketingSaveSchema, parseMarketingConfig, secretNames, type MarketingP
 import { verifyMarketingAccess } from './marketing.verification.js';
 import type { z } from 'zod';
 
-const providers:MarketingProvider[]=['ga4','google_ads','meta_ads'];
+const providers:MarketingProvider[]=['ga4','google_ads','meta_ads','search_console','bigquery'];
 function unpack(row:any):Record<string,string> { return row ? JSON.parse(decryptSecret(row.secrets_encrypted)) : {}; }
 function publicRow(provider:MarketingProvider,row:any) {
   const secrets=unpack(row);
+  const capabilities = {
+    ga4: { liveSync:false, liveConversions:false, liveAdPublishing:false, readAccess:true, reporting:true, setup:'connect_google' },
+    google_ads: { liveSync:false, liveConversions:false, liveAdPublishing:false, readAccess:true, reporting:'scaffold', setup:'manual_or_advanced' },
+    meta_ads: { liveSync:false, liveConversions:false, liveAdPublishing:false, readAccess:true, reporting:'read_only', setup:'connect_meta_or_manual' },
+    search_console: { liveSync:false, liveConversions:false, liveAdPublishing:false, readAccess:true, reporting:true, setup:'connect_google' },
+    bigquery: { liveSync:false, liveConversions:false, liveAdPublishing:false, readAccess:false, reporting:'enterprise_scaffold', setup:'advanced' },
+  } as const;
+  const cap = capabilities[provider];
   return {provider,config:row?.config??{},hasSecrets:Object.fromEntries(secretNames[provider].map(k=>[k,Boolean(secrets[k])])),
     status:!row?'not_configured':row.verified_at?'read_access_verified':row.verification?'check_failed':'saved_unverified',
     verifiedAt:row?.verified_at?.toISOString()??null,lastCheckedAt:row?.last_checked_at?.toISOString()??null,
-    verification:row?.verification??null,revision:row?.revision??0,liveSync:false,liveConversions:false,liveAdPublishing:false};
+    verification:row?.verification??null,revision:row?.revision??0,
+    liveSync:cap.liveSync,liveConversions:cap.liveConversions,liveAdPublishing:cap.liveAdPublishing,
+    capabilities:cap};
 }
 
 export async function listMarketingConfigurations(org:string,user:string|null) {
@@ -47,6 +57,8 @@ export async function saveMarketingConfiguration(org:string,user:string,provider
 export async function verifyMarketingConfiguration(org:string,user:string,provider:MarketingProvider) {
   const snapshot=await withTenantTransaction(org,user,async c=>(await c.query('SELECT * FROM marketing_integrations WHERE organization_id=$1 AND provider=$2',[org,provider])).rows[0]);
   if(!snapshot) throw notFound('Save provider configuration before verifying');
+  if(provider==='meta_ads' && !snapshot.config?.adAccountId) throw badRequest('Choose your Meta ad account before checking read access.');
+  if(provider==='search_console' && !snapshot.config?.siteUrl) throw badRequest('Choose your Search Console site before checking read access.');
   const verification=await verifyMarketingAccess(provider,parseMarketingConfig(provider,snapshot.config),unpack(snapshot));
   return withTenantTransaction(org,user,async c=>{
     const {rows}=await c.query(`UPDATE marketing_integrations SET verification=$4,last_checked_at=$5,verified_at=CASE WHEN $6 THEN $5::timestamptz ELSE NULL END
@@ -69,15 +81,20 @@ export async function previewMarketingConversion(org:string,user:string,provider
     if(input.sourceEvent==='purchase' && (input.value===undefined || !input.currency)) issues.push('Purchases require a value in major currency units and an explicit ISO 4217 currency.');
     if(input.value!==undefined && !input.currency) issues.push('A monetary value requires an explicit currency.');
     if(Date.parse(input.occurredAt)>Date.now()+300000) issues.push('The event timestamp is in the future.');
-    const target=provider==='ga4'?config.measurementId:provider==='meta_ads'?config.datasetId:`customers/${config.conversionCustomerId??config.customerId}`;
-    if(!target) issues.push('Save the destination dataset/pixel ID.');
-    await recordAudit({organizationId:org,actorUserId:user,action:'marketing.conversion_previewed',resourceType:'marketing_integration',metadata:{provider,sourceEvent:input.sourceEvent,valid:issues.length===0,dispatched:false}},c);
-    return {valid:issues.length===0,dispatched:false,mode:'local_preview',issues,
-      preview:{provider,target:target??null,eventName:provider==='google_ads'&&destination?`${target}/conversionActions/${destination}`:destination??null,
-        eventId:input.eventId,occurredAt:input.occurredAt,value:input.value??null,currency:input.currency??null},
-      remainingRequirements:provider==='ga4'?['Website tag or consent-aware server sender','GA4 client_id/session context','Measurement Protocol secret and debug validation for server delivery','Mark key events in GA4 and link/import to Google Ads if using GA4 attribution']:
-        provider==='google_ads'?['Conversion source must match the action type (website, import, or offline click upload)','Consent and required click identifier (gclid, gbraid, or wbraid) for eligible offline uploads','Deduplication and attribution-window checks','A live uploader is not implemented by this preview']:
-        ['Consent-aware Pixel / Conversions API sender','Required customer matching data handled under applicable privacy rules','Shared event_id for Pixel/CAPI deduplication','Events Manager Test Events confirmation; live uploader is not enabled'],
-      message:'Local schema/mapping preview only. No event was sent to a provider, no website tag was installed, and no campaign was changed.'};
+    const target=provider==='ga4'?config.measurementId:provider==='meta_ads'?config.datasetId:provider==='search_console'?config.siteUrl:provider==='bigquery'?config.dataset:`customers/${config.conversionCustomerId??config.customerId}`;
+  if(!target && !['search_console','bigquery'].includes(provider)) issues.push('Save the destination dataset/pixel ID.');
+  if (provider === 'search_console') issues.push('Search Console is a read-only search performance source. Conversion preview/sending is not applicable.');
+  if (provider === 'bigquery') issues.push('BigQuery is an advanced read-only warehouse scaffold. Conversion preview/sending is not applicable and live querying is not enabled.');
+  await recordAudit({organizationId:org,actorUserId:user,action:'marketing.conversion_previewed',resourceType:'marketing_integration',metadata:{provider,sourceEvent:input.sourceEvent,valid:issues.length===0,dispatched:false}},c);
+  const remainingRequirements = provider==='ga4'?['Website tag or consent-aware server sender','GA4 client_id/session context','Measurement Protocol secret and debug validation for server delivery','Mark key events in GA4 and link/import to Google Ads if using GA4 attribution']:
+    provider==='google_ads'?['Conversion source must match the action type (website, import, or offline click upload)','Consent and required click identifier (gclid, gbraid, or wbraid) for eligible offline uploads','Deduplication and attribution-window checks','A live uploader is not implemented by this preview']:
+    provider==='meta_ads'?['Consent-aware Pixel / Conversions API sender','Required customer matching data handled under applicable privacy rules','Shared event_id for Pixel/CAPI deduplication','Events Manager Test Events confirmation; live uploader is not enabled']:
+    provider==='search_console'?['Search Console is read-only. Use it for query/page performance, not event sending.']:
+    ['BigQuery is an advanced enterprise scaffold. Configure export and warehouse access separately; live querying is not enabled in NEXUS.'];
+  return {valid:issues.length===0,dispatched:false,mode:'local_preview',issues,
+    preview:{provider,target:target??null,eventName:provider==='google_ads'&&destination?`${target}/conversionActions/${destination}`:destination??null,
+      eventId:input.eventId,occurredAt:input.occurredAt,value:input.value??null,currency:input.currency??null},
+    remainingRequirements,
+    message:'Local schema/mapping preview only. No event was sent to a provider, no website tag was installed, and no campaign was changed.'};
   });
 }

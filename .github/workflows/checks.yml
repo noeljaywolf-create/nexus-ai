@@ -1,0 +1,40 @@
+name: Quality checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgres://test:test@127.0.0.1:5432/nexus_unit_test
+      APP_DATABASE_URL: postgres://test_app:test@127.0.0.1:5432/nexus_unit_test
+      JWT_SECRET: ci-only-placeholder-for-isolated-tests-not-a-deployment-secret
+      SECRETS_ENCRYPTION_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
+      WHATSAPP_SEND_MODE: log
+      EMAIL_SEND_MODE: log
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+      - name: Install API dependencies
+        run: npm ci
+      - name: Compile API
+        run: npm run build
+      - name: Run isolated mocked checks
+        run: npm run test:unit
+      - name: Install web dependencies
+        run: npm --prefix web ci
+      - name: Typecheck web
+        run: npm --prefix web run typecheck

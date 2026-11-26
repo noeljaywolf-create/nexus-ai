@@ -1,36 +1,41 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# NEXUS AI · Web
 
-## Getting Started
+The Next.js workspace for NEXUS AI: inbox, staff assistance, operational queues, orders, inventory, campaigns, approvals, analytics, and provider connections.
 
-First, run the development server:
+## Stack
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+Next.js 14 App Router, React 18, TypeScript, and Tailwind CSS 3. Geist fonts are served from local files. The Fastify API is a separate process; this package does not contain the backend or database migrations.
+
+## Development
+
+From the repository root:
+
+```powershell
+npm --prefix web ci
+Copy-Item web/.env.example web/.env.local
+npm --prefix web run dev -- --port 3001
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Run the API separately on port 3002. `NEXT_PUBLIC_API_BASE_URL` must include `/api/v1`. Browser-visible environment variables must **never** contain credentials.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Checks
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```powershell
+npm --prefix web run typecheck
+npm --prefix web run lint
+npm --prefix web run build
+```
 
-## Learn More
+The shared API client adds organization context and serializes session refresh after authentication failures. Authentication is currently stored in browser local storage; production deployments must consider XSS exposure and a server-managed secure-cookie session design.
 
-To learn more about Next.js, take a look at the following resources:
+## Structure
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+- `src/app/(app)/`: authenticated workspace routes and layout.
+- `src/app/login/`, `src/app/register/`: public authentication pages.
+- `src/lib/api.ts`: REST client, session refresh, and formatting helpers.
+- `src/lib/analytics-format.ts`: separate formatting for text dimensions and numeric metrics.
+- `src/lib/inbox-drafts.ts`: local inbox draft handling.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Keep provider credentials on the API. Present connection, asset-selection, verification, and provider failure states separately. A queued message is not a delivered message; a saved OAuth grant is not a verified reporting asset.
 
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+See the [root README](../README.md) for setup, feature status, and backend requirements.

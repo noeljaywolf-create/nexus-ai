@@ -1,7 +1,8 @@
 import { withTenantTransaction } from "../../db.js";
 import { getGa4DashboardReport } from "../ads/ga4-reports.service.js";
+import { getSearchConsoleReport } from "../ads/search-console.service.js";
 
-export async function getOptimizationReport(organizationId: string, userId: string | null) {
+export async function getOptimizationReport(organizationId: string, userId: string | null, days = 30, refresh = false) {
   return withTenantTransaction(organizationId, userId, async (client) => {
     const campaigns = await client.query(`SELECT c.id, c.name, c.status,
         (SELECT count(*)::int FROM campaign_leads l WHERE l.campaign_id=c.id) AS leads,
@@ -119,7 +120,9 @@ export async function getOptimizationReport(organizationId: string, userId: stri
     if (pendingApprovals > 0) recommendations.push({ type: "approvals", priority: "medium", message: `${pendingApprovals} important action(s) waiting for approval.`, why: "Governed actions (publish/broadcast/ads/spend) pause until reviewed.", impact: "Medium: delays execution of planned work.", suggestedActions: ["Review approval queue, inspect why/impact/preview, then approve & execute or reject with guidance"] });
 
     let ga4: any = null;
-    try { ga4 = await getGa4DashboardReport(organizationId, userId, 30); } catch { ga4 = { connected: false, required: true, message: "Could not load Google Analytics data right now.", reports: {}, available: null, errors: ["Could not load Google Analytics data"] }; }
+    try { ga4 = await getGa4DashboardReport(organizationId, userId, days, refresh); } catch { ga4 = { connected: false, required: true, reportingAvailable: false, message: "Could not load Google Analytics data right now.", reports: {}, available: null, errors: ["Could not load Google Analytics data"] }; }
+    let searchConsole: any = null;
+    try { searchConsole = await getSearchConsoleReport(organizationId, userId, days); } catch { searchConsole = { connected: false, required: false, reportingAvailable: false, message: "Could not load Search Console data right now.", reports: {}, errors: ["Could not load Search Console data"] }; }
 
     return {
       generatedAt: new Date().toISOString(),
@@ -160,12 +163,14 @@ export async function getOptimizationReport(organizationId: string, userId: stri
       },
       ordersByCurrency: ordersByCurrency.rows.map((r: any) => ({ currency: r.currency || "USD", total: Number(r.total), paidCents: Number(r.paid_cents) })),
       ga4,
+      searchConsole,
       recommendations,
       notes: [
         "Closed-loop optimization uses internal tracking/orders/conversations now; connect Meta Ads/commerce/channel analytics for richer automated optimization.",
         "Attributed campaign revenue/spend are tracked as value cents in events; confirm currency context per market/account when comparing across regions.",
         "AI containment and response metrics are derived from tracked messages/conversations (last 30 days) and are indicative, not billing-grade guarantees.",
         "Google Analytics (GA4) report data is shown when GA4 is connected with read access (required for GA4 dashboard metrics).",
+        "Search Console data (optional) shows Google Search query/page performance and may be delayed; it is not identical to GA4 session data.",
         "Insights are advisory: autonomous optimizations that change spend, budgets, or public publishing remain approval-gated by policy.",
       ],
     };

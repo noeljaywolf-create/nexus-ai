@@ -30,6 +30,11 @@ const envSchema = z.object({
   WHATSAPP_API_VERSION: z.string().regex(/^v\d+\.\d+$/).default("v22.0"),
   WHATSAPP_GRAPH_URL: z.string().default("https://graph.facebook.com"),
   WHATSAPP_SEND_MODE: z.enum(["log", "live"]).default("log"),
+  /** Meta Embedded Signup / Facebook Login for Business config ID (optional). */
+  META_EMBEDDED_SIGNUP_CONFIG_ID: z.string().trim().min(1).optional(),
+  /** Meta Ads app (optional, separate from WhatsApp app). If set, Meta Ads Connect uses these instead of WHATSAPP_APP_ID/SECRET. */
+  META_ADS_APP_ID: z.string().regex(/^\d+$/).optional(),
+  META_ADS_APP_SECRET: z.string().optional(),
   /** Free-form WhatsApp messages are only allowed this long after inbound. */
   WHATSAPP_SERVICE_WINDOW_HOURS: z.coerce
     .number()
@@ -138,6 +143,9 @@ const envSchema = z.object({
     if (!value.WHATSAPP_APP_ID) issue("WHATSAPP_APP_ID", "Live ownership verification requires the Meta app ID");
     if (!value.WHATSAPP_APP_SECRET) issue("WHATSAPP_APP_SECRET", "Live verification requires the Meta app secret");
     if (!value.WHATSAPP_VERIFY_TOKEN) issue("WHATSAPP_VERIFY_TOKEN", "Live webhooks require a verification token");
+  }
+  if (Boolean(value.META_ADS_APP_ID) !== Boolean(value.META_ADS_APP_SECRET)) {
+    issue("META_ADS_APP_ID", "META_ADS_APP_ID and META_ADS_APP_SECRET must be configured together");
   }
   for (const field of ["LLM_OPENAI_BASE_URLS", "LLM_ANTHROPIC_BASE_URLS", "LLM_GEMINI_BASE_URLS", "LLM_OLLAMA_BASE_URLS", "LLM_PRIVATE_BASE_URLS"] as const) {
     try { parseBaseUrls(value[field]); }

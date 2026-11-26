@@ -1,7 +1,7 @@
 {
   "name": "nexus-ai",
   "version": "1.0.0",
-  "description": "",
+  "description": "A governed, multi-tenant AI workspace for customer conversations, operations, and marketing analytics.",
   "main": "index.js",
   "scripts": {
     "test": "npm run test:all",
@@ -9,6 +9,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "migrate": "tsx scripts/migrate.ts",
+    "test:unit": "tsx scripts/test-trust-proxy.ts && tsx scripts/test-ga4-reporting.ts && tsx scripts/test-marketing-selection.ts && tsx scripts/test-meta-discovery.ts && tsx scripts/test-search-console-errors.ts",
     "test:trust-proxy": "tsx scripts/test-trust-proxy.ts",
     "test:tenant-isolation": "tsx scripts/test-tenant-isolation.ts",
     "test:auth-rbac": "tsx scripts/test-auth-rbac.ts",
@@ -23,7 +24,7 @@
     "test:conversation-controls": "tsx scripts/test-conversation-controls.ts",
     "test:operations-orders-assist": "tsx scripts/test-operations-orders-assist.ts",
     "test:approvals-and-automation": "tsx scripts/test-approvals-and-automation.ts",
-    "test:all": "tsx scripts/test-trust-proxy.ts && tsx scripts/test-tenant-isolation.ts && tsx scripts/test-tenant-context.ts && tsx scripts/test-auth-rbac.ts && tsx scripts/test-marketing-slice.ts && tsx scripts/test-next-steps.ts && tsx scripts/test-outbound-delivery.ts && tsx scripts/test-auth-hardening.ts && tsx scripts/test-tenant-boundaries.ts && tsx scripts/test-conversation-controls.ts && tsx scripts/test-operations-orders-assist.ts && tsx scripts/test-approvals-and-automation.ts"
+    "test:all": "npm run test:unit && tsx scripts/test-tenant-isolation.ts && tsx scripts/test-tenant-context.ts && tsx scripts/test-auth-rbac.ts && tsx scripts/test-marketing-slice.ts && tsx scripts/test-next-steps.ts && tsx scripts/test-outbound-delivery.ts && tsx scripts/test-auth-hardening.ts && tsx scripts/test-tenant-boundaries.ts && tsx scripts/test-conversation-controls.ts && tsx scripts/test-operations-orders-assist.ts && tsx scripts/test-approvals-and-automation.ts"
   },
   "keywords": [],
   "author": "",

@@ -4,6 +4,21 @@ import { parseMarketingConfig } from "./marketing.schemas.js";
 import { env } from "../../config/env.js";
 
 type Ga4Row = { dimensionValues?: Array<{ value?: string }>; metricValues?: Array<{ value?: string }> };
+type CacheEntry = { expiresAt: number; value: any };
+const reportCache = new Map<string, CacheEntry>();
+const REPORT_TTL_MS = 5 * 60 * 1000;
+const META_TTL_MS = 30 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 500;
+function cacheGet<T>(key: string): T | null { const v = reportCache.get(key); if (!v) return null; if (Date.now() > v.expiresAt) { reportCache.delete(key); return null; } return v.value as T; }
+function cacheSet(key: string, value: any, ttl = REPORT_TTL_MS) {
+  if (reportCache.size >= MAX_CACHE_ENTRIES) {
+    const now = Date.now();
+    for (const [k, v] of reportCache) { if (v.expiresAt <= now) reportCache.delete(k); }
+    if (reportCache.size >= MAX_CACHE_ENTRIES) { const first = reportCache.keys().next().value; if (first) reportCache.delete(first); }
+  }
+  reportCache.set(key, { expiresAt: Date.now() + ttl, value });
+}
+export function invalidateGa4ReportCache(organizationId: string) { for (const k of reportCache.keys()) if (k.includes(`:${organizationId}:`)) reportCache.delete(k); }
 
 async function ga4Fetch(url: string, init: RequestInit): Promise<any> {
   let response: Response;
@@ -23,17 +38,21 @@ async function ga4Fetch(url: string, init: RequestInit): Promise<any> {
   return body;
 }
 
-async function getAccessToken(config: Record<string, any>, secrets: Record<string, string>): Promise<string> {
+async function getAccessToken(config: Record<string, any>, secrets: Record<string, string>, tenantKey: string): Promise<string> {
   const clientId = (config.clientId || env.GOOGLE_OAUTH_CLIENT_ID || "").trim();
   const clientSecret = (secrets.clientSecret || env.GOOGLE_OAUTH_CLIENT_SECRET || "").trim();
   const refreshToken = (secrets.refreshToken || "").trim();
   if (clientId && clientSecret && refreshToken) {
+    const cacheKey = `ga4:token:${tenantKey}`;
+    const cached = cacheGet<string>(cacheKey);
+    if (cached) return cached;
     const auth = await ga4Fetch("https://oauth2.googleapis.com/token", {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: "refresh_token" }),
     });
     if (typeof auth?.access_token !== "string" || !auth.access_token) throw new Error("Google sign-in details could not be used. Read access is required to show GA4 data in the dashboard.");
+    cacheSet(cacheKey, auth.access_token, Math.max(60_000, ((Number(auth.expires_in) || 3600) - 120) * 1000));
     return auth.access_token;
   }
   if (secrets.accessToken) return secrets.accessToken;
@@ -52,6 +71,21 @@ function rowsToObjects(report: any): Array<Record<string, string>> {
 }
 
 async function runReport(token: string, propertyId: string, body: any): Promise<any> {
+  // GA4 permits at most 10 metrics per request. Split dimensionless totals
+  // only: joining grouped rows by position would produce incorrect results.
+  if (body.metrics?.length > 10 && !body.dimensions?.length) {
+    const parts: any[] = [];
+    for (let i = 0; i < body.metrics.length; i += 10) {
+      parts.push(await runReport(token, propertyId, { ...body, metrics: body.metrics.slice(i, i + 10) }));
+    }
+    const hasRows = parts.some(p => p.rows?.length);
+    return {
+      ...parts[0],
+      metricHeaders: parts.flatMap(p => p.metricHeaders ?? []),
+      rows: hasRows ? [{ metricValues: parts.flatMap(p => p.rows?.[0]?.metricValues ?? (p.metricHeaders ?? []).map(() => ({ value: "0" }))) }] : [],
+      rowCount: hasRows ? 1 : 0,
+    };
+  }
   return ga4Fetch(`https://analyticsdata.googleapis.com/v1beta/properties/${propertyId}:runReport`, {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -65,27 +99,42 @@ function safeReport(token: string, propertyId: string, name: string, body: any, 
     .catch((e) => { errors.push(`${name}: ${e instanceof Error ? e.message : "Could not load"}`); out[name] = null; });
 }
 
-export async function getGa4DashboardReport(organizationId: string, userId: string | null, days = 30) {
+function isGoogleSource(value: string) {
+  const s = String(value || "").toLowerCase();
+  return s.includes("google") || s.includes("youtube") || s.includes("gmail") || s.includes("adwords") || s === "cpc" || s.includes("paid search");
+}
+
+export async function getGa4DashboardReport(organizationId: string, userId: string | null, days = 30, refresh = false) {
+  const normalizedDays = Math.max(1, Math.min(365, Math.floor(days)));
   const row = await withTenantTransaction(organizationId, userId, async (c) => (await c.query("SELECT * FROM marketing_integrations WHERE organization_id=$1 AND provider='ga4'", [organizationId])).rows[0]);
-  if (!row) return { connected: false, required: true, message: "Google Analytics is not connected. Connect it and grant read access to show GA4 data in the dashboard (required).", reports: {}, available: null, errors: [] as string[] };
+  if (!row) return { connected: false, required: true, reportingAvailable: false, message: "Google Analytics is not connected. Connect it and grant read access to show GA4 data in the dashboard (required).", reports: {}, available: null, errors: [] as string[], capabilities: { googleConnectAvailable: true, readAccess: false } };
   let config: Record<string, any>;
   try { config = parseMarketingConfig("ga4", row.config) as Record<string, any>; }
-  catch { return { connected: true, required: true, message: "Google account access may be connected, but your Google Analytics property details need to be saved. Add your Property number and Measurement ID, then check read access.", reports: {}, available: null, errors: ["Save Google Analytics property details"] }; }
+  catch { return { connected: true, required: true, reportingAvailable: false, message: "Google account access may be connected, but your Google Analytics property details need to be saved. Add your Property number and Measurement ID, then check read access.", reports: {}, available: null, errors: ["Save Google Analytics property details"], capabilities: { readAccess: false, propertySelected: false } }; }
   let secrets: Record<string, string> = {};
   try { secrets = JSON.parse(decryptSecret(row.secrets_encrypted)); } catch { secrets = {}; }
-  let accessToken: string;
-  try { accessToken = await getAccessToken(config, secrets); }
-  catch (e) { return { connected: true, required: true, propertyId: config.propertyId, measurementId: config.measurementId, message: e instanceof Error ? e.message : "Read access is required to show GA4 data in the dashboard.", reports: {}, available: null, errors: [e instanceof Error ? e.message : "Read access required"] }; }
-
   const propertyId = String(config.propertyId);
-  const dateRange = { startDate: `${Math.max(1, Math.min(365, days))}daysAgo`, endDate: "today" };
-  const prevRange = { startDate: `${Math.max(2, Math.min(365, days)) * 2}daysAgo`, endDate: `${Math.max(1, Math.min(365, days)) + 1}daysAgo` };
+  const cacheKey = `ga4:report:${organizationId}:${propertyId}:${row.revision}:${normalizedDays}:${new Date().toISOString().slice(0, 10)}`;
+  const cached = refresh ? null : cacheGet<any>(cacheKey);
+  if (cached) return { ...cached, cached: true, cache: { hit: true, ttlSeconds: Math.round(REPORT_TTL_MS / 1000) } };
+
+  let accessToken: string;
+  try { accessToken = await getAccessToken(config, secrets, `${organizationId}:${row.revision}`); }
+  catch (e) { return { connected: true, required: true, reportingAvailable: false, propertyId: config.propertyId, measurementId: config.measurementId, message: e instanceof Error ? e.message : "Read access is required to show GA4 data in the dashboard.", reports: {}, available: null, errors: [e instanceof Error ? e.message : "Read access required"], capabilities: { readAccess: false, propertySelected: true } }; }
+
+  const dateRange = { startDate: normalizedDays === 1 ? "today" : `${normalizedDays - 1}daysAgo`, endDate: "today" };
+  const prevRange = { startDate: `${normalizedDays * 2 - 1}daysAgo`, endDate: `${normalizedDays}daysAgo` };
   const errors: string[] = [];
   const reports: Record<string, any> = {};
   let available: any = null;
 
   try {
-    available = await ga4Fetch(`https://analyticsdata.googleapis.com/v1beta/properties/${propertyId}/metadata`, { headers: { authorization: `Bearer ${accessToken}` } });
+    const metaKey = `ga4:meta:${organizationId}:${propertyId}`;
+    available = cacheGet<any>(metaKey);
+    if (!available) {
+      available = await ga4Fetch(`https://analyticsdata.googleapis.com/v1beta/properties/${propertyId}/metadata`, { headers: { authorization: `Bearer ${accessToken}` } });
+      cacheSet(metaKey, available, META_TTL_MS);
+    }
   } catch (e) { errors.push(`metadata: ${e instanceof Error ? e.message : "Could not load available metrics/dimensions"}`); }
 
   const overviewMetrics = ["totalUsers", "newUsers", "activeUsers", "sessions", "engagedSessions", "engagementRate", "averageSessionDuration", "screenPageViews", "screenPageViewsPerSession", "eventCount", "conversions", "totalRevenue"];
@@ -96,26 +145,59 @@ export async function getGa4DashboardReport(organizationId: string, userId: stri
     safeReport(accessToken, propertyId, "events", { dateRanges: [dateRange], dimensions: [{ name: "eventName" }], metrics: [{ name: "eventCount" }, { name: "totalUsers" }, { name: "conversions" }, { name: "totalRevenue" }], orderBys: [{ metric: { metricName: "eventCount" }, desc: true }], limit: 50 }, reports, errors),
     safeReport(accessToken, propertyId, "pages", { dateRanges: [dateRange], dimensions: [{ name: "pagePath" }, { name: "pageTitle" }], metrics: [{ name: "screenPageViews" }, { name: "totalUsers" }, { name: "engagedSessions" }, { name: "conversions" }], orderBys: [{ metric: { metricName: "screenPageViews" }, desc: true }], limit: 50 }, reports, errors),
     safeReport(accessToken, propertyId, "channels", { dateRanges: [dateRange], dimensions: [{ name: "sessionDefaultChannelGroup" }], metrics: [{ name: "totalUsers" }, { name: "sessions" }, { name: "engagedSessions" }, { name: "conversions" }, { name: "totalRevenue" }], orderBys: [{ metric: { metricName: "sessions" }, desc: true }], limit: 30 }, reports, errors),
-    safeReport(accessToken, propertyId, "sources", { dateRanges: [dateRange], dimensions: [{ name: "sessionSource" }, { name: "sessionMedium" }], metrics: [{ name: "totalUsers" }, { name: "sessions" }, { name: "conversions" }, { name: "totalRevenue" }], orderBys: [{ metric: { metricName: "sessions" }, desc: true }], limit: 30 }, reports, errors),
+    safeReport(accessToken, propertyId, "sources", { dateRanges: [dateRange], dimensions: [{ name: "sessionSource" }, { name: "sessionMedium" }], metrics: [{ name: "totalUsers" }, { name: "sessions" }, { name: "conversions" }, { name: "totalRevenue" }], orderBys: [{ metric: { metricName: "sessions" }, desc: true }], limit: 50 }, reports, errors),
     safeReport(accessToken, propertyId, "countries", { dateRanges: [dateRange], dimensions: [{ name: "country" }], metrics: [{ name: "totalUsers" }, { name: "sessions" }, { name: "engagedSessions" }, { name: "conversions" }], orderBys: [{ metric: { metricName: "totalUsers" }, desc: true }], limit: 30 }, reports, errors),
     safeReport(accessToken, propertyId, "devices", { dateRanges: [dateRange], dimensions: [{ name: "deviceCategory" }], metrics: [{ name: "totalUsers" }, { name: "sessions" }, { name: "engagedSessions" }, { name: "conversions" }], orderBys: [{ metric: { metricName: "totalUsers" }, desc: true }], limit: 20 }, reports, errors),
     safeReport(accessToken, propertyId, "landingPages", { dateRanges: [dateRange], dimensions: [{ name: "landingPagePlusQueryString" }], metrics: [{ name: "sessions" }, { name: "totalUsers" }, { name: "engagedSessions" }, { name: "conversions" }], orderBys: [{ metric: { metricName: "sessions" }, desc: true }], limit: 30 }, reports, errors),
+    // Google/all-traffic focused additions
+    safeReport(accessToken, propertyId, "firstUserAcquisition", { dateRanges: [dateRange], dimensions: [{ name: "firstUserSource" }, { name: "firstUserMedium" }, { name: "firstUserDefaultChannelGroup" }], metrics: [{ name: "newUsers" }, { name: "totalUsers" }, { name: "sessions" }, { name: "conversions" }, { name: "totalRevenue" }], orderBys: [{ metric: { metricName: "newUsers" }, desc: true }], limit: 50 }, reports, errors),
+    safeReport(accessToken, propertyId, "campaigns", { dateRanges: [dateRange], dimensions: [{ name: "sessionCampaignName" }, { name: "sessionSourceMedium" }], metrics: [{ name: "totalUsers" }, { name: "sessions" }, { name: "engagedSessions" }, { name: "conversions" }, { name: "totalRevenue" }], orderBys: [{ metric: { metricName: "sessions" }, desc: true }], limit: 50 }, reports, errors),
+    safeReport(accessToken, propertyId, "googleAdsCampaigns", { dateRanges: [dateRange], dimensions: [{ name: "sessionGoogleAdsCampaignName" }, { name: "sessionSourceMedium" }], metrics: [{ name: "totalUsers" }, { name: "sessions" }, { name: "conversions" }, { name: "totalRevenue" }], orderBys: [{ metric: { metricName: "sessions" }, desc: true }], limit: 50 }, reports, errors),
+    safeReport(accessToken, propertyId, "landingPageSourceMedium", { dateRanges: [dateRange], dimensions: [{ name: "landingPagePlusQueryString" }, { name: "sessionSource" }, { name: "sessionMedium" }], metrics: [{ name: "sessions" }, { name: "totalUsers" }, { name: "engagedSessions" }, { name: "conversions" }], orderBys: [{ metric: { metricName: "sessions" }, desc: true }], limit: 50 }, reports, errors),
   ];
   await Promise.all(jobs);
+
+  const sourceRows = reports.sources?.rows ?? [];
+  const googleTrafficSummary = {
+    rows: sourceRows.filter((r: any) => isGoogleSource(r.sessionSource) || isGoogleSource(r.sessionMedium)),
+    note: "Filtered from GA4 source/medium report for rows that look like Google traffic. Use channels/sources for full context.",
+  };
 
   const availableMetrics = (available?.metrics ?? []).map((m: any) => ({ apiName: m.apiName, uiName: m.uiName, description: m.description, category: m.category, type: m.type }));
   const availableDimensions = (available?.dimensions ?? []).map((d: any) => ({ apiName: d.apiName, uiName: d.uiName, description: d.description, category: d.category }));
 
-  return {
+  const result = {
     connected: true,
     required: true,
+    reportingAvailable: Boolean(reports.overview),
     propertyId,
     measurementId: config.measurementId,
-    periodDays: days,
+    propertyDisplayName: config.propertyDisplayName ?? null,
+    periodDays: normalizedDays,
+    dateRange,
+    latestReportedDate: reports.daily?.rows?.at(-1)?.date ?? null,
     fetchedAt: new Date().toISOString(),
-    reports,
+    cached: false,
+    cache: { hit: false, ttlSeconds: Math.round(REPORT_TTL_MS / 1000) },
+    reports: { ...reports, googleTrafficSummary },
     available: available ? { metrics: availableMetrics, dimensions: availableDimensions, metricCount: availableMetrics.length, dimensionCount: availableDimensions.length } : null,
     errors,
+    capabilities: {
+      readAccess: true,
+      propertySelected: true,
+      googleConnectAvailable: Boolean(env.GOOGLE_OAUTH_CLIENT_ID && env.GOOGLE_OAUTH_CLIENT_SECRET),
+      metadataExplorer: Boolean(available),
+      searchConsoleAvailable: false,
+      googleAdsReportingLive: false,
+    },
+    notes: [
+      "Showing Google Analytics (GA4) report data for the connected property (read-only).",
+      "Some reports may be unavailable for this property or API combination; unavailable reports are returned as null with per-report errors.",
+      "GA4 data can be sampled, thresholded, or delayed depending on property settings and Google processing.",
+      "Google Ads campaign details appear only when Google Ads is linked to GA4 and data is available.",
+    ],
     note: "Showing Google Analytics (GA4) report data for the connected property (read-only). Metrics/dimensions listed are those available to this property via the GA4 API; standard report views are shown below.",
   };
+  cacheSet(cacheKey, result);
+  return result;
 }

@@ -9,6 +9,7 @@ import { forbidden } from "../../errors.js";
 import { getWhatsappSetup, publicWhatsappSetup, saveWhatsappSetup, whatsappSetupSchema } from "./whatsapp.setup.js";
 import { traceWhatsappAccount } from "./whatsapp.diagnostics.js";
 import { getWhatsappControls, saveWhatsappControls } from './whatsapp.controls.js';
+import { completeEmbeddedSignup, embeddedSignupAvailable } from "./meta-embedded-signup.service.js";
 
 export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
   app.addHook("preHandler", requireAuth);
@@ -33,6 +34,28 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
   app.put("/whatsapp/setup", { preHandler: [requirePermission("whatsapp:manage"), setupAdmin] }, async (request, reply) => {
     reply.header("Cache-Control", "no-store");
     return { setup: await saveWhatsappSetup(request.orgId!, request.authUser!.id, whatsappSetupSchema.parse(request.body)) };
+  });
+
+  app.get("/whatsapp/embedded-signup/config", { preHandler: [requirePermission("whatsapp:manage"), setupAdmin] }, async (_request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return {
+      available: embeddedSignupAvailable(),
+      appId: env.WHATSAPP_APP_ID ?? null,
+      configId: env.META_EMBEDDED_SIGNUP_CONFIG_ID ?? null,
+      graphApiVersion: env.WHATSAPP_API_VERSION,
+      // Frontend uses FB.login; no secret exposed.
+    };
+  });
+
+  app.post("/whatsapp/embedded-signup/complete", { preHandler: [requirePermission("whatsapp:manage"), setupAdmin] }, async (request, reply) => {
+    const body = z.object({
+      code: z.string().min(1),
+      wabaId: z.string().regex(/^\d{1,30}$/),
+      phoneNumberId: z.string().regex(/^\d{1,30}$/),
+      redirectUri: z.string().url().optional(),
+    }).strict().parse(request.body);
+    reply.header("Cache-Control", "no-store");
+    return await completeEmbeddedSignup(request.orgId!, request.authUser!.id, body);
   });
   app.post("/whatsapp/accounts/:id/verify", { preHandler: [requirePermission("whatsapp:manage")] }, async (request) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);

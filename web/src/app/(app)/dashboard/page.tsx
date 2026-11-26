@@ -168,6 +168,28 @@ export default function DashboardPage() {
         {opt?.ga4?.available && <p className="text-xs text-slate-500">Available in GA4 for this property: {opt.ga4.available.metricCount} metrics, {opt.ga4.available.dimensionCount} dimensions. Open Full GA4 report to view detailed tables and the complete catalog.</p>}
       </section>
 
+      <section className="card p-5 space-y-4">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h2 className="font-semibold">Google Search Console (optional)</h2>
+            <p className="text-sm text-slate-500 mt-1">Search query performance from Google Search Console. Read-only, optional, and may be delayed; different from GA4 sessions.</p>
+          </div>
+          <div className="flex gap-2"><Link href="/analysis" className="btn-secondary text-sm">Full report</Link><Link href="/ads/configuration" className="btn-secondary text-sm">Connect</Link></div>
+        </div>
+        {(() => {
+          const sc = opt?.searchConsole;
+          if (!sc?.connected || !sc?.reportingAvailable) {
+            return <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700"><p className="font-medium">{sc?.message || "Search Console is not connected."}</p><p className="mt-1">Optional: connect Search Console to see Google search queries, clicks, impressions, CTR, and position.</p></div>;
+          }
+          const ov = sc.overview || {};
+          const fmtNum = (v:any)=>{ const n=Number(v); return Number.isFinite(n)? Math.round(n).toLocaleString() : "0"; };
+          const fmtPct = (v:any)=>{ const n=Number(v); return Number.isFinite(n)? `${Math.round(n*1000)/10}%` : "0%"; };
+          const fmtPos = (v:any)=>{ const n=Number(v); return Number.isFinite(n)? (Math.round(n*10)/10).toLocaleString() : "0"; };
+          const items = [["Clicks", fmtNum(ov.clicks)],["Impressions", fmtNum(ov.impressions)],["CTR", fmtPct(ov.ctr)],["Avg position", fmtPos(ov.position)]];
+          return <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">{items.map(([label,val]:any)=><div key={label} className="rounded-xl border p-3 bg-slate-50"><div className="text-xs text-slate-500">{label}</div><div className="text-xl font-semibold mt-1">{val}</div></div>)}</div>;
+        })()}
+      </section>
+
       <div className="grid xl:grid-cols-2 gap-6">
         <section className="card p-5">
           <div className="flex items-center justify-between mb-4"><h2 className="font-semibold">Optimization & closed-loop insights</h2><span className="text-xs text-slate-500">Learn → recommend → act (governed)</span></div>

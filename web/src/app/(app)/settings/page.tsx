@@ -73,6 +73,8 @@ export default function SettingsPage() {
   const [waSetup, setWaSetup] = useState<any>(null);
   const [waSetupError, setWaSetupError] = useState<string | null>(null);
   const [waSetupLoading, setWaSetupLoading] = useState(true);
+  const [waEsConfig, setWaEsConfig] = useState<any>(null);
+  const [waEsBusy, setWaEsBusy] = useState(false);
   const [waControls, setWaControls] = useState<{sendMode: 'log' | 'live'; receiveEnabled: boolean} | null>(null);
   const [waControlsBusy, setWaControlsBusy] = useState(false);
   const [waControlsFeedback, setWaControlsFeedback] = useState('');
@@ -144,7 +146,8 @@ export default function SettingsPage() {
     try { const r = await api("/api-keys"); setApiKeys(r.apiKeys || r.keys || []); } catch { setApiKeys([]); }
   };
   useEffect(() => { load(); }, []);
-  useEffect(() => { void loadWaSetup(); }, []);
+  const loadWaEsConfig = async () => { try { setWaEsConfig(await api("/whatsapp/embedded-signup/config", { signal: AbortSignal.timeout(15_000) })); } catch { setWaEsConfig(null); } };
+  useEffect(() => { void loadWaSetup(); void loadWaEsConfig(); }, []);
 
   const hasExternalOrLocalModel = useMemo(() => !!(ai?.provider && ai.provider !== "fallback") || (ai?.capabilities || []).some((c: any) => c.source === "configured" && c.provider && c.provider !== "fallback"), [ai]);
 
@@ -268,6 +271,69 @@ export default function SettingsPage() {
       const w = await api("/whatsapp/accounts"); setWaAccounts(w.accounts || []);
       await refreshWaMeta();
     } catch (e: any) { setWaErr(e?.data?.error || e?.message || "Could not connect WhatsApp account. Check the Phone Number ID and access token."); }
+  };
+
+  const connectWhatsAppMeta = async () => {
+    setWaEsBusy(true); setWaErr(null); setWaMsg(null);
+    try {
+      const cfg = waEsConfig || await api("/whatsapp/embedded-signup/config", { signal: AbortSignal.timeout(15_000) });
+      setWaEsConfig(cfg);
+      if (!cfg?.available || !cfg?.appId || !cfg?.configId) {
+        setWaErr("Meta connect is not set up on this server yet. A one-time platform setup is required (Meta app + Embedded Signup config). You can still use manual setup below.");
+        return;
+      }
+      await new Promise<void>((resolve, reject) => {
+        const w = window as any;
+        if (w.FB) return resolve();
+        const id = "facebook-jssdk";
+        if (document.getElementById(id)) { const t = setInterval(() => { if (w.FB) { clearInterval(t); resolve(); } }, 100); setTimeout(() => { clearInterval(t); reject(new Error("Facebook SDK did not load.")); }, 10000); return; }
+        w.fbAsyncInit = function () { w.FB.init({ appId: cfg.appId, cookie: false, xfbml: false, version: cfg.graphApiVersion || "v22.0" }); resolve(); };
+        const js = document.createElement("script"); js.id = id; js.async = true; js.defer = true; js.src = "https://connect.facebook.net/en_US/sdk.js";
+        js.onerror = () => reject(new Error("Could not load Facebook SDK."));
+        document.body.appendChild(js);
+      });
+      const w = window as any;
+      let sessionInfo: any = null;
+      const onMessage = (event: MessageEvent) => {
+        if (!["https://www.facebook.com", "https://web.facebook.com"].includes(event.origin)) return;
+        try {
+          const data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+          if (data?.type === "WA_EMBEDDED_SIGNUP" && (data?.event === "FINISH" || data?.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING")) {
+            sessionInfo = data.data || {};
+          }
+        } catch {}
+      };
+      window.addEventListener("message", onMessage);
+      await new Promise<void>((resolve, reject) => {
+        w.FB.login((response: any) => {
+          (async () => {
+            try {
+              const code = response?.authResponse?.code;
+              if (!code) { reject(new Error(response?.status === "unknown" ? "Meta sign-in was cancelled." : "Meta sign-in did not return a code. Please try again.")); return; }
+              // Wait briefly for WA_EMBEDDED_SIGNUP message event.
+              for (let i = 0; i < 20 && !sessionInfo?.phone_number_id; i++) await new Promise(r => setTimeout(r, 200));
+              const wabaId = sessionInfo?.waba_id;
+              const phoneNumberId = sessionInfo?.phone_number_id;
+              if (!wabaId || !phoneNumberId) { reject(new Error("Meta connected, but WhatsApp account details were not received. Please try again and complete the WhatsApp setup in the Meta window.")); return; }
+              const r = await api("/whatsapp/embedded-signup/complete", { method: "POST", signal: AbortSignal.timeout(30_000), body: JSON.stringify({ code, wabaId: String(wabaId), phoneNumberId: String(phoneNumberId) }) });
+              setWaMsg(`WhatsApp connected${r?.account?.display_phone ? ` (${r.account.display_phone})` : ""}. ${r?.subscribed ? "Webhook subscription requested." : ""} ${r?.subscribeError ? `Subscription note: ${r.subscribeError}` : ""} ${r?.registerError || ""}`.trim());
+              await refreshWaMeta();
+              await loadWaSetup();
+              resolve();
+            } catch (e) { reject(e); }
+          })();
+        }, {
+          config_id: cfg.configId,
+          response_type: "code",
+          override_default_response_type: true,
+          extras: { setup: {}, featureType: "", sessionInfoVersion: "3" },
+        });
+      }).finally(() => window.removeEventListener("message", onMessage));
+    } catch (e: any) {
+      setWaErr(e?.message || "Could not connect WhatsApp with Meta. Please try again.");
+    } finally {
+      setWaEsBusy(false);
+    }
   };
 
   const saveWaSetup = async () => {
@@ -487,8 +553,19 @@ export default function SettingsPage() {
           </> : <button className="btn-secondary" onClick={loadWaControls}>Load sending & receiving controls</button>}
           {waControlsFeedback && <p role="status" className="text-sm">{waControlsFeedback}</p>}
         </div>
+        <div className="border rounded-xl p-4 bg-blue-50/40 border-blue-200 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+            <div>
+              <h3 className="font-medium">Connect with Meta (recommended)</h3>
+              <p className="text-sm text-slate-600 mt-1">Connect your WhatsApp Business account the easy way. You’ll sign in with Meta, choose your WhatsApp account/number, and NEXUS will save the connection securely.</p>
+            </div>
+            <button className="btn-primary shrink-0" onClick={connectWhatsAppMeta} disabled={waEsBusy}>{waEsBusy ? "Connecting…" : "Connect with Meta"}</button>
+          </div>
+          {waEsConfig && !waEsConfig.available && <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">One-click Meta connect is not set up on this server yet. A one-time platform setup is needed (Meta app, Embedded Signup config, redirect/webhook settings). You can use manual setup below.</p>}
+          <p className="text-xs text-slate-500">After connecting, NEXUS can receive messages (when webhooks are reachable), help in Inbox, and use AI auto-replies/follow-ups based on your workspace settings and Meta rules.</p>
+        </div>
         <div id="whatsapp-meta-setup" className="scroll-mt-28 border rounded-xl p-4 bg-slate-50 space-y-3">
-          <h3 className="font-medium">Meta app setup (owners and admins)</h3>
+          <h3 className="font-medium">Meta app setup (owners and admins) — manual/advanced</h3>
           {waSetupLoading && <p role="status" className="text-sm text-slate-600">Loading Meta app settings...</p>}
           {waSetupError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900"><p>Meta app setup could not load: {waSetupError}</p><button className="btn-secondary mt-2" onClick={loadWaSetup}>Retry loading setup</button></div>}
           {waSetup && <>

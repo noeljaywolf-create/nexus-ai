@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import { api, API_BASE, formatDate } from "@/lib/api";
 
-type Provider = "ga4" | "google_ads" | "meta_ads";
+type Provider = "ga4" | "google_ads" | "meta_ads" | "search_console" | "bigquery";
 
 type Integration = {
   provider: Provider;
@@ -15,12 +15,15 @@ type Integration = {
   lastCheckedAt: string | null;
   verification: { ok: boolean; checkedAt: string; message: string; checks: Array<{ name: string; ok: boolean; detail: string }> } | null;
   revision: number;
+  capabilities?: Record<string, any>;
 };
 
-const providerMeta: Record<Provider, { title: string; short: string; outcome: string; icon: string }> = {
-  ga4: { title: "Website analytics (Google Analytics)", short: "Google Analytics", outcome: "See website visits and which pages or campaigns bring leads.", icon: "GA" },
-  google_ads: { title: "Google Ads", short: "Google Ads", outcome: "Connect your Google ad account so results and conversions can be tracked.", icon: "G" },
-  meta_ads: { title: "Meta (Facebook & Instagram) Ads", short: "Meta Ads", outcome: "Connect your Meta ad account so ad results and conversions can be tracked.", icon: "M" },
+const providerMeta: Record<Provider, { title: string; short: string; outcome: string; icon: string; optional?: boolean; advanced?: boolean }> = {
+  ga4: { title: "Website analytics (Google Analytics)", short: "Google Analytics", outcome: "See website visits, traffic sources, and which pages or campaigns bring results. Read access is required for GA4 dashboard metrics.", icon: "GA" },
+  google_ads: { title: "Google Ads", short: "Google Ads", outcome: "Connect your Google ad account for setup and safe checks. Live ad reporting is not enabled yet.", icon: "G" },
+  meta_ads: { title: "Meta (Facebook & Instagram) Ads", short: "Meta Ads", outcome: "Connect your Meta ad account to see read-only performance reporting in NEXUS. Ad publishing, budget changes, and conversion uploads are not enabled.", icon: "M" },
+  search_console: { title: "Google Search (Search Console)", short: "Search Console", outcome: "Optional: see search queries, clicks, impressions, CTR, and position for your site.", icon: "SC", optional: true },
+  bigquery: { title: "BigQuery (Advanced / enterprise)", short: "BigQuery", outcome: "Advanced scaffold for raw warehouse analysis. Not enabled for normal users and no live querying in this build.", icon: "BQ", advanced: true },
 };
 
 const statusMeta: Record<string, { label: string; tone: string }> = {
@@ -44,6 +47,9 @@ export default function MarketingConfigurationPage() {
   const [records, setRecords] = useState<Integration[]>([]);
   const [selected, setSelected] = useState<Provider | null>(null);
   const [googleConnectAvailable, setGoogleConnectAvailable] = useState<boolean | null>(null);
+  const [metaConnectAvailable, setMetaConnectAvailable] = useState<boolean | null>(null);
+  const [waHealth, setWaHealth] = useState<any>(null);
+  const [channelAccounts, setChannelAccounts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -53,22 +59,39 @@ export default function MarketingConfigurationPage() {
   const load = async () => {
     setLoading(true); setError("");
     try {
-      const r = await api("/ads/configuration");
-      setRecords((r.integrations ?? []) as Integration[]);
-      setGoogleConnectAvailable(!!r.googleConnectAvailable);
+      const [r, wa, ch] = await Promise.allSettled([api("/ads/configuration"), api("/whatsapp/health"), api("/channels/accounts")]);
+      if (r.status === "fulfilled") {
+        setRecords((r.value.integrations ?? []) as Integration[]);
+        setGoogleConnectAvailable(!!r.value.googleConnectAvailable);
+        setMetaConnectAvailable(!!r.value.metaConnectAvailable);
+      } else {
+        throw r.reason;
+      }
+      if (wa.status === "fulfilled") setWaHealth(wa.value);
+      if (ch.status === "fulfilled") setChannelAccounts((ch.value as any)?.accounts || (ch.value as any)?.items || []);
     } catch (e) { setError(errorMessage(e)); }
     finally { setLoading(false); }
   };
   useEffect(() => { void load(); }, []);
 
   useEffect(() => {
-    const provider = searchParams.get("provider");
+    const provider = searchParams.get("provider") as Provider | null;
     const google = searchParams.get("google");
+    const meta = searchParams.get("meta");
     const reason = searchParams.get("reason");
-    if (provider === "ga4") setSelected("ga4");
-    if (google === "connected") { setNotice("Google account connected. Read access for Google Analytics was saved. Save your property details if needed, then run \"Check read access\"."); setError(""); }
+    if (provider && ["ga4", "google_ads", "meta_ads", "search_console", "bigquery"].includes(provider)) setSelected(provider);
+    if (google === "connected") {
+      const label = provider === "search_console" ? "Search Console" : "Google Analytics";
+      setNotice(`Google account connected. Read access for ${label} was saved. ${provider === "search_console" ? "Pick your site if needed, then run \"Check read access\"." : "Pick/save your property details if needed, then run \"Check read access\"."}`);
+      setError("");
+    }
     if (google === "error") { setError(reason || "Google sign-in could not be completed. Please try again."); setNotice(""); }
-    if (provider || google) router.replace("/ads/configuration", { scroll: false });
+    if (meta === "connected") {
+      setNotice("Meta account connected. Read-only access was saved. Add/select your ad account if needed, then run \"Check read access\" to confirm reporting.");
+      setError("");
+    }
+    if (meta === "error") { setError(reason || "Meta sign-in could not be completed. Please try again."); setNotice(""); }
+    if (provider || google || meta) router.replace("/ads/configuration", { scroll: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -79,6 +102,15 @@ export default function MarketingConfigurationPage() {
   }, [records]);
 
   const current = selected ? byProvider[selected] : undefined;
+
+  const connectMetaDirect = async () => {
+    setError(""); setNotice("");
+    try {
+      const r = await api(`/ads/oauth/meta/start?returnTo=${encodeURIComponent("/ads/configuration")}`);
+      if (r?.url) { window.location.href = r.url as string; return; }
+      setError("Could not start Meta sign-in. Please try again.");
+    } catch (e) { setError(errorMessage(e)); }
+  };
 
   return (
     <div className="space-y-6 max-w-5xl">
@@ -93,33 +125,48 @@ export default function MarketingConfigurationPage() {
       {loading && <p role="status" className="text-slate-600">Loading connections…</p>}
 
       {!loading && !error && !selected && (
-        <div className="grid gap-4 md:grid-cols-3">
+        <>
+          <MetaHub
+            metaAds={byProvider.meta_ads}
+            metaConnectAvailable={metaConnectAvailable}
+            waHealth={waHealth}
+            channelAccounts={channelAccounts}
+            onConnectAds={() => setSelected("meta_ads")}
+            onConnectMetaDirect={connectMetaDirect}
+          />
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {(Object.keys(providerMeta) as Provider[]).map((p) => {
             const rec = byProvider[p];
             const status = rec?.status ?? "not_configured";
             const sm = statusMeta[status];
+            const meta = providerMeta[p];
             return (
-              <section key={p} className="card p-5 space-y-4 flex flex-col">
+              <section key={p} className={`card p-5 space-y-4 flex flex-col ${meta.advanced ? "bg-slate-50/60 border-slate-200" : ""}`}>
                 <div className="flex items-start justify-between gap-3">
-                  <div className="h-10 w-10 rounded-xl bg-teal-50 text-teal-800 border border-teal-100 flex items-center justify-center font-semibold" aria-hidden>{providerMeta[p].icon}</div>
-                  <span className={`badge border ${sm.tone}`}>{sm.label}</span>
+                  <div className="h-10 w-10 rounded-xl bg-teal-50 text-teal-800 border border-teal-100 flex items-center justify-center font-semibold text-xs" aria-hidden>{meta.icon}</div>
+                  <div className="flex gap-2 items-center flex-wrap justify-end">
+                    {meta.optional && <span className="badge border bg-sky-50 text-sky-800 border-sky-200">Optional</span>}
+                    {meta.advanced && <span className="badge border bg-slate-100 text-slate-700 border-slate-200">Advanced</span>}
+                    <span className={`badge border ${sm.tone}`}>{sm.label}</span>
+                  </div>
                 </div>
                 <div className="space-y-1">
-                  <h2 className="font-semibold text-lg leading-snug">{providerMeta[p].title}</h2>
-                  <p className="text-sm text-slate-600">{providerMeta[p].outcome}</p>
+                  <h2 className="font-semibold text-lg leading-snug">{meta.title}</h2>
+                  <p className="text-sm text-slate-600">{meta.outcome}</p>
                 </div>
                 <div className="text-xs text-slate-500 min-h-[1.25rem]">
-                  {rec?.lastCheckedAt ? `Last checked ${formatDate(rec.lastCheckedAt)}` : rec?.revision ? "Details saved" : "Takes a few minutes"}
+                  {rec?.lastCheckedAt ? `Last checked ${formatDate(rec.lastCheckedAt)}` : rec?.revision ? "Details saved" : meta.advanced ? "For advanced/enterprise use" : "Takes a few minutes"}
                 </div>
                 <div className="mt-auto pt-2">
-                  <button className="btn-primary w-full" onClick={() => setSelected(p)}>
-                    {status === "not_configured" ? "Set up" : status === "read_access_verified" ? "Manage connection" : "Continue setup"}
+                  <button className={meta.advanced ? "btn-secondary w-full" : "btn-primary w-full"} onClick={() => setSelected(p)}>
+                    {status === "not_configured" ? (meta.advanced ? "View advanced setup" : "Set up") : status === "read_access_verified" ? "Manage connection" : "Continue setup"}
                   </button>
                 </div>
               </section>
             );
           })}
         </div>
+        </>
       )}
 
       {!loading && selected && (
@@ -127,6 +174,7 @@ export default function MarketingConfigurationPage() {
           provider={selected}
           record={current}
           googleConnectAvailable={googleConnectAvailable}
+          metaConnectAvailable={metaConnectAvailable}
           onBack={() => { setSelected(null); void load(); }}
           onSaved={(r) => setRecords((old) => {
             const found = old.some((row) => row.provider === r.provider);
@@ -140,6 +188,7 @@ export default function MarketingConfigurationPage() {
         <ul className="text-sm text-slate-700 space-y-1 list-disc pl-5">
           <li>Saving details does <b>not</b> install tracking on your website and does <b>not</b> start sending data.</li>
           <li>Connection checks are read-only. They do not create ads, change budgets, or upload conversions.</li>
+          <li>GA4 read access is required for GA4 dashboard metrics. Search Console is optional and read-only. Google Ads/Meta live reporting and BigQuery live querying are <b>not</b> enabled in this build.</li>
           <li>If you’re not sure about a step, you can save what you have and ask a marketing or website helper to finish the rest.</li>
         </ul>
       </section>
@@ -147,7 +196,49 @@ export default function MarketingConfigurationPage() {
   );
 }
 
-function ProviderWizard({ provider, record, googleConnectAvailable, onBack, onSaved }: { provider: Provider; record?: Integration; googleConnectAvailable: boolean | null; onBack: () => void; onSaved: (r: Integration) => void }) {
+function MetaHub({ metaAds, metaConnectAvailable, waHealth, channelAccounts, onConnectAds, onConnectMetaDirect }: { metaAds?: Integration; metaConnectAvailable: boolean | null; waHealth: any; channelAccounts: any[]; onConnectAds: () => void; onConnectMetaDirect: () => void }) {
+  const adsStatus = metaAds?.status ?? "not_configured";
+  const adsOk = adsStatus === "read_access_verified";
+  const waOk = !!waHealth && (waHealth.accounts?.verified > 0 || waHealth.accounts?.active > 0);
+  const waBlocked = (waHealth?.notes || []).some((n: string) => /131031|locked/i.test(n));
+  const messenger = channelAccounts.find((c: any) => c.channel === "messenger" || c.channel === "facebook");
+  const instagram = channelAccounts.find((c: any) => c.channel === "instagram");
+  const capiReady = !!(metaAds?.config?.datasetId && metaAds?.hasSecrets?.conversionsToken);
+  const rows = [
+    { name: "Meta Ads reporting", status: adsOk ? "Connected (read-only)" : adsStatus === "not_configured" ? "Not connected" : "Saved / needs check", tone: adsOk ? "text-emerald-700 bg-emerald-50 border-emerald-200" : "text-slate-700 bg-slate-50 border-slate-200", detail: adsOk ? "Read-only spend, clicks, impressions, campaigns visible in Analysis." : "Connect Meta to see ad performance in NEXUS. No ad publishing/budget changes." , action: !adsOk && metaConnectAvailable ? <button className="btn-secondary text-xs" onClick={onConnectMetaDirect}>Connect</button> : <button className="btn-secondary text-xs" onClick={onConnectAds}>{adsOk ? "Manage" : "Set up"}</button> },
+    { name: "WhatsApp", status: waOk ? (waBlocked ? "Connected, but Meta blocked" : "Connected") : "Not connected", tone: waOk && !waBlocked ? "text-emerald-700 bg-emerald-50 border-emerald-200" : waBlocked ? "text-amber-800 bg-amber-50 border-amber-200" : "text-slate-700 bg-slate-50 border-slate-200", detail: waBlocked ? "Meta account lock (131031) must be resolved in Meta Business Support/Home. NEXUS cannot unlock it." : "Connect your WhatsApp Business account for inbox, templates, and messaging controls.", action: <Link href="/settings" className="btn-secondary text-xs inline-flex items-center justify-center">Open WhatsApp setup</Link> },
+    { name: "Conversions API (CAPI)", status: capiReady ? "Configured (test/dry-run available)" : "Not configured", tone: capiReady ? "text-emerald-700 bg-emerald-50 border-emerald-200" : "text-slate-700 bg-slate-50 border-slate-200", detail: "Safe by default. CAPI sends only when explicitly triggered with consent; dry-run is default. No automatic live uploads.", action: <button className="btn-secondary text-xs" onClick={onConnectAds}>Configure</button> },
+    { name: "Messenger", status: messenger ? "Account saved (scaffold)" : "Not connected", tone: messenger ? "text-amber-800 bg-amber-50 border-amber-200" : "text-slate-700 bg-slate-50 border-slate-200", detail: "Live Messenger sending requires Meta permissions, Page token/webhook setup, and app review where needed. Currently scaffolded.", action: <Link href="/settings" className="btn-secondary text-xs inline-flex items-center justify-center">Open channels</Link> },
+    { name: "Instagram", status: instagram ? "Account saved (scaffold)" : "Not connected", tone: instagram ? "text-amber-800 bg-amber-50 border-amber-200" : "text-slate-700 bg-slate-50 border-slate-200", detail: "Live Instagram messaging requires Meta permissions, IG/Page setup, webhook subscription, and app review where needed. Currently scaffolded.", action: <Link href="/settings" className="btn-secondary text-xs inline-flex items-center justify-center">Open channels</Link> },
+  ];
+  return (
+    <section className="card p-5 space-y-4 border-blue-100 bg-blue-50/20">
+      <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2"><span className="h-8 w-8 rounded-lg bg-blue-600 text-white flex items-center justify-center text-xs font-semibold">M</span><h2 className="text-lg font-semibold">Meta connections</h2></div>
+          <p className="text-sm text-slate-600 max-w-3xl">One place to manage Meta. Connect once, then see your progress for Ads, WhatsApp, CAPI, Messenger, and Instagram. NEXUS only uses read-only/reporting access unless you explicitly enable a safe action.</p>
+        </div>
+        <div className="flex gap-2 flex-wrap">
+          {metaConnectAvailable && !adsOk ? <button className="btn-primary" onClick={onConnectMetaDirect}>Connect Meta</button> : null}
+          <button className={metaConnectAvailable && !adsOk ? "btn-secondary" : "btn-primary"} onClick={onConnectAds}>{adsOk ? "Manage Meta Ads" : "Open Meta setup"}</button>
+        </div>
+      </div>
+      {!metaConnectAvailable && !adsOk && <div className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">One-click Meta Connect needs a one-time server setup by your platform administrator (Meta app credentials and redirect URI). You can still save details manually in Meta Ads setup.</div>}
+      <div className="grid gap-3 md:grid-cols-2">
+        {rows.map((r) => (
+          <div key={r.name} className="rounded-xl border bg-white p-4 flex flex-col gap-2">
+            <div className="flex items-start justify-between gap-3"><div className="font-medium">{r.name}</div><span className={`text-xs px-2 py-1 rounded-full border ${r.tone}`}>{r.status}</span></div>
+            <p className="text-sm text-slate-600">{r.detail}</p>
+            <div className="pt-1">{r.action}</div>
+          </div>
+        ))}
+      </div>
+      <p className="text-xs text-slate-500">Live ad publishing, budget changes, automatic conversion uploads, and live Messenger/Instagram sending are not enabled by default. WhatsApp sending remains subject to Meta account status, templates, window, and consent rules.</p>
+    </section>
+  );
+}
+
+function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectAvailable, onBack, onSaved }: { provider: Provider; record?: Integration; googleConnectAvailable: boolean | null; metaConnectAvailable: boolean | null; onBack: () => void; onSaved: (r: Integration) => void }) {
   const meta = providerMeta[provider];
   const status = record?.status ?? "not_configured";
   const sm = statusMeta[status];
@@ -162,6 +253,8 @@ function ProviderWizard({ provider, record, googleConnectAvailable, onBack, onSa
       ga4: { lead_created: "generate_lead", qualified: "qualify_lead", purchase: "purchase" },
       google_ads: { lead_created: "", qualified: "", purchase: "" },
       meta_ads: { lead_created: "Lead", qualified: "", purchase: "Purchase" },
+      search_console: {},
+      bigquery: {},
     };
     if (record?.revision) return Object.fromEntries(((record.config?.mappings ?? []) as any[]).map((m) => [m.sourceEvent, m.destination]));
     return defaults[provider];
@@ -175,6 +268,9 @@ function ProviderWizard({ provider, record, googleConnectAvailable, onBack, onSa
   const [dirty, setDirty] = useState(false);
   const [preview, setPreview] = useState<any>(null);
   const [event, setEvent] = useState({ sourceEvent: "lead_created", eventId: "test_event_001", value: "", currency: "", consentGranted: false });
+  const [ga4Props, setGa4Props] = useState<any>(null);
+  const [scSites, setScSites] = useState<any>(null);
+  const [metaAccounts, setMetaAccounts] = useState<{ accounts: { adAccountId: string; name: string; currency: string | null }[]; nextCursor: string | null } | null>(null);
 
   const markDirty = () => { setDirty(true); setPreview(null); setMsg(""); };
   const setCfg = (k: string, v: string) => { setConfig((c) => ({ ...c, [k]: v })); markDirty(); };
@@ -209,12 +305,69 @@ function ProviderWizard({ provider, record, googleConnectAvailable, onBack, onSa
     finally { setBusy(""); }
   };
 
-  const connectGoogle = async () => {
+  const connectGoogle = async (p: "ga4" | "search_console" = "ga4") => {
     setBusy("connect"); setError(""); setMsg("");
     try {
-      const r = await api(`/ads/oauth/google/start?provider=ga4&returnTo=${encodeURIComponent("/ads/configuration")}`);
+      const r = await api(`/ads/oauth/google/start?provider=${p}&returnTo=${encodeURIComponent("/ads/configuration")}`);
       if (r?.url) { window.location.href = r.url as string; return; }
       setError("Could not start Google sign-in. Please try again.");
+    } catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(""); }
+  };
+
+  const connectMeta = async () => {
+    setBusy("connectMeta"); setError(""); setMsg("");
+    try {
+      const r = await api(`/ads/oauth/meta/start?returnTo=${encodeURIComponent("/ads/configuration")}`);
+      if (r?.url) { window.location.href = r.url as string; return; }
+      setError("Could not start Meta sign-in. Please try again.");
+    } catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(""); }
+  };
+
+  const loadGa4Properties = async () => {
+    setBusy("ga4props"); setError("");
+    try {
+      const r = await api("/ads/google/ga4/properties?includeStreams=true");
+      setGa4Props(r);
+      if (!r?.accounts?.length) setMsg("No Google Analytics properties were found for this Google account. Check account access or use Advanced/manual setup.");
+    } catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(""); }
+  };
+
+  const selectGa4Property = async (propertyId: string, measurementId?: string, displayName?: string, accountDisplayName?: string) => {
+    setBusy("selectga4"); setError(""); setMsg("");
+    try {
+      const r = await api("/ads/google/ga4/select", { method: "POST", body: JSON.stringify({ propertyId, measurementId, displayName, accountDisplayName }) });
+      setMsg("Google Analytics property saved. Run “Check read access” to confirm and load dashboard metrics.");
+      setDirty(false);
+      // refresh config from server
+      const cfg = await api("/ads/configuration");
+      const rec = (cfg.integrations || []).find((i: any) => i.provider === "ga4");
+      if (rec) { onSaved(rec); setConfig((c) => ({ ...c, propertyId: rec.config?.propertyId || propertyId, measurementId: rec.config?.measurementId || measurementId || "" })); }
+      else { setConfig((c) => ({ ...c, propertyId, measurementId: measurementId || c.measurementId || "" })); }
+      setGa4Props(null);
+    } catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(""); }
+  };
+
+  const loadScSites = async () => {
+    setBusy("scsites"); setError("");
+    try { const r = await api("/ads/google/search-console/sites"); setScSites(r); if (!r?.sites?.length) setMsg("No Search Console sites were found for this Google account."); }
+    catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(""); }
+  };
+
+  const selectScSite = async (siteUrl: string) => {
+    setBusy("selectsc"); setError(""); setMsg("");
+    try {
+      const r = await api("/ads/google/search-console/select", { method: "POST", body: JSON.stringify({ siteUrl }) });
+      setMsg("Search Console site saved. Run “Check read access” to confirm.");
+      setDirty(false);
+      const cfg = await api("/ads/configuration");
+      const rec = (cfg.integrations || []).find((i: any) => i.provider === "search_console");
+      if (rec) { onSaved(rec); setConfig((c) => ({ ...c, siteUrl: rec.config?.siteUrl || siteUrl })); }
+      setScSites(null);
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(""); }
   };
@@ -231,13 +384,60 @@ function ProviderWizard({ provider, record, googleConnectAvailable, onBack, onSa
     finally { setBusy(""); }
   };
 
-  const hasReadAccess = provider === "ga4" && (record?.hasSecrets?.refreshToken || record?.hasSecrets?.accessToken);
+  const loadMetaAccounts = async (after?: string) => {
+    setBusy("metaAccounts"); setError("");
+    try {
+      const r = await api(`/ads/meta/accounts${after ? `?after=${encodeURIComponent(after)}` : ""}`);
+      setMetaAccounts(previous => ({ accounts: after ? [...(previous?.accounts || []), ...r.accounts].filter((a, i, all) => all.findIndex(b => b.adAccountId === a.adAccountId) === i) : r.accounts, nextCursor: r.nextCursor }));
+    } catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(""); }
+  };
+
+  const selectMetaAccount = async (adAccountId: string) => {
+    setBusy("selectMeta"); setError(""); setMsg("");
+    try {
+      await api("/ads/meta/select", { method: "POST", body: JSON.stringify({ adAccountId }) });
+      const cfg = await api("/ads/configuration");
+      const rec = cfg.integrations.find((i: Integration) => i.provider === "meta_ads");
+      if (rec) onSaved(rec);
+      setConfig(c => ({ ...c, adAccountId })); setDirty(false);
+      setMsg("Ad account selected. Checking read access…");
+      const result = await api("/ads/configuration/meta_ads/verify", { method: "POST", body: "{}", signal: AbortSignal.timeout(90000) });
+      onSaved(result.integration);
+      setMsg(result.integration.verification?.ok ? "Connected. Your read-only Meta Ads reporting is ready in Analysis." : "Account selected, but read access could not be confirmed. Try Check read access again.");
+    } catch (e) { setMsg(""); setError(errorMessage(e)); }
+    finally { setBusy(""); }
+  };
+
+  useEffect(() => {
+    if (provider === "meta_ads" && record?.hasSecrets?.accessToken) void loadMetaAccounts();
+    // Discover accessible accounts after OAuth; no account ID copy/paste required.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [provider, record?.hasSecrets?.accessToken]);
+
+  useEffect(() => {
+    if (provider === "search_console" && (record?.hasSecrets?.refreshToken || record?.hasSecrets?.accessToken)) void loadScSites();
+    // Discover sites after Google sign-in without requiring manual URL entry.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [provider, record?.hasSecrets?.refreshToken, record?.hasSecrets?.accessToken]);
+
+  const hasReadAccess = (provider === "ga4" || provider === "search_console" || provider === "meta_ads") && (record?.hasSecrets?.refreshToken || record?.hasSecrets?.accessToken);
   const helperNeededHint = provider === "ga4"
     ? (googleConnectAvailable
       ? "To show Google Analytics data in the NEXUS dashboard, read access is required. Connect with Google once (recommended) or add read access details with a technical helper."
       : "To show Google Analytics data in the NEXUS dashboard, read access is required. One-click Google Connect is not set up on this server yet, so a technical helper needs to add read access details below.")
+    : provider === "search_console"
+    ? (googleConnectAvailable
+      ? "Search Console is optional. Connect with Google to read search query performance, or add read access details with a technical helper."
+      : "Search Console is optional. One-click Google Connect is not set up on this server yet; a technical helper can add read access details below.")
     : provider === "google_ads"
-    ? "Automatic checking needs one-time technical setup (connection details from your Google Ads/MCC admin). You can still save your account details now."
+    ? "Automatic checking needs one-time technical setup (connection details from your Google Ads/MCC admin). You can still save your account details now. Live Google Ads reporting is not enabled in this build."
+    : provider === "meta_ads"
+    ? (metaConnectAvailable
+      ? "Connect with Meta for read-only ad reporting (recommended). If you can't use Connect with Meta, a technical helper can add a read-only access token below."
+      : "One-click Meta Connect is not set up on this server yet. A technical helper can add a read-only access token below. Live ad publishing, budget changes, and conversion upload are not enabled.")
+    : provider === "bigquery"
+    ? "BigQuery is an advanced/enterprise scaffold. Live querying is not enabled in this build."
     : "Automatic checking needs one-time access setup from a technical helper. You can still save your account details now.";
 
   return (
@@ -260,107 +460,169 @@ function ProviderWizard({ provider, record, googleConnectAvailable, onBack, onSa
       {msg && <div role="status" className="rounded-xl p-4 border border-emerald-200 bg-emerald-50 text-emerald-900 text-sm">{msg}</div>}
 
       <section className="card p-5 space-y-4">
-        <StepHeader n={1} title="Add your account details" subtitle="Just the basics — you can find these in your Google or Meta account." />
+        <StepHeader n={1} title={provider === "bigquery" ? "Advanced warehouse details (optional scaffold)" : "Add your account details"} subtitle={provider === "bigquery" ? "BigQuery is for advanced/enterprise raw-data analysis. It is not enabled for live querying in this build." : provider === "meta_ads" ? "Add your Meta ad account details — or connect with Meta for read-only reporting." : "Just the basics — or connect and pick from a list where available."} />
         {provider === "ga4" && <Ga4Fields config={config} setCfg={setCfg} busy={!!busy} />}
         {provider === "google_ads" && <GoogleAdsFields config={config} setCfg={setCfg} busy={!!busy} />}
-        {provider === "meta_ads" && <MetaAdsFields config={config} setCfg={setCfg} busy={!!busy} />}
+        {provider === "meta_ads" && <div className="space-y-3">
+          {!hasReadAccess ? <p className="text-sm text-slate-600">Connect with Meta below, then choose an ad account from your list.</p> : <>
+            <p className="text-sm text-slate-600">Choose the ad account whose performance you want to see. NEXUS will check read access automatically.</p>
+            <button type="button" className="btn-secondary" onClick={() => loadMetaAccounts()} disabled={!!busy || dirty}>{busy === "metaAccounts" ? "Loading accounts…" : "Refresh ad accounts"}</button>
+            {metaAccounts?.accounts.length === 0 && <p role="status" className="text-sm text-slate-600">No ad accounts were found for this Meta login. Check that this Facebook user has access to an ad account, then refresh or reconnect.</p>}
+            {metaAccounts?.accounts.map(a => <div key={a.adAccountId} className="rounded-lg border bg-white p-3 flex flex-wrap justify-between items-center gap-3">
+              <div><p className="font-medium">{a.name}</p><p className="text-xs text-slate-500">{a.adAccountId}{a.currency ? ` · ${a.currency}` : ""}</p></div>
+              <button type="button" className="btn-secondary" disabled={!!busy || dirty} onClick={() => selectMetaAccount(a.adAccountId)}>{config.adAccountId === a.adAccountId ? "Selected — check access" : "Use this account"}</button>
+            </div>)}
+            {metaAccounts?.nextCursor && <button type="button" className="btn-secondary" disabled={!!busy || dirty} onClick={() => loadMetaAccounts(metaAccounts.nextCursor!)}>Load more accounts</button>}
+          </>}
+          <details><summary className="cursor-pointer text-sm text-slate-600">Advanced / manual account details</summary><div className="pt-3"><MetaAdsFields config={config} setCfg={setCfg} busy={!!busy} /></div></details>
+        </div>}
+        {provider === "search_console" && <div className="space-y-3">
+          <p className="text-sm text-slate-600">{config.siteUrl ? `Selected site: ${config.siteUrl}` : "Sign in with Google below, then choose a site from your Search Console list. No URL copy/paste needed."}</p>
+          <details><summary className="cursor-pointer text-sm text-slate-600">Advanced / manual site details</summary><div className="pt-3"><SearchConsoleFields config={config} setCfg={setCfg} busy={!!busy} /></div></details>
+        </div>}
+        {provider === "bigquery" && <BigQueryFields config={config} setCfg={setCfg} busy={!!busy} />}
       </section>
 
       <section className="card p-5 space-y-4">
-        <StepHeader n={2} title={provider === "ga4" ? "Connect read access (required for dashboard data)" : "Check the connection (optional)"} subtitle={provider === "ga4" ? "To display Google Analytics metrics in the NEXUS dashboard, NEXUS must have read access to your GA4 reports. Save your property details, then connect read access." : "Save your details first. An automatic check confirms NEXUS can read the right account — it won’t change anything."} />
+        <StepHeader n={2} title={provider === "ga4" ? "Connect read access (required for dashboard data)" : provider === "search_console" ? "Connect read access (optional)" : provider === "meta_ads" ? "Connect Meta (read-only reporting)" : provider === "bigquery" ? "Advanced setup status (not live)" : "Check the connection (optional)"} subtitle={provider === "ga4" ? "To display Google Analytics metrics in NEXUS, read access to your GA4 reports is required. Connect Google and pick your property — no token copy/paste needed." : provider === "search_console" ? "Connect Google to read Search Console search performance for your site. Read-only and optional." : provider === "meta_ads" ? "Connect with Meta to grant read-only access to your ad account performance. NEXUS will not publish ads, change budgets, or upload conversions." : provider === "bigquery" ? "BigQuery is a power/enterprise scaffold only. NEXUS does not run live BigQuery queries in this build." : "Save your details first. An automatic check confirms NEXUS can read the right account — it won’t change anything."} />
+
         {provider === "ga4" && (
           <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-4 space-y-3">
-            {hasReadAccess ? (
-              <div className="space-y-1">
-                <p className="font-medium text-teal-900">Google read access connected</p>
-                <p className="text-sm text-teal-900/90">NEXUS has read access saved for this workspace{record?.hasSecrets?.refreshToken ? " (ongoing access)" : " (temporary access)"}. Save your property details and run “Check read access” to confirm, then GA4 metrics can appear in Dashboard and Analysis.</p>
-              </div>
-            ) : (
-              <div className="space-y-1">
-                <p className="font-medium text-slate-900">Read access is required</p>
-                <p className="text-sm text-slate-700">{helperNeededHint}</p>
-              </div>
-            )}
+            <p className="font-medium text-teal-900">{hasReadAccess ? "Google read access connected" : "Read access is required"}</p>
+            <p className="text-sm text-slate-700">{hasReadAccess ? "NEXUS has read-only access saved. Pick your GA4 property below (recommended) or save property details manually, then check read access." : helperNeededHint}</p>
             <div className="flex flex-wrap gap-3 items-center">
               {googleConnectAvailable ? (
-                <button type="button" className="btn-primary" onClick={connectGoogle} disabled={!!busy || dirty}>
-                  {busy === "connect" ? "Opening Google…" : hasReadAccess ? "Reconnect with Google" : "Connect with Google"}
-                </button>
+                <button type="button" className="btn-primary" onClick={() => connectGoogle("ga4")} disabled={!!busy || dirty}>{busy === "connect" ? "Opening Google…" : hasReadAccess ? "Reconnect with Google" : "Connect with Google"}</button>
               ) : (
-                <div className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                  One-click Google Connect is not set up on this server yet. A one-time platform setup is needed to enable it. A technical helper can add read access details below in the meantime.
-                </div>
+                <div className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">One-click Google Connect is not set up on this server yet. A one-time platform setup is needed. You can use Advanced/manual read access details below.</div>
               )}
+              {hasReadAccess && <button type="button" className="btn-secondary" onClick={loadGa4Properties} disabled={!!busy || dirty}>{busy === "ga4props" ? "Loading properties…" : "Pick your GA4 property"}</button>}
               {dirty && <span className="text-sm text-amber-800">Save your changes before connecting.</span>}
             </div>
+            {ga4Props?.accounts && (
+              <div className="space-y-3 border-t border-teal-200 pt-3">
+                <p className="text-sm font-medium text-slate-900">Select a Google Analytics property</p>
+                {ga4Props.accounts.map((a: any) => (
+                  <div key={a.accountId || a.displayName} className="space-y-2">
+                    <p className="text-xs uppercase tracking-wide text-slate-500">{a.displayName || "Google Analytics account"}</p>
+                    {a.properties?.map((p: any) => (
+                      <div key={p.propertyId} className="rounded-lg border bg-white p-3 text-sm flex flex-col md:flex-row md:items-center md:justify-between gap-2">
+                        <div><div className="font-medium">{p.displayName || `Property ${p.propertyId}`}</div><div className="text-xs text-slate-500">Property {p.propertyId}{p.measurementId ? ` • ${p.measurementId}` : ""}{p.propertyType ? ` • ${p.propertyType}` : ""}</div></div>
+                        <button type="button" className="btn-secondary text-xs" disabled={!!busy} onClick={() => selectGa4Property(p.propertyId, p.measurementId || undefined, p.displayName, a.displayName)}>{busy === "selectga4" ? "Saving…" : "Use this property"}</button>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            )}
             <p className="text-xs text-slate-600">Google sign-in gives NEXUS read-only access to your Google Analytics reports. NEXUS does not change your Google account, ads, or website.</p>
           </div>
         )}
-        {provider !== "ga4" && (
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700 space-y-2">
-            <p>{helperNeededHint}</p>
-          </div>
-        )}
-        <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700 space-y-2">
-          <button type="button" className="text-teal-700 underline font-medium" onClick={() => setShowHelper((v) => !v)}>
-            {showHelper ? "Hide technical helper setup" : provider === "ga4" ? "Advanced: manual read access details (technical helper)" : "I have a technical helper / connection details"}
-          </button>
-        </div>
-        {showHelper && <HelperSection provider={provider} config={config} setCfg={setCfg} secrets={secrets} setSec={setSec} clearSecrets={clearSecrets} toggleClear={toggleClear} hasSecrets={record?.hasSecrets || {}} busy={!!busy} googleConnectAvailable={googleConnectAvailable} />}
-        {!dirty && record?.verification && <VerificationResult verification={record.verification} friendly={friendlyVerifyMessage(provider, record.verification.message, record)} />}
-      </section>
 
-      <section className="card p-5 space-y-4">
-        <StepHeader n={3} title="Choose what to track" subtitle="Tell NEXUS which results matter. We’ve suggested common choices — you can change them anytime." />
-        <MappingFields provider={provider} mapping={mapping} setMapping={(next) => { setMapping(next); markDirty(); }} busy={!!busy} />
-        <p className="text-xs text-slate-500">This saves your choices only. It does not send events or change your Google/Meta setup.</p>
-      </section>
-
-      <div className="flex flex-wrap gap-3 items-center">
-        <button className="btn-primary" onClick={save} disabled={!!busy}>{busy === "save" ? "Saving…" : "Save details"}</button>
-        <button className="btn-secondary" onClick={verify} disabled={!!busy || dirty || !record?.revision}>{busy === "verify" ? "Checking…" : provider === "ga4" ? "Check read access" : "Check connection"}</button>
-        {dirty && <span className="text-sm text-amber-800">Save your changes before checking.</span>}
-      </div>
-
-      <section className="card p-5 space-y-4">
-        <StepHeader n={4} title="Test a result (safe preview)" subtitle="This is a practice check inside NEXUS only — nothing is sent to Google or Meta." />
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div>
-            <label className="label" htmlFor="event-source">Result to test</label>
-            <select id="event-source" className="input" value={event.sourceEvent} onChange={(e) => setEvent((v) => ({ ...v, sourceEvent: e.target.value }))}>
-              <option value="lead_created">New lead/customer</option>
-              <option value="qualified">Qualified lead</option>
-              <option value="purchase">Purchase</option>
-            </select>
-          </div>
-          <div>
-            <label className="label" htmlFor="event-id">Test reference (no personal data)</label>
-            <input id="event-id" className="input" value={event.eventId} onChange={(e) => setEvent((v) => ({ ...v, eventId: e.target.value }))} />
-          </div>
-          <div>
-            <label className="label" htmlFor="event-value">Value (for purchases)</label>
-            <input id="event-value" type="number" min="0" step="any" className="input" value={event.value} onChange={(e) => setEvent((v) => ({ ...v, value: e.target.value }))} placeholder="e.g. 49.99" />
-          </div>
-          <div>
-            <label className="label" htmlFor="event-currency">Currency</label>
-            <input id="event-currency" maxLength={3} className="input" placeholder="e.g. USD, EUR" value={event.currency} onChange={(e) => setEvent((v) => ({ ...v, currency: e.target.value.toUpperCase() }))} />
-          </div>
-        </div>
-        <label className="flex gap-2 text-sm items-start"><input type="checkbox" className="mt-0.5" checked={event.consentGranted} onChange={(e) => setEvent((v) => ({ ...v, consentGranted: e.target.checked }))} /><span>Customer gave permission for this kind of tracking (required before sending real events)</span></label>
-        <button className="btn-secondary" disabled={!!busy || dirty || !record?.revision} onClick={test}>{busy === "preview" ? "Checking…" : "Run safe preview"}</button>
-        {preview && (
-          <div role="status" className="rounded-xl border p-4 bg-slate-50 space-y-3 text-sm">
-            <p className="font-medium">{preview.valid ? "Preview looks good" : "A few things need attention"} <span className="font-normal text-slate-600">— nothing was sent.</span></p>
-            <p>{preview.message}</p>
-            {Array.isArray(preview.issues) && preview.issues.length > 0 && <ul className="list-disc pl-5 text-rose-800 space-y-1">{preview.issues.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul>}
-            {Array.isArray(preview.remainingRequirements) && preview.remainingRequirements.length > 0 && (
-              <details><summary className="cursor-pointer font-medium text-slate-800">What’s still needed for real tracking</summary>
-                <ul className="list-disc pl-5 mt-2 space-y-1 text-slate-700">{preview.remainingRequirements.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul>
-              </details>
+        {provider === "search_console" && (
+          <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-4 space-y-3">
+            <p className="font-medium text-sky-900">{hasReadAccess ? "Google read access connected" : "Optional: connect Search Console"}</p>
+            <p className="text-sm text-slate-700">Search Console shows Google Search queries, clicks, impressions, CTR, and average position. It is read-only, optional, and data may be delayed. It is different from GA4 session data.</p>
+            <div className="flex flex-wrap gap-3 items-center">
+              {googleConnectAvailable ? (
+                <button type="button" className="btn-primary" onClick={() => connectGoogle("search_console")} disabled={!!busy || dirty}>{busy === "connect" ? "Opening Google…" : hasReadAccess ? "Reconnect with Google" : "Connect Search Console"}</button>
+              ) : (
+                <div className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">One-click Google Connect is not set up on this server yet. A technical helper can add read access details below.</div>
+              )}
+              {hasReadAccess && <button type="button" className="btn-secondary" onClick={loadScSites} disabled={!!busy || dirty}>{busy === "scsites" ? "Loading sites…" : "Pick your site"}</button>}
+              {dirty && <span className="text-sm text-amber-800">Save your changes before connecting.</span>}
+            </div>
+            {scSites?.sites?.length === 0 && <p role="status" className="text-sm text-slate-700">No accessible Search Console sites were found for this Google account. Add and verify your website in Google Search Console, or sign in with an account that already has site access. GA4 access alone does not grant Search Console access.</p>}
+            {scSites?.sites && (
+              <div className="space-y-2 border-t border-sky-200 pt-3">
+                <p className="text-sm font-medium text-slate-900">Select a Search Console site</p>
+                {scSites.sites.map((s: any) => (
+                  <div key={s.siteUrl} className="rounded-lg border bg-white p-3 text-sm flex flex-col md:flex-row md:items-center md:justify-between gap-2">
+                    <div><div className="font-medium break-all">{s.siteUrl}</div><div className="text-xs text-slate-500">{s.permissionLevel || "Access"}</div></div>
+                    <button type="button" className="btn-secondary text-xs" disabled={!!busy} onClick={() => selectScSite(s.siteUrl)}>{busy === "selectsc" ? "Saving…" : "Use this site"}</button>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         )}
+
+        {provider === "meta_ads" && (
+          <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4 space-y-3">
+            <p className="font-medium text-blue-900">{hasReadAccess ? "Meta read access connected" : "Connect Meta for read-only ad reporting"}</p>
+            <p className="text-sm text-slate-700">{hasReadAccess ? "Meta sign-in is complete. Choose your ad account above to finish connecting reporting." : "Connect with Meta to let NEXUS read your ad account performance (spend, clicks, impressions, campaigns). NEXUS will not publish ads, change budgets, or send conversions."}</p>
+            <div className="flex flex-wrap gap-3 items-center">
+              {metaConnectAvailable ? (
+                <button type="button" className="btn-primary" onClick={connectMeta} disabled={!!busy || dirty}>{busy === "connectMeta" ? "Opening Meta…" : hasReadAccess ? "Reconnect with Meta" : "Connect with Meta"}</button>
+              ) : (
+                <div className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">One-click Meta Connect is not set up on this server yet. A one-time platform setup is needed (Meta app credentials and redirect URI). You can use Advanced/manual read access details below.</div>
+              )}
+              {dirty && <span className="text-sm text-amber-800">Save your changes before connecting.</span>}
+            </div>
+            <p className="text-xs text-slate-600">Read-only access only. Live ad publishing, budget changes, and Conversions API uploads are not enabled by this connection.</p>
+          </div>
+        )}
+
+        {provider === "bigquery" && (
+          <div className="rounded-xl border border-slate-300 bg-slate-50 p-4 space-y-2 text-sm text-slate-700">
+            <p className="font-medium text-slate-900">Advanced/enterprise scaffold — not live</p>
+            <p>BigQuery can be used for raw/unsampled warehouse analysis when GA4 BigQuery export is configured in your GCP project. <b>NEXUS does not run live BigQuery queries in this build.</b> Normal users should use GA4 and Search Console reporting instead.</p>
+            <ul className="list-disc pl-5 space-y-1 text-slate-600"><li>Requires GA4 BigQuery export + GCP billing/permissions.</li><li>Requires secure service-account/warehouse access strategy.</li><li>Should have cost controls and read-only query governance before enabling.</li></ul>
+          </div>
+        )}
+
+        {provider !== "ga4" && provider !== "search_console" && provider !== "bigquery" && provider !== "meta_ads" && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700 space-y-2"><p>{helperNeededHint}</p></div>
+        )}
+
+        {provider !== "bigquery" && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700 space-y-2">
+            <button type="button" className="text-teal-700 underline font-medium" onClick={() => setShowHelper((v) => !v)}>
+              {showHelper ? "Hide technical helper setup" : (provider === "ga4" || provider === "search_console") ? "Advanced: manual read access details (technical helper)" : "I have a technical helper / connection details"}
+            </button>
+          </div>
+        )}
+        {showHelper && provider !== "bigquery" && <HelperSection provider={provider} config={config} setCfg={setCfg} secrets={secrets} setSec={setSec} clearSecrets={clearSecrets} toggleClear={toggleClear} hasSecrets={record?.hasSecrets || {}} busy={!!busy} googleConnectAvailable={googleConnectAvailable} />}
+        {!dirty && record?.verification && <VerificationResult verification={record.verification} friendly={friendlyVerifyMessage(provider, record.verification.message, record)} />}
       </section>
+
+      {["ga4", "google_ads", "meta_ads"].includes(provider) && (
+        <section className="card p-5 space-y-4">
+          <StepHeader n={3} title="Choose what to track" subtitle="Tell NEXUS which results matter. We’ve suggested common choices — you can change them anytime." />
+          <MappingFields provider={provider as any} mapping={mapping} setMapping={(next) => { setMapping(next); markDirty(); }} busy={!!busy} />
+          <p className="text-xs text-slate-500">This saves your choices only. It does not send events or change your Google/Meta setup.</p>
+        </section>
+      )}
+
+      <div className="flex flex-wrap gap-3 items-center">
+        <button className="btn-primary" onClick={save} disabled={!!busy}>{busy === "save" ? "Saving…" : "Save details"}</button>
+        <button className="btn-secondary" onClick={verify} disabled={!!busy || dirty || !record?.revision || (provider === "meta_ads" && !record?.config?.adAccountId) || (provider === "search_console" && !record?.config?.siteUrl)}>{busy === "verify" ? "Checking…" : provider === "ga4" || provider === "search_console" || provider === "meta_ads" ? "Check read access" : provider === "bigquery" ? "Check scaffold" : "Check connection"}</button>
+        {dirty && <span className="text-sm text-amber-800">Save your changes before checking.</span>}
+      </div>
+
+      {["ga4", "google_ads", "meta_ads"].includes(provider) && (
+        <section className="card p-5 space-y-4">
+          <StepHeader n={4} title="Test a result (safe preview)" subtitle="This is a practice check inside NEXUS only — nothing is sent to Google or Meta." />
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div><label className="label" htmlFor="event-source">Result to test</label><select id="event-source" className="input" value={event.sourceEvent} onChange={(e) => setEvent((v) => ({ ...v, sourceEvent: e.target.value }))}><option value="lead_created">New lead/customer</option><option value="qualified">Qualified lead</option><option value="purchase">Purchase</option></select></div>
+            <div><label className="label" htmlFor="event-id">Test reference (no personal data)</label><input id="event-id" className="input" value={event.eventId} onChange={(e) => setEvent((v) => ({ ...v, eventId: e.target.value }))} /></div>
+            <div><label className="label" htmlFor="event-value">Value (for purchases)</label><input id="event-value" type="number" min="0" step="any" className="input" value={event.value} onChange={(e) => setEvent((v) => ({ ...v, value: e.target.value }))} placeholder="e.g. 49.99" /></div>
+            <div><label className="label" htmlFor="event-currency">Currency</label><input id="event-currency" maxLength={3} className="input" placeholder="e.g. USD, EUR" value={event.currency} onChange={(e) => setEvent((v) => ({ ...v, currency: e.target.value.toUpperCase() }))} /></div>
+          </div>
+          <label className="flex gap-2 text-sm items-start"><input type="checkbox" className="mt-0.5" checked={event.consentGranted} onChange={(e) => setEvent((v) => ({ ...v, consentGranted: e.target.checked }))} /><span>Customer gave permission for this kind of tracking (required before sending real events)</span></label>
+          <button className="btn-secondary" disabled={!!busy || dirty || !record?.revision} onClick={test}>{busy === "preview" ? "Checking…" : "Run safe preview"}</button>
+          {preview && (
+            <div role="status" className="rounded-xl border p-4 bg-slate-50 space-y-3 text-sm">
+              <p className="font-medium">{preview.valid ? "Preview looks good" : "A few things need attention"} <span className="font-normal text-slate-600">— nothing was sent.</span></p>
+              <p>{preview.message}</p>
+              {Array.isArray(preview.issues) && preview.issues.length > 0 && <ul className="list-disc pl-5 text-rose-800 space-y-1">{preview.issues.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul>}
+              {Array.isArray(preview.remainingRequirements) && preview.remainingRequirements.length > 0 && (
+                <details><summary className="cursor-pointer font-medium text-slate-800">What’s still needed for real tracking</summary><ul className="list-disc pl-5 mt-2 space-y-1 text-slate-700">{preview.remainingRequirements.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul></details>
+              )}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }
@@ -452,13 +714,49 @@ function MetaAdsFields({ config, setCfg, busy }: { config: Record<string, string
   );
 }
 
+function SearchConsoleFields({ config, setCfg, busy }: { config: Record<string, string>; setCfg: (k: string, v: string) => void; busy: boolean }) {
+  return (
+    <div className="space-y-4">
+      <div className="grid md:grid-cols-2 gap-4">
+        <Field id="sc-siteUrl" label="Search Console site" hint="Your website URL or domain property (e.g. https://example.com/ or sc-domain:example.com). You can also pick it after connecting Google." value={config.siteUrl || ""} onChange={(v) => setCfg("siteUrl", v)} placeholder="e.g. https://example.com/" busy={busy} />
+      </div>
+      <Help title="Where do I find this?">
+        <ol className="list-decimal pl-5 space-y-1">
+          <li>Open <a className="text-teal-700 underline" href="https://search.google.com/search-console" target="_blank" rel="noopener noreferrer">Google Search Console</a>.</li>
+          <li>Select the property for your website. The site URL is shown in the property selector.</li>
+        </ol>
+        <p>Search Console data is read-only, may be delayed, and shows Google Search performance (queries, clicks, impressions, CTR, position). It is not the same as GA4 sessions.</p>
+      </Help>
+    </div>
+  );
+}
+
+function BigQueryFields({ config, setCfg, busy }: { config: Record<string, string>; setCfg: (k: string, v: string) => void; busy: boolean }) {
+  return (
+    <div className="space-y-4">
+      <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+        <p className="font-medium">Advanced/enterprise scaffold — not live</p>
+        <p className="mt-1">BigQuery is for raw/unsampled warehouse analysis. NEXUS does not run live BigQuery queries in this build. Normal users should use GA4 and Search Console.</p>
+      </div>
+      <div className="grid md:grid-cols-2 gap-4">
+        <Field id="bq-projectId" label="GCP project ID (optional)" hint="Only for advanced warehouse planning." value={config.projectId || ""} onChange={(v) => setCfg("projectId", v)} placeholder="e.g. my-gcp-project" busy={busy} />
+        <Field id="bq-dataset" label="Dataset (optional)" hint="BigQuery dataset containing GA4 export tables." value={config.dataset || ""} onChange={(v) => setCfg("dataset", v)} placeholder="e.g. analytics_123456" busy={busy} />
+      </div>
+    </div>
+  );
+}
+
 function HelperSection({ provider, config, setCfg, secrets, setSec, clearSecrets, toggleClear, hasSecrets, busy, googleConnectAvailable }: { provider: Provider; config: Record<string, string>; setCfg: (k: string, v: string) => void; secrets: Record<string, string>; setSec: (k: string, v: string) => void; clearSecrets: string[]; toggleClear: (k: string, on: boolean) => void; hasSecrets: Record<string, boolean>; busy: boolean; googleConnectAvailable?: boolean | null }) {
   const secretFields: Array<{ key: string; label: string; hint: string }> =
     provider === "ga4" ? [
-      { key: "accessToken", label: "Google access token (temporary)", hint: "Temporary read-only access to Google Analytics reports. Expires quickly; for ongoing dashboard data a helper should also add sign-in details below." },
+      { key: "accessToken", label: "Google access token (temporary)", hint: "Temporary read-only access to Google Analytics reports. Expires quickly; for ongoing dashboard data use Connect with Google or add refresh details below." },
       { key: "refreshToken", label: "Google sign-in refresh token (for ongoing access)", hint: "Allows NEXUS to keep read access to GA4 reports so dashboard data stays available. Keep it private." },
       { key: "clientSecret", label: "Google sign-in client secret", hint: "Used with the sign-in setup to maintain read access to GA4 reports." },
       { key: "apiSecret", label: "Measurement secret (optional, for future server events)", hint: "Only needed for advanced server-side tracking later. Not used or checked now." },
+    ] : provider === "search_console" ? [
+      { key: "accessToken", label: "Google access token (temporary)", hint: "Temporary read-only access to Search Console. Expires quickly." },
+      { key: "refreshToken", label: "Google sign-in refresh token (for ongoing access)", hint: "Allows NEXUS to keep read access to Search Console. Keep it private." },
+      { key: "clientSecret", label: "Google sign-in client secret", hint: "Used with sign-in setup to maintain read access to Search Console." },
     ] : provider === "google_ads" ? [
       { key: "developerToken", label: "Google Ads developer token", hint: "Provided by the Google Ads/MCC admin (API access)." },
       { key: "clientSecret", label: "Google sign-in client secret", hint: "From the Google Cloud sign-in setup used for this account." },
@@ -468,19 +766,25 @@ function HelperSection({ provider, config, setCfg, secrets, setSec, clearSecrets
       { key: "conversionsToken", label: "Conversions access token (optional)", hint: "Only needed to check a dataset/pixel for future conversion setup." },
     ];
 
+  if (provider === "bigquery") return <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">BigQuery is an advanced scaffold. No live connection or secret is required in this build.</div>;
   return (
     <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4 space-y-4">
       <div className="text-sm text-amber-950 space-y-1">
-        <p className="font-medium">{provider === "ga4" ? "Advanced read access details (technical helper)" : "For a technical helper (one-time, optional)"}</p>
-        <p>{provider === "ga4"
+        <p className="font-medium">{(provider === "ga4" || provider === "search_console") ? "Advanced read access details (technical helper)" : "For a technical helper (one-time, optional)"}</p>
+        <p>{(provider === "ga4" || provider === "search_console")
           ? (googleConnectAvailable
-            ? "If you can’t use Connect with Google, a technical helper can add read access details here. Read access to GA4 reports is required for dashboard metrics. Details are saved securely and never shown back in full."
-            : "Read access to your Google Analytics reports is required for GA4 metrics to appear in the NEXUS dashboard. A technical helper can provide temporary access (token) or ongoing access (sign-in details). These are saved securely and never shown back in full.")
+            ? "If you can’t use Connect with Google, a technical helper can add read access details here. Details are saved securely and never shown back in full."
+            : "A technical helper can provide temporary access (token) or ongoing access (sign-in details). These are saved securely and never shown back in full.")
           : "These details enable automatic connection checks. They are saved securely and never shown back in full. Most users don’t need to fill this in — you can skip it and save your account details above."}</p>
       </div>
       {provider === "ga4" && (
         <div className="grid md:grid-cols-2 gap-4">
           <Field id="ga4-clientId" label="Google sign-in client ID (for ongoing access)" hint="From the Google sign-in setup used to grant read access to Analytics reports." value={config.clientId || ""} onChange={(v) => setCfg("clientId", v)} busy={busy} />
+        </div>
+      )}
+      {provider === "search_console" && (
+        <div className="grid md:grid-cols-2 gap-4">
+          <Field id="sc-clientId" label="Google sign-in client ID (for ongoing access)" hint="Optional if using platform Google Connect." value={config.clientId || ""} onChange={(v) => setCfg("clientId", v)} busy={busy} />
         </div>
       )}
       {provider === "google_ads" && (
@@ -546,7 +850,9 @@ function MappingFields({ provider, mapping, setMapping, busy }: { provider: Prov
 function friendlyVerifyMessage(provider: Provider, message: string, record?: { hasSecrets?: Record<string, boolean> }) {
   const hasAnySecret = record?.hasSecrets && Object.values(record.hasSecrets).some(Boolean);
   if (!hasAnySecret) {
-    if (provider === "ga4") return "Your details are saved, but read access is required to show Google Analytics data in the NEXUS dashboard. A technical helper needs to add read access details below.";
+    if (provider === "ga4") return "Your details are saved, but read access is required to show Google Analytics data in the NEXUS dashboard. Connect with Google or add read access details below.";
+    if (provider === "search_console") return "Your details are saved. To check Search Console access, connect with Google or add read access details below.";
+    if (provider === "bigquery") return "BigQuery scaffold saved. Live querying is not enabled in this build.";
     return "Your details are saved. To run an automatic connection check, a technical helper can add connection details in the optional helper section above. This doesn’t stop you from using the saved details.";
   }
   return message;

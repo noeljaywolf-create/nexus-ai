@@ -2,6 +2,7 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { api, formatDate, formatMoney } from "@/lib/api";
+import { formatAnalyticsDimension, formatAnalyticsMetric } from "@/lib/analytics-format";
 
 function Card({ title, value, hint, tone = "slate" }: { title: string; value: any; hint?: string; tone?: string }) {
   const tones: any = { slate: "bg-white", teal: "bg-teal-50 border-teal-100", emerald: "bg-emerald-50 border-emerald-100", amber: "bg-amber-50 border-amber-100", rose: "bg-rose-50 border-rose-100" };
@@ -30,15 +31,16 @@ export default function AnalysisPage() {
   const [orders, setOrders] = useState<any>({ orders: [], total: 0 });
   const [conversations, setConversations] = useState<any>({ conversations: [], total: 0 });
   const [attention, setAttention] = useState<any>(null);
+  const [metaAds, setMetaAds] = useState<any>(null);
   const [expandedCampaign, setExpandedCampaign] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
 
-  const load = async (d = days) => {
+  const load = async (d = days, refresh = false) => {
     setLoading(true); setErr(null);
     try {
-      const [r, o, p, i, a, ord, conv, att] = await Promise.allSettled([
-        api("/optimization/report"),
+      const [r, o, p, i, a, ord, conv, att, meta] = await Promise.allSettled([
+        api(`/optimization/report?days=${d}&refresh=${refresh}`),
         api(`/campaigns/overview?days=${d}`),
         api("/ads/plans"),
         api("/ads/integrations"),
@@ -46,6 +48,7 @@ export default function AnalysisPage() {
         api("/orders?limit=50"),
         api("/conversations?limit=50"),
         api("/operations/attention?limit=30"),
+        api(`/ads/meta/report?days=${d}`),
       ]);
       if (r.status === "fulfilled") setReport((r.value as any)?.report || r.value);
       if (o.status === "fulfilled") setOverview((o.value as any)?.overview || o.value);
@@ -55,7 +58,8 @@ export default function AnalysisPage() {
       if (ord.status === "fulfilled") setOrders(ord.value);
       if (conv.status === "fulfilled") setConversations(conv.value);
       if (att.status === "fulfilled") setAttention((att.value as any)?.attention || att.value);
-      const failed = [r, o, p, i, a, ord, conv, att].filter((x) => x.status === "rejected").length;
+      if (meta.status === "fulfilled") setMetaAds((meta.value as any)?.metaAds || meta.value);
+      const failed = [r, o, p, i, a, ord, conv, att, meta].filter((x) => x.status === "rejected").length;
       if (failed) setErr(`Some data sources could not load (${failed}). Showing available data.`);
     } catch (e: any) {
       setErr(e.message || "Failed to load analysis");
@@ -127,11 +131,12 @@ export default function AnalysisPage() {
         <div className="flex flex-wrap gap-2 items-center">
           <label className="text-sm text-slate-600">Period:</label>
           <select className="input py-1.5 text-sm w-28" value={days} onChange={(e) => setDays(Number(e.target.value))}>
+            <option value={1}>Today</option>
             <option value={7}>7 days</option>
             <option value={30}>30 days</option>
             <option value={90}>90 days</option>
           </select>
-          <button className="btn-secondary" onClick={() => load(days)}>Refresh</button>
+          <button className="btn-secondary" disabled={loading} onClick={() => load(days, true)}>Refresh</button>
           <button className="btn-secondary" onClick={exportCsv} disabled={loading}>Export CSV</button>
           <Link href="/ads" className="btn-secondary">Ads</Link>
           <Link href="/ads/configuration" className="btn-secondary">Connect analytics & ads</Link>
@@ -295,6 +300,8 @@ export default function AnalysisPage() {
       </div>
 
       <Ga4Section ga4={report?.ga4} days={days} />
+      <SearchConsoleSection sc={report?.searchConsole} days={days} />
+      <MetaAdsSection meta={metaAds} days={days} />
 
       <section className="card p-4 text-sm text-slate-600 bg-slate-50/60">
         <b>About this analysis (international):</b> Metrics shown are based on data captured in your NEXUS workspace (campaigns/leads/conversions, tracked events, conversations, and orders) and, when connected with read access, Google Analytics (GA4) report metrics for the connected property. AI containment and response times are indicative metrics derived from tracked messages (last 30 days). Attributed campaign values are event-based cents; order revenue is shown by order currency for multi-market clarity. Live Meta/Google Ads spend, clicks/impressions, and platform-side conversion sync require separate provider integrations. Actions affecting spend or publishing remain approval-gated by policy.
@@ -305,22 +312,20 @@ export default function AnalysisPage() {
 
 function ga4Num(v: any) { const n = Number(v); return Number.isFinite(n) ? n : 0; }
 function ga4Fmt(v: any, type?: string) {
-  const n = ga4Num(v);
-  if (type === "percent" || (typeof v === "string" && v.includes(".") && n > 0 && n <= 1 && String(v).length < 8)) return `${Math.round(n * 1000) / 10}%`;
-  if (Math.abs(n) >= 1000 && Number.isInteger(n)) return n.toLocaleString();
-  if (!Number.isInteger(n)) return (Math.round(n * 100) / 100).toLocaleString();
-  return n.toLocaleString();
+  return formatAnalyticsMetric(v, type === "percent");
 }
 function Ga4Table({ title, report, max = 20 }: { title: string; report: any; max?: number }) {
+  const [shown, setShown] = useState(max);
   if (!report) return <div className="text-sm text-slate-500">No data available.</div>;
   const dims = (report.dimensionHeaders || []).map((h: any) => h.name);
   const mets = (report.metricHeaders || []).map((h: any) => h.name);
-  const rows = (report.rows || []).slice(0, max);
+  const rows = (report.rows || []).slice(0, shown);
   if (rows.length === 0) return <div className="text-sm text-slate-500">No rows for this period.</div>;
   return (
     <div className="overflow-auto">
       <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr>{[...dims, ...mets].map((h: string) => <th key={h} className="p-2 whitespace-nowrap">{h}</th>)}</tr></thead>
-        <tbody>{rows.map((r: any, i: number) => <tr key={i} className="border-t">{[...dims, ...mets].map((h: string) => <td key={h} className="p-2 align-top break-all max-w-[260px]">{ga4Fmt(r[h])}</td>)}</tr>)}</tbody></table>
+        <tbody>{rows.map((r: any, i: number) => <tr key={i} className="border-t">{[...dims, ...mets].map((h: string) => <td key={h} className="p-2 align-top break-all max-w-[260px]">{dims.includes(h) ? formatAnalyticsDimension(h, r[h]) : ga4Fmt(r[h], h === "engagementRate" ? "percent" : undefined)}</td>)}</tr>)}</tbody></table>
+      {(report.rows || []).length > rows.length && <button type="button" className="btn-secondary text-xs mt-2" onClick={() => setShown(n => n + max)}>Show more rows</button>}
       {report.rowCount > rows.length && <div className="text-xs text-slate-500 mt-1">Showing {rows.length} of {report.rowCount} rows.</div>}
     </div>
   );
@@ -345,13 +350,24 @@ function Ga4Section({ ga4, days }: { ga4: any; days: number }) {
     ["Page/screen views", ov.screenPageViews, prev.screenPageViews], ["Views per session", ov.screenPageViewsPerSession, prev.screenPageViewsPerSession], ["Event count", ov.eventCount, prev.eventCount],
     ["Conversions", ov.conversions, prev.conversions], ["Total revenue", ov.totalRevenue, prev.totalRevenue],
   ];
-  const tables: Array<[string, string]> = [["Daily trend", "daily"], ["Events", "events"], ["Pages", "pages"], ["Traffic channels", "channels"], ["Traffic sources / medium", "sources"], ["Countries", "countries"], ["Devices", "devices"], ["Landing pages", "landingPages"]];
+  const tables: Array<[string, string]> = [
+    ["Daily trend", "daily"], ["Traffic channels", "channels"], ["Traffic sources / medium", "sources"],
+    ["Google traffic summary (from GA4 sources)", "googleTrafficSummaryReport"],
+    ["First-user acquisition", "firstUserAcquisition"], ["Campaigns", "campaigns"], ["Google Ads campaigns (linked GA4)", "googleAdsCampaigns"],
+    ["Landing pages", "landingPages"], ["Landing page + source/medium", "landingPageSourceMedium"],
+    ["Events", "events"], ["Pages", "pages"], ["Countries", "countries"], ["Devices", "devices"],
+  ];
+  const googleTrafficRows = Array.isArray(ga4.reports?.googleTrafficSummary?.rows) ? ga4.reports.googleTrafficSummary.rows : [];
+  const googleTrafficReport = googleTrafficRows.length ? { dimensionHeaders: [{name:"sessionSource"},{name:"sessionMedium"}], metricHeaders: [{name:"totalUsers"},{name:"sessions"},{name:"conversions"},{name:"totalRevenue"}], rows: googleTrafficRows, rowCount: googleTrafficRows.length } : null;
+  const reportsForRender = { ...(ga4.reports || {}), googleTrafficSummaryReport: googleTrafficReport };
   return (
     <section className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold">Google Analytics (GA4) metrics</h2>
-          <p className="text-sm text-slate-500 mt-1">Live report data from your connected GA4 property (read-only). Property {ga4.propertyId} • {ga4.measurementId} • last {ga4.periodDays || days} days{ga4.fetchedAt ? ` • fetched ${new Date(ga4.fetchedAt).toLocaleString()}` : ""}</p>
+          <p className="text-sm text-slate-500 mt-1">Processed GA4 reports (read-only). Property {ga4.propertyId} • {ga4.measurementId} • {ga4.periodDays === 1 ? "Today" : `last ${ga4.periodDays || days} days, including today`}{ga4.fetchedAt ? ` • fetched ${new Date(ga4.fetchedAt).toLocaleString()}` : ""}{ga4.cached ? " • cached up to 5 minutes" : ""}</p>
+          <p className="text-xs text-slate-500 mt-2">Refresh fetches the latest reports available from Google, not unprocessed visits. GA4 standard reports can take 24–48 hours to settle. Dates use the GA4 property’s timezone. NEXUS reads your tracking data; it does not install or repair your website tag.</p>
+          {ga4.latestReportedDate && <p className="text-xs text-slate-500 mt-1">Newest day returned by Google: {formatAnalyticsDimension("date", ga4.latestReportedDate)}. Breakdown tables show top rows, not a complete raw-event export.</p>}
         </div>
         <Link href="/ads/configuration" className="btn-secondary text-sm">Manage GA4 connection</Link>
       </div>
@@ -363,10 +379,11 @@ function Ga4Section({ ga4, days }: { ga4: any; days: number }) {
           return <div key={label} className="card p-4"><div className="text-sm text-slate-600">{label}</div><div className="text-xl font-semibold mt-1">{ga4Fmt(val, type)}</div>{delta != null && <div className={`text-xs mt-1 ${delta >= 0 ? "text-emerald-700" : "text-rose-700"}`}>{delta >= 0 ? "▲" : "▼"} {Math.abs(delta)}% vs previous period</div>}</div>;
         })}
       </div>
+      {ga4.reports?.googleTrafficSummary?.note && <div className="text-xs text-slate-500">{ga4.reports.googleTrafficSummary.note}</div>}
       {tables.map(([title, key]) => (
         <section key={key} className="card p-5 space-y-3">
           <h3 className="font-semibold">{title}</h3>
-          <Ga4Table title={title} report={ga4.reports?.[key]} max={key === "daily" ? 31 : 25} />
+          <Ga4Table title={title} report={reportsForRender?.[key]} max={key === "daily" ? 31 : 25} />
         </section>
       ))}
       {ga4.available && (
@@ -383,6 +400,93 @@ function Ga4Section({ ga4, days }: { ga4: any; days: number }) {
           </details>
         </section>
       )}
+    </section>
+  );
+}
+function SearchConsoleSection({ sc, days }: { sc: any; days: number }) {
+  if (!sc) return null;
+  if (!sc.connected || !sc.reportingAvailable) {
+    return (
+      <section className="card p-5 space-y-3 border-slate-200 bg-slate-50/40">
+        <div className="flex items-center justify-between gap-3 flex-wrap"><h2 className="text-lg font-semibold">Google Search Console (optional)</h2><Link href="/ads/configuration" className="btn-secondary text-sm">Connect Search Console</Link></div>
+        <p className="text-sm text-slate-700">{sc.message || "Search Console is not connected."}</p>
+        <p className="text-xs text-slate-500">Read-only. Shows Google Search queries, clicks, impressions, CTR, and position. Data may be delayed and is different from GA4 sessions.</p>
+        {Array.isArray(sc.errors) && sc.errors.length > 0 && <ul className="text-xs text-rose-700 list-disc pl-5 space-y-1">{sc.errors.map((e: string, i: number) => <li key={i}>{e}</li>)}</ul>}
+      </section>
+    );
+  }
+  const ov = sc.overview || {};
+  const fmtNum = (v: any) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n).toLocaleString() : "0"; };
+  const fmtPct = (v: any) => { const n = Number(v); return Number.isFinite(n) ? `${Math.round(n * 1000) / 10}%` : "0%"; };
+  const fmtPos = (v: any) => { const n = Number(v); return Number.isFinite(n) ? (Math.round(n * 10) / 10).toLocaleString() : "0"; };
+  const cards = [["Clicks", fmtNum(ov.clicks)], ["Impressions", fmtNum(ov.impressions)], ["CTR", fmtPct(ov.ctr)], ["Avg position", fmtPos(ov.position)]];
+  const tables: Array<[string, string]> = [["Top queries", "queries"], ["Top pages", "pages"], ["Countries", "countries"], ["Devices", "devices"], ["Daily", "daily"]];
+  return (
+    <section className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold">Google Search Console (optional)</h2>
+          <p className="text-sm text-slate-500 mt-1">Read-only Google Search performance for {sc.siteUrl}. Last {sc.periodDays || days} days{sc.startDate ? ` (${sc.startDate} to ${sc.endDate})` : ""}{sc.fetchedAt ? ` • fetched ${new Date(sc.fetchedAt).toLocaleString()}` : ""}{sc.cached ? " • cached" : ""}</p>
+        </div>
+        <Link href="/ads/configuration" className="btn-secondary text-sm">Manage connection</Link>
+      </div>
+      {Array.isArray(sc.errors) && sc.errors.length > 0 && <div className="card p-3 bg-amber-50 text-amber-800 text-sm border-amber-200">Some Search Console reports could not load: {sc.errors.join(" | ")}</div>}
+      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">{cards.map(([label, val]: any) => <div key={label} className="card p-4"><div className="text-sm text-slate-600">{label}</div><div className="text-xl font-semibold mt-1">{val}</div></div>)}</div>
+      {tables.map(([title, key]) => (
+        <section key={key} className="card p-5 space-y-3">
+          <h3 className="font-semibold">{title}</h3>
+          <div className="overflow-auto">
+            {sc.reports?.[key]?.rows?.length ? (
+              <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr>{Object.keys(sc.reports[key].rows[0] || {}).map((h: string) => <th key={h} className="p-2 whitespace-nowrap">{h}</th>)}</tr></thead>
+                <tbody>{sc.reports[key].rows.slice(0, 25).map((r: any, i: number) => <tr key={i} className="border-t">{Object.keys(sc.reports[key].rows[0] || {}).map((h: string) => <td key={h} className="p-2 align-top break-all max-w-[280px]">{h === "ctr" ? fmtPct(r[h]) : h === "position" ? fmtPos(r[h]) : typeof r[h] === "number" ? fmtNum(r[h]) : String(r[h] ?? "")}</td>)}</tr>)}</tbody></table>
+            ) : <div className="text-sm text-slate-500">No data available for this period.</div>}
+          </div>
+        </section>
+      ))}
+      {Array.isArray(sc.notes) && sc.notes.length > 0 && <div className="text-xs text-slate-500">{sc.notes.join(" ")}</div>}
+    </section>
+  );
+}
+function MetaAdsSection({ meta, days }: { meta: any; days: number }) {
+  if (!meta) return null;
+  if (!meta.connected || !meta.reportingAvailable) {
+    return (
+      <section className="card p-5 space-y-3 border-blue-100 bg-blue-50/40">
+        <div className="flex items-center justify-between gap-3 flex-wrap"><h2 className="text-lg font-semibold">Meta Ads (read-only)</h2><Link href="/ads/configuration" className="btn-secondary text-sm">Connect Meta Ads</Link></div>
+        <p className="text-sm text-slate-700">{meta.message || "Meta Ads is not connected."}</p>
+        <p className="text-xs text-slate-500">Read-only performance reporting. NEXUS does not publish ads, change budgets, or upload conversions.</p>
+        {Array.isArray(meta.warnings) && meta.warnings.length > 0 && <ul className="text-xs text-rose-700 list-disc pl-5 space-y-1">{meta.warnings.map((e: string, i: number) => <li key={i}>{e}</li>)}</ul>}
+      </section>
+    );
+  }
+  const ov = meta.reports?.overview || {};
+  const fmtNum = (v: any) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n).toLocaleString() : "0"; };
+  const fmtMoney = (v: any) => { const n = Number(v); return Number.isFinite(n) ? n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "0.00"; };
+  const cur = meta.account?.currency || "";
+  const money = (v: any) => cur ? cur + " " + fmtMoney(v) : fmtMoney(v);
+  const cards = [["Spend", money(ov.spend)], ["Impressions", fmtNum(ov.impressions)], ["Reach", fmtNum(ov.reach)], ["Clicks", fmtNum(ov.clicks)], ["CTR", fmtMoney(ov.ctr) + "%"], ["CPC", money(ov.cpc)], ["Leads", fmtNum(ov.leads)], ["Purchases", fmtNum(ov.purchases)]];
+  const campaigns = Array.isArray(meta.reports?.campaigns) ? meta.reports.campaigns : [];
+  return (
+    <section className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold">Meta Ads (read-only)</h2>
+          <p className="text-sm text-slate-500 mt-1">Read-only ad performance for {meta.account?.name || meta.account?.accountId || "your ad account"}. Last {meta.window?.days || days} days{meta.window?.since ? ` (${meta.window.since} to ${meta.window.until})` : ""}{meta.checkedAt ? ` ? fetched ${new Date(meta.checkedAt).toLocaleString()}` : ""}</p>
+        </div>
+        <Link href="/ads/configuration" className="btn-secondary text-sm">Manage connection</Link>
+      </div>
+      {Array.isArray(meta.warnings) && meta.warnings.length > 0 && <div className="card p-3 bg-amber-50 text-amber-800 text-sm border-amber-200">Some Meta Ads reports could not load: {meta.warnings.join(" | ")}</div>}
+      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">{cards.map(([label, val]: any) => <div key={label} className="card p-4"><div className="text-sm text-slate-600">{label}</div><div className="text-xl font-semibold mt-1">{val}</div></div>)}</div>
+      <section className="card p-5 space-y-3">
+        <h3 className="font-semibold">Campaign performance</h3>
+        <div className="overflow-auto">
+          {campaigns.length ? (
+            <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-2">Campaign</th><th>Spend</th><th>Impr.</th><th>Clicks</th><th>CTR</th><th>CPC</th><th>Leads</th><th>Purchases</th></tr></thead>
+              <tbody>{campaigns.slice(0, 25).map((c: any, i: number) => <tr key={c.campaignId || i} className="border-t"><td className="p-2">{c.campaignName || c.campaignId}</td><td>{fmtMoney(c.spend)}</td><td>{fmtNum(c.impressions)}</td><td>{fmtNum(c.clicks)}</td><td>{fmtMoney(c.ctr)}%</td><td>{fmtMoney(c.cpc)}</td><td>{fmtNum(c.leads)}</td><td>{fmtNum(c.purchases)}</td></tr>)}</tbody></table>
+          ) : <div className="text-sm text-slate-500">No campaign data available for this period.</div>}
+        </div>
+        <p className="text-xs text-slate-500">Read-only data from Meta Marketing API. NEXUS does not change ads, budgets, or targeting.</p>
+      </section>
     </section>
   );
 }

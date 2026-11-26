@@ -1,5 +1,9 @@
 import { pool, withTenantTransaction } from "../../db.js";
 import { recordAudit } from "../audit/audit.service.js";
+import { decideReply } from "../ai/agent.js";
+import { getAiConfigRow, toAgentConfig } from "../ai/ai.service.js";
+import { getInventoryPromptContext } from "../inventory/inventory.service.js";
+import { getActiveLearnedKnowledgeContext } from "../learning/learning.service.js";
 
 interface NormalizedMetaMessage {
   channel: "messenger" | "instagram";
@@ -107,6 +111,42 @@ async function ingestNormalized(msg: NormalizedMetaMessage): Promise<void> {
     if (!ins.rows[0]) return;
 
     await recordAudit({ organizationId, actorUserId: null, action: "channel.message_received", resourceType: "conversation", resourceId: conversationId, metadata: { channel: msg.channel, providerMessageId: msg.messageId } }, client);
-    // Note: AI auto-reply/follow-ups for non-WhatsApp channels require channel-specific send adapters & policy; scaffold records inbound for unified inbox now.
+
+    // AI assist/draft for Meta channels (Messenger/Instagram). No live auto-send unless a real send adapter is configured.
+    try {
+      const conv = await client.query(`SELECT status, automation_paused FROM conversations WHERE id=$1`, [conversationId]);
+      const contact = await client.query(`SELECT name, opt_out, consent_status FROM contacts WHERE id=$1`, [contactId]);
+      const cRow = conv.rows[0]; const ct = contact.rows[0];
+      if (cRow && ct && !ct.opt_out && ct.consent_status !== 'opted_out' && !cRow.automation_paused && cRow.status !== 'handoff') {
+        const configRow = await getAiConfigRow(organizationId, client);
+        const effectiveEnabled = configRow ? configRow.enabled : true;
+        const effectiveAutoReply = configRow ? configRow.auto_reply : true;
+        if (effectiveEnabled) {
+          const config = configRow ? toAgentConfig(configRow) : { provider: 'fallback', model: null, apiKey: null, baseUrl: null, systemPrompt: null, knowledge: null, temperature: 0.3, handoffThreshold: 40 };
+          const orgName = ((await client.query('SELECT name FROM organizations WHERE id=$1', [organizationId])).rows[0]?.name as string | undefined) ?? 'this business';
+          const historyRows = await client.query(`SELECT direction, body FROM (SELECT direction, body, created_at FROM messages WHERE conversation_id=$1 AND body IS NOT NULL AND provider_message_id IS DISTINCT FROM $2 ORDER BY created_at DESC LIMIT 20) recent ORDER BY created_at ASC`, [conversationId, msg.messageId]);
+          const history = historyRows.rows.map((r: any) => ({ role: r.direction === 'inbound' ? 'user' as const : 'assistant' as const, content: String(r.body) }));
+          const inventoryContext = await getInventoryPromptContext(client).catch(() => null);
+          const learnedContext = await getActiveLearnedKnowledgeContext(client).catch(() => null);
+          const combinedContext = [inventoryContext, learnedContext].filter(Boolean).join('\n\n') || null;
+          const decision = await decideReply({ organizationName: orgName, contactName: ct.name ?? null, campaignGoal: null, config, history, latestMessage: msg.text, inventoryContext: combinedContext });
+          const canAutoSendLive = false; // Messenger/IG live send adapter not enabled in this build.
+          const status = effectiveAutoReply && !decision.handoff && canAutoSendLive ? 'queued' : 'draft';
+          await client.query(
+            `INSERT INTO messages (organization_id, conversation_id, direction, sender, provider_message_id, type, body, status, ai_generated, metadata)
+             VALUES ($1,$2,'outbound','ai',NULL,'text',$3,$4,true,$5::jsonb)`,
+            [organizationId, conversationId, decision.reply, status, JSON.stringify({ intent: decision.intent, score: decision.score, qualified: decision.qualified, handoff: decision.handoff, handoffReason: decision.handoffReason, provider: config.provider, autoReply: effectiveAutoReply, channel: msg.channel, autoSendLive: false })]
+          );
+          if (decision.handoff) {
+            await client.query(`UPDATE conversations SET status='handoff', automation_paused=true, automation_revision=automation_revision+1, last_message_at=now(), updated_at=now() WHERE id=$1`, [conversationId]);
+          } else if (status === 'draft') {
+            await client.query(`UPDATE conversations SET status=CASE WHEN status='handoff' THEN 'handoff' ELSE 'pending' END, last_message_at=now(), updated_at=now() WHERE id=$1`, [conversationId]);
+          }
+          await recordAudit({ organizationId, actorUserId: null, action: decision.handoff ? 'ai.handoff' : 'ai.reply_drafted', resourceType: 'conversation', resourceId: conversationId, metadata: { channel: msg.channel, intent: decision.intent, handoff: decision.handoff, provider: config.provider, autoSendLive: false } }, client);
+        }
+      }
+    } catch (e: any) {
+      console.warn(`[meta] AI draft failed for ${msg.channel} ${msg.messageId}:`, e?.message);
+    }
   });
 }

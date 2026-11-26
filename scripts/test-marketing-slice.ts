@@ -2,7 +2,7 @@
  * End-to-end tests for the WhatsApp → AI → marketing → third-party slice.
  *
  * Usage (local DB):
- *   $env:DATABASE_URL='postgresql://postgres@localhost:5432/nexus_ai'
+ *   $env:DATABASE_URL='postgres://postgres:YOUR_TEST_PASSWORD@localhost:5432/nexus_ai_test'
  *   npm run test:marketing-slice
  *
  * Covers:

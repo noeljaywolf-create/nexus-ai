@@ -89,6 +89,26 @@ export async function verifyMarketingAccess(provider:MarketingProvider, config:R
         check('Conversion actions found',config.mappings.every((m:any)=>list.some((r:any)=>String(r.conversionAction?.id)===m.destination && r.conversionAction?.status==='ENABLED')),'One or more conversion action numbers could not be found, accessed, or are not active in the selected account.');
         checks[checks.length-1]!.detail='Mapped conversion actions are readable and active. Actual conversion sending, click matching, and website tracking were not tested.';
       }
+    } else if (provider === 'search_console') {
+      const clientId = (config.clientId || env.GOOGLE_OAUTH_CLIENT_ID || "").trim();
+      const clientSecret = (secrets.clientSecret || env.GOOGLE_OAUTH_CLIENT_SECRET || "").trim();
+      const refreshToken = (secrets.refreshToken || "").trim();
+      const hasRefresh = Boolean(clientId && clientSecret && refreshToken);
+      const hasDirect = Boolean(secrets.accessToken);
+      check('Read-only access details', hasRefresh || hasDirect, 'Connect Google with Search Console permission, or add read-only access details from a technical helper.');
+      let accessToken = secrets.accessToken || '';
+      if (hasRefresh) {
+        const auth=await providerJson('https://oauth2.googleapis.com/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:clientId,client_secret:clientSecret,refresh_token:refreshToken,grant_type:'refresh_token'})});
+        check('Google sign-in connection', typeof auth.access_token==='string' && !!auth.access_token, 'Google did not confirm the saved sign-in details. Reconnect with Google and try again.');
+        accessToken = auth.access_token;
+      }
+      const body = await providerJson('https://www.googleapis.com/webmasters/v3/sites', { headers: { authorization: `Bearer ${accessToken}` } });
+      const sites = (body?.siteEntry ?? []).map((s:any) => s.siteUrl);
+      check('Search Console site access', sites.includes(config.siteUrl), 'The selected Search Console site was not found in this Google account. Select a site you have access to.');
+      checks[checks.length-1]!.detail = 'Search Console read access confirmed for the selected site. This check is read-only and does not change Search Console.';
+    } else if (provider === 'bigquery') {
+      checks.push({ name: 'BigQuery advanced scaffold', ok: true, detail: 'BigQuery is configured as an advanced/enterprise scaffold only. Live BigQuery querying is not enabled in NEXUS by this setup. Configure GA4 BigQuery export and warehouse access separately.' });
+      return { ok: true, checkedAt: new Date().toISOString(), message: 'BigQuery scaffold saved. Live warehouse querying is not enabled by this check.', checks };
     } else {
       check('Read-only access details',Boolean(secrets.accessToken),'Automatic check needs a one-time access token from a technical helper with permission to read this Meta ad account. You can save your account details without this and add it later.');
       const account=await providerJson(`https://graph.facebook.com/${env.WHATSAPP_API_VERSION}/act_${config.adAccountId}?fields=id,account_id,account_status`,{headers:{authorization:`Bearer ${secrets.accessToken}`}});

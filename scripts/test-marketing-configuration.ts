@@ -63,7 +63,7 @@ try {
   const a=await register(), b=await register();
   const call=(method:'GET'|'PUT'|'POST',path:string,payload?:any,headers=a.headers)=>app.inject({method,url:`/api/v1/ads/configuration${path}`,headers,...(payload!==undefined?{payload}:{})});
   assert.equal((await app.inject({method:'GET',url:'/api/v1/ads/configuration'})).statusCode,401);
-  assert.equal((await call('GET','')).json().integrations.length,3);
+   assert.equal((await call('GET','')).json().integrations.length,5);
   const ga={config:{propertyId:'123',measurementId:'G-TEST123',mappings:[{sourceEvent:'purchase',destination:'purchase'}]},secrets:{accessToken:secret,apiSecret:secret}};
   const saved=await call('PUT','/ga4',ga);
   assert.equal(saved.statusCode,200,saved.body);assert.equal(network,0,'Save must make zero provider calls');
