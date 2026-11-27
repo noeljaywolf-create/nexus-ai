@@ -34,6 +34,26 @@ If a saved pgAdmin owner connection is used instead, open the exact migration in
 
 Use a dedicated disposable database. Some suites create organizations and perform cleanup through an owner connection; test failures may interrupt cleanup. Do not treat these as production smoke tests. Provider-facing tests must use mocks and log delivery modes.
 
+### Guarded workflow end-to-end checks
+
+The workflow suites start Fastify on an ephemeral loopback HTTP port and exercise the real API with a real PostgreSQL database and a separate restricted runtime role. External provider calls are blocked or mocked. They do not test browser interaction or live provider delivery.
+
+- `npm run test:core-journey:e2e`: handoff/STOP, linked orders, retry-safe creation, stock/refund behaviour, attribution, tenant boundaries, and permissions. Supply owner `DATABASE_URL`, restricted `APP_DATABASE_URL`, `CORE_JOURNEY_DISPOSABLE_DB` equal to the disposable database name, and both delivery modes as `log`. Guard accepts named `test_*`/`nexus_test_*` databases or the explicit local fixture `nexus_core_test`.
+- `npm run test:onboarding:e2e`: retail/service/general guides, permissions, tenant isolation, readiness, and unchanged database snapshots after simulation. Supply `ONBOARDING_TEST_DATABASE_URL`, `ONBOARDING_TEST_APP_DATABASE_URL`, and `ONBOARDING_TEST_DB_CONFIRM=disposable-onboarding-db`; the target must be loopback database `nexus_onboarding_test`.
+- `npm run test:exceptions:e2e`: exception evidence/priority, safe handling of failed/unknown sends, tenant boundaries, permissions, no write side effects, and legacy attention HTTP/MCP compatibility. Supply `NEXUS_TEST_DATABASE_URL`, `NEXUS_TEST_APP_DATABASE_URL`, `NEXUS_EXCEPTION_E2E=disposable`, `NODE_ENV=test`, and both delivery modes as `log`; both URLs must name the same loopback disposable test database without query-string overrides.
+
+Create and migrate disposable databases before running these commands. Never rename a real database merely to satisfy a guard. Test credentials and launchers belong outside Git. Some suites retain synthetic fixtures for diagnosis; dispose of the test cluster when finished.
+
+The GitHub workflow provisions PostgreSQL 17, a restricted runtime role, and a separate migrated database for each of these three suites. These are HTTP/database checks, not browser automation or live provider tests.
+
+## Staff workflow boundaries
+
+`/operations` reads `/api/v1/operations/exceptions`; it explains conversation-level exceptions without resending messages or resuming AI. Existing `/api/v1/operations/attention` and its MCP tool keep their lead/campaign attention contract. Candidate coverage and truncation are visible. The exception view is not an exhaustive backlog search, and its waiting age is a lower bound—not a fabricated handoff-start clock.
+
+Review links open `/inbox?conversationId=<uuid>` through ordinary tenant-authorized reads. Inbox can record linked draft orders and staff-reported paid/refunded/fulfilled outcomes; these actions do not collect payments or create bookings. Creation accepts an idempotency key. New orders persist inventory-adjustment policy and deduction history so repeated transitions do not double-count stock or tracked revenue. Legacy orders have no complete historical deduction record and retain the documented default adjustment assumption.
+
+`/onboarding` is owner/admin guided setup for retail, service, and general workflows. It derives checks from current workspace records, changes no settings, and has no activation endpoint. Profile choice is visit-only; sample walkthroughs are static illustrations, not model or provider tests.
+
 ### Static and build checks
 
 ```powershell
@@ -45,7 +65,7 @@ npm --prefix web run build
 
 A passing compile or mock suite is not proof of working live permissions, approved Meta onboarding, SMTP inbox delivery, or production scalability.
 
-Full frontend lint currently fails on legacy explicit-`any` and unused-variable findings across workspace pages. CI gates the API build, isolated checks, and frontend typecheck; it does not claim a clean production frontend build. Resolve that debt before treating the web package as a release-ready artefact.
+Full frontend lint currently fails on legacy explicit-`any` and unused-variable findings across workspace pages. CI gates the API build, isolated checks, frontend typecheck, and the three workflow HTTP/database suites; it does not claim a clean production frontend build. Resolve that debt before treating the web package as a release-ready artefact.
 
 ## Deployment boundaries
 

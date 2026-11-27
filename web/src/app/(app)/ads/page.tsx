@@ -1,16 +1,39 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api, formatMoney } from "@/lib/api";
+import Image from "next/image";
 import Link from 'next/link';
 
 type Creative = { assetId?: string; type?: string; url?: string; name?: string; source?: string; headline?: string; primaryText?: string };
+type AdAccount = { id: string; provider?: string; name?: string; externalId?: string; external_id?: string; currency?: string; status?: string };
+type AssetItem = { id: string; kind?: string; url?: string; name?: string; mimeType?: string; source?: string };
+type CampaignItem = { id: string; name?: string; status?: string };
+type Connector = { provider: string; name: string; status?: string; liveSync?: boolean; requirements?: string[]; configurationUrl?: string };
+type AdIntegrations = { connectors?: Connector[]; notes?: string[] };
+type AdPlan = { id: string; name?: string; provider?: string; objective?: string; dailyBudgetCents?: number; status?: string; creatives?: Creative[]; metadata?: { campaignId?: string; externalAdId?: string }; externalCampaignId?: string; externalAdId?: string; externalAdSetId?: string };
+type DrilldownEvent = { id?: string; eventType?: string; externalId?: string; occurredAt?: string; count?: number; valueCents?: number };
+type DrilldownLead = { status?: string; count?: number };
+type PlanInsights = {
+  linkedCampaign?: { name?: string; status?: string } | null;
+  externalIds?: { externalCampaignId?: string; externalAdId?: string; externalAdSetId?: string };
+  conversionDrilldown?: { eventBreakdown?: DrilldownEvent[]; leadsByStatus?: DrilldownLead[]; recentEvents?: DrilldownEvent[] };
+  recommendations?: string[];
+};
+
+function getErrorMessage(e: unknown, fallback: string) {
+  if (e && typeof e === "object") {
+    const err = e as { message?: string; data?: { error?: string } };
+    return err.data?.error || err.message || fallback;
+  }
+  return fallback;
+}
 
 export default function AdsPage() {
-  const [plans, setPlans] = useState<any[]>([]);
-  const [accounts, setAccounts] = useState<any[]>([]);
-  const [assets, setAssets] = useState<any[]>([]);
-  const [campaigns, setCampaigns] = useState<any[]>([]);
-  const [integrations, setIntegrations] = useState<any>(null);
+  const [plans, setPlans] = useState<AdPlan[]>([]);
+  const [accounts, setAccounts] = useState<AdAccount[]>([]);
+  const [assets, setAssets] = useState<AssetItem[]>([]);
+  const [campaigns, setCampaigns] = useState<CampaignItem[]>([]);
+  const [integrations, setIntegrations] = useState<AdIntegrations | null>(null);
   const [name, setName] = useState("");
   const [objective, setObjective] = useState("OUTCOME_LEADS");
   const [budget, setBudget] = useState("2000");
@@ -27,19 +50,19 @@ export default function AdsPage() {
   const [accErr, setAccErr] = useState<string | null>(null);
   const [newAcc, setNewAcc] = useState({ provider: "meta", externalId: "", name: "", currency: "USD" });
   const [busy, setBusy] = useState(false);
-  const [insightsByPlan, setInsightsByPlan] = useState<Record<string, any>>({});
+  const [insightsByPlan, setInsightsByPlan] = useState<Record<string, PlanInsights>>({});
   const [insightsLoading, setInsightsLoading] = useState<string | null>(null);
 
   const load = async () => {
-    try { const r = await api("/ads/plans"); setPlans(r.plans || []); } catch (e: any) { setErr(e.message); }
-    try { const r = await api("/ads/accounts"); setAccounts(r.accounts || []); } catch { /* optional */ }
-    try { const r = await api("/assets?limit=60"); setAssets(r.items || []); } catch { /* optional */ }
-    try { const r = await api("/campaigns?limit=100"); setCampaigns(r.campaigns || r.items || []); } catch { /* optional */ }
-    try { const r = await api("/ads/integrations"); setIntegrations(r); } catch { /* optional */ }
+    try { const r = await api<{ plans?: AdPlan[] }>("/ads/plans"); setPlans(r.plans ?? []); } catch (e: unknown) { setErr(getErrorMessage(e, "Failed to load ad plans")); }
+    try { const r = await api<{ accounts?: AdAccount[] }>("/ads/accounts"); setAccounts(r.accounts ?? []); } catch { /* optional */ }
+    try { const r = await api<{ items?: AssetItem[] }>("/assets?limit=60"); setAssets(r.items ?? []); } catch { /* optional */ }
+    try { const r = await api<{ campaigns?: CampaignItem[]; items?: CampaignItem[] }>("/campaigns?limit=100"); setCampaigns(r.campaigns ?? r.items ?? []); } catch { /* optional */ }
+    try { const r = await api<AdIntegrations>("/ads/integrations"); setIntegrations(r); } catch { /* optional */ }
   };
   useEffect(() => { load(); }, []);
 
-  const addAssetCreative = (a: any) => {
+  const addAssetCreative = (a: AssetItem) => {
     if (creatives.some(c => c.assetId === a.id)) return;
     setCreatives(cs => [...cs, { assetId: a.id, type: a.kind || "file", url: a.url, name: a.name, source: "library", headline: headline || undefined, primaryText: primaryText || undefined }]);
   };
@@ -61,7 +84,7 @@ export default function AdsPage() {
       setAccMsg("Ad account linked/saved. Live delivery, spend sync, and management require provider API access and OAuth configured on the server (see connectors below).");
       setNewAcc({ provider: "meta", externalId: "", name: "", currency: "USD" });
       await load();
-    } catch (e: any) { setAccErr(e.message || "Failed to save ad account"); }
+    } catch (e: unknown) { setAccErr(getErrorMessage(e, "Failed to save ad account")); }
   };
 
   const create = async () => {
@@ -69,47 +92,47 @@ export default function AdsPage() {
     setBusy(true); setErr(null); setMsg(null);
     try {
       const provider = (accounts.find(a => a.id === accountId)?.provider) || "meta";
-      const metadata: any = {};
+      const metadata: { campaignId?: string; externalAdId?: string } = {};
       if (linkCampaignId) metadata.campaignId = linkCampaignId;
       if (externalAdId.trim()) metadata.externalAdId = externalAdId.trim();
       await api("/ads/plans", { method: "POST", body: JSON.stringify({ name: name.trim(), provider, objective, dailyBudgetCents: Number(budget) || 0, adAccountId: accountId || null, creatives, metadata }) });
       setMsg("Ad plan draft created" + (creatives.length ? ` with ${creatives.length} creative(s).` : ".") + (linkCampaignId ? " Linked to internal campaign for conversion drilldown." : "") + " Actions remain approval-gated; live delivery depends on connected provider APIs.");
       setName(""); setCreatives([]); setHeadline(""); setPrimaryText(""); setLinkCampaignId(""); setExternalAdId("");
       await load();
-    } catch (e: any) { setErr(e.message); }
+    } catch (e: unknown) { setErr(getErrorMessage(e, "Failed to create ad plan")); }
     finally { setBusy(false); }
   };
 
   const loadInsights = async (planId: string) => {
     setInsightsLoading(planId);
     try {
-      const r = await api(`/ads/plans/${planId}/insights`);
+      const r = await api<PlanInsights>(`/ads/plans/${planId}/insights`);
       setInsightsByPlan(prev => ({ ...prev, [planId]: r }));
-    } catch (e: any) { setErr(e?.data?.error || e.message || "Failed to load insights"); }
+    } catch (e: unknown) { setErr(getErrorMessage(e, "Failed to load insights")); }
     finally { setInsightsLoading(null); }
   };
 
   const act = async (id: string, action: string) => {
     setErr(null); setMsg(null);
     try {
-      const r = await api(`/ads/plans/${id}/actions`, { method: "POST", body: JSON.stringify({ action }) });
+      const r = await api<{ executed?: boolean }>(`/ads/plans/${id}/actions`, { method: "POST", body: JSON.stringify({ action }) });
       setMsg(r.executed ? `Action ${action} executed (scaffold/log)` : "Approval requested for ad action (review in Approvals)");
-      load();
-    } catch (e: any) { setErr(e.message); }
+      void load();
+    } catch (e: unknown) { setErr(getErrorMessage(e, "Ad action failed")); }
   };
 
   const sync = async (provider?: string) => {
     setBusy(true); setErr(null); setMsg(null);
     try {
-      const r = await api("/ads/sync", { method: "POST", body: JSON.stringify(provider ? { provider } : {}) });
+      const r = await api<{ message?: string }>("/ads/sync", { method: "POST", body: JSON.stringify(provider ? { provider } : {}) });
       setMsg(r.message || "Sync requested.");
-    } catch (e: any) { setErr(e?.data?.error || e.message || "Sync failed"); }
+    } catch (e: unknown) { setErr(getErrorMessage(e, "Sync failed")); }
     finally { setBusy(false); }
   };
 
-  const thumb = (c: any, i: number) => (
-    <div key={i} className="w-16 h-16 rounded-lg border bg-slate-100 overflow-hidden flex items-center justify-center" title={c?.name || c?.headline || c?.type || "creative"}>
-      {c?.type === "image" || (typeof c?.url === "string" && /^data:image/.test(c.url)) ? <img src={c.url} alt={c.name || "creative"} className="w-full h-full object-cover" /> :
+  const thumb = (c: Creative, i: number) => (
+    <div key={i} className="relative w-16 h-16 rounded-lg border bg-slate-100 overflow-hidden flex items-center justify-center" title={c?.name || c?.headline || c?.type || "creative"}>
+      {c?.type === "image" || (typeof c?.url === "string" && /^data:image/.test(c.url)) ? <Image src={c.url || ""} alt={c.name || "creative"} fill unoptimized className="object-cover" /> :
        c?.type === "video" ? <video src={c.url} className="w-full h-full object-cover" /> :
        <span className="text-[10px] text-slate-500 px-1 text-center break-all">{c?.type || "file"}</span>}
     </div>
@@ -127,19 +150,19 @@ export default function AdsPage() {
           <div className="flex items-center justify-between gap-3 mb-3"><h2 className="font-semibold">Ad platform connectors</h2><button className="btn-secondary text-xs" onClick={() => sync()} disabled={busy}>Sync all (scaffold)</button></div>
           <p className="text-sm text-slate-500 mb-4">Priority integrations: <b>Meta Ads Manager</b> and <b>Google Ads</b>. Link accounts now and prepare plans/creatives; enable live sync and delivery by configuring provider APIs and OAuth in your environment.</p>
           <div className="grid md:grid-cols-3 gap-3">
-            {integrations.connectors.map((c: any) => (
+            {(integrations.connectors ?? []).map((c) => (
               <div key={c.provider} className="border rounded-xl p-4 space-y-2">
                 <div className="flex items-center justify-between gap-2"><div className="font-medium">{c.name}</div><span className={`badge ${c.status === 'read_access_verified' ? 'bg-emerald-100 text-emerald-700' : c.status === 'saved_unverified' ? 'bg-amber-100 text-amber-700' : c.status === 'check_failed' ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-700'}`}>{c.status === 'read_access_verified' ? 'connected & checked' : c.status === 'saved_unverified' ? 'saved' : c.status === 'check_failed' ? 'needs attention' : c.status === 'account_linked' ? 'account ID saved' : 'not connected'}</span></div>
                 <div className="text-xs text-slate-600"><span className="font-medium">Automatic sync:</span> {c.liveSync ? 'on' : 'not set up yet'}</div>
                 <div className="text-xs text-slate-600"><span className="font-medium">Requirements:</span>
-                  <ul className="list-disc pl-4 mt-1 space-y-0.5">{(c.requirements||[]).map((r: string, i: number) => <li key={i}>{r}</li>)}</ul>
+                  <ul className="list-disc pl-4 mt-1 space-y-0.5">{(c.requirements ?? []).map((r, i) => <li key={i}>{r}</li>)}</ul>
                 </div>
                 <button className="btn-secondary text-xs w-full" onClick={() => sync(c.provider)} disabled={busy}>Sync {c.provider} (scaffold)</button>
                 {c.configurationUrl && <Link className="block text-xs text-teal-700 underline" href={c.configurationUrl}>Open connection setup</Link>}
               </div>
             ))}
           </div>
-          {Array.isArray(integrations.notes) && <ul className="mt-3 text-xs text-slate-500 list-disc pl-5 space-y-1">{integrations.notes.map((n: string, i: number) => <li key={i}>{n}</li>)}</ul>}
+          {Array.isArray(integrations.notes) && <ul className="mt-3 text-xs text-slate-500 list-disc pl-5 space-y-1">{integrations.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
         </section>
       )}
 
@@ -158,7 +181,7 @@ export default function AdsPage() {
           <button className="btn-secondary" onClick={createAccount}>Save ad account</button>
           <div className="overflow-auto border rounded-xl">
             <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Provider</th><th>Name</th><th>External ID</th><th>Status</th></tr></thead><tbody>
-              {accounts.map((a: any) => (<tr key={a.id} className="border-t"><td className="p-3 font-medium">{a.provider}</td><td>{a.name || "-"}</td><td className="font-mono text-xs">{a.externalId || a.external_id}</td><td><span className="badge bg-slate-100 text-slate-700">{a.status || "active"}</span></td></tr>))}
+              {accounts.map((a) => (<tr key={a.id} className="border-t"><td className="p-3 font-medium">{a.provider}</td><td>{a.name || "-"}</td><td className="font-mono text-xs">{a.externalId || a.external_id}</td><td><span className="badge bg-slate-100 text-slate-700">{a.status || "active"}</span></td></tr>))}
               {accounts.length === 0 && <tr><td colSpan={4} className="p-4 text-slate-500">No ad accounts connected yet.</td></tr>}
             </tbody></table>
           </div>
@@ -166,14 +189,14 @@ export default function AdsPage() {
 
         <section className="card p-5 space-y-4">
           <h2 className="font-semibold">New ad plan</h2>
-          <div><label className="label">Ad account (optional)</label><select className="input" value={accountId} onChange={e => setAccountId(e.target.value)}><option value="">None / draft</option>{accounts.map((a: any) => <option key={a.id} value={a.id}>{a.name || a.externalId || a.external_id} ({a.provider})</option>)}</select></div>
+          <div><label className="label">Ad account (optional)</label><select className="input" value={accountId} onChange={e => setAccountId(e.target.value)}><option value="">None / draft</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name || a.externalId || a.external_id} ({a.provider})</option>)}</select></div>
           <div className="grid sm:grid-cols-2 gap-3">
             <div><label className="label">Name</label><input className={`input ${err && !name.trim() ? "border-red-500 bg-red-50" : ""}`} value={name} onChange={e => setName(e.target.value)} placeholder="e.g. London leads - plumbing" /></div>
             <div><label className="label">Objective</label><select className="input" value={objective} onChange={e => setObjective(e.target.value)}><option value="OUTCOME_LEADS">Leads</option><option value="OUTCOME_SALES">Sales</option><option value="OUTCOME_TRAFFIC">Traffic</option><option value="OUTCOME_ENGAGEMENT">Engagement</option><option value="OUTCOME_AWARENESS">Awareness</option></select></div>
           </div>
           <div><label className="label">Daily budget (cents)</label><input className="input" type="number" min="0" value={budget} onChange={e => setBudget(e.target.value)} /></div>
           <div className="grid sm:grid-cols-2 gap-3">
-            <div><label className="label">Link internal campaign (optional)</label><select className="input" value={linkCampaignId} onChange={e => setLinkCampaignId(e.target.value)}><option value="">None</option>{campaigns.map((c: any) => <option key={c.id} value={c.id}>{c.name} ({c.status})</option>)}</select><div className="text-xs text-slate-500 mt-1">Links tracked conversions/leads to this ad plan for in-platform drilldown.</div></div>
+            <div><label className="label">Link internal campaign (optional)</label><select className="input" value={linkCampaignId} onChange={e => setLinkCampaignId(e.target.value)}><option value="">None</option>{campaigns.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.status})</option>)}</select><div className="text-xs text-slate-500 mt-1">Links tracked conversions/leads to this ad plan for in-platform drilldown.</div></div>
             <div><label className="label">External ad/ad set ID (optional)</label><input className="input" value={externalAdId} onChange={e => setExternalAdId(e.target.value)} placeholder="Provider ad/ad set ID for reconciliation" /></div>
           </div>
 
@@ -202,9 +225,9 @@ export default function AdsPage() {
               <div>
                 <div className="text-xs font-medium text-slate-600 mb-2">Pick from your library</div>
                 <div className="grid grid-cols-4 sm:grid-cols-6 gap-2 max-h-40 overflow-auto pr-1">
-                  {assets.map((a: any) => (
-                    <button key={a.id} type="button" onClick={() => addAssetCreative(a)} className={`rounded-lg border overflow-hidden aspect-square bg-white hover:ring-2 hover:ring-blue-400 ${creatives.some(c => c.assetId === a.id) ? 'ring-2 ring-blue-500' : ''}`} title={a.name || a.kind}>
-                      {a.kind === 'image' ? <img src={a.url} alt={a.name || 'asset'} className="w-full h-full object-cover" /> : a.kind === 'video' ? <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-600 bg-slate-100">video</div> : <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-600 bg-slate-100">{a.kind || 'file'}</div>}
+                  {assets.map((a) => (
+                    <button key={a.id} type="button" onClick={() => addAssetCreative(a)} className={`relative rounded-lg border overflow-hidden aspect-square bg-white hover:ring-2 hover:ring-blue-400 ${creatives.some(c => c.assetId === a.id) ? "ring-2 ring-blue-500" : ""}`} title={a.name || a.kind}>
+                      {a.kind === 'image' ? <Image src={a.url || ""} alt={a.name || "asset"} fill unoptimized className="object-cover" /> : a.kind === 'video' ? <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-600 bg-slate-100">video</div> : <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-600 bg-slate-100">{a.kind || "file"}</div>}
                     </button>
                   ))}
                 </div>
@@ -222,8 +245,8 @@ export default function AdsPage() {
       <section className="card p-5">
         <h2 className="font-semibold mb-4">Ad plans</h2>
         <div className="space-y-3">
-          {plans.map((p: any) => {
-            const pcs: any[] = Array.isArray(p.creatives) ? p.creatives : [];
+          {plans.map((p) => {
+            const pcs: Creative[] = Array.isArray(p.creatives) ? p.creatives : [];
             const ins = insightsByPlan[p.id];
             const drill = ins?.conversionDrilldown;
             return (<div key={p.id} className="border rounded-xl p-4 space-y-3">
@@ -233,7 +256,7 @@ export default function AdsPage() {
               </div>
               {pcs.length > 0 && (
                 <div className="space-y-2">
-                  <div className="flex flex-wrap gap-2 items-center">{pcs.slice(0, 6).map((c: any, i: number) => thumb(c, i))}{pcs.length > 6 && <span className="text-xs text-slate-500">+{pcs.length - 6} more</span>}</div>
+                  <div className="flex flex-wrap gap-2 items-center">{pcs.slice(0, 6).map((c, i) => thumb(c, i))}{pcs.length > 6 && <span className="text-xs text-slate-500">+{pcs.length - 6} more</span>}</div>
                   {(pcs[0]?.headline || pcs[0]?.primaryText) && <div className="text-xs text-slate-600"><span className="font-medium">Sample copy:</span> {pcs[0].headline ? <span>{pcs[0].headline}</span> : null}{pcs[0].headline && pcs[0].primaryText ? " - " : ""}{pcs[0].primaryText ? <span>{pcs[0].primaryText}</span> : null}</div>}
                 </div>
               )}
@@ -245,14 +268,14 @@ export default function AdsPage() {
                   {(ins.externalIds?.externalCampaignId || ins.externalIds?.externalAdId || ins.externalIds?.externalAdSetId) && <div className="text-xs text-slate-600">External IDs: campaign {ins.externalIds.externalCampaignId || "-"} • ad {ins.externalIds.externalAdId || "-"} • ad set {ins.externalIds.externalAdSetId || "-"}</div>}
                   {drill && (
                     <div className="space-y-2">
-                      <div className="text-xs"><b>Event breakdown:</b> {(drill.eventBreakdown || []).length ? (drill.eventBreakdown || []).map((e: any) => `${e.eventType}: ${e.count}${e.valueCents ? ` (${formatMoney(Number(e.valueCents), "USD")})` : ""}`).join(" • ") : "No tracked events yet"}</div>
-                      <div className="text-xs"><b>Leads by status:</b> {(drill.leadsByStatus || []).length ? (drill.leadsByStatus || []).map((l: any) => `${l.status}: ${l.count}`).join(" • ") : "No leads yet"}</div>
+                      <div className="text-xs"><b>Event breakdown:</b> {(drill.eventBreakdown || []).length ? (drill.eventBreakdown || []).map((e) => `${e.eventType}: ${e.count}${e.valueCents ? ` (${formatMoney(Number(e.valueCents), "USD")})` : ""}`).join(" • ") : "No tracked events yet"}</div>
+                      <div className="text-xs"><b>Leads by status:</b> {(drill.leadsByStatus || []).length ? (drill.leadsByStatus || []).map((l) => `${l.status}: ${l.count}`).join(" • ") : "No leads yet"}</div>
                       {(drill.recentEvents || []).length > 0 && (
-                        <div className="overflow-auto border rounded bg-white"><table className="w-full text-xs"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-2">Event</th><th>External ID</th><th>When</th></tr></thead><tbody>{drill.recentEvents.slice(0,8).map((e: any) => <tr key={e.id} className="border-t"><td className="p-2">{e.eventType}</td><td className="font-mono">{e.externalId || "-"}</td><td>{e.occurredAt ? new Date(e.occurredAt).toLocaleString() : "-"}</td></tr>)}</tbody></table></div>
+                        <div className="overflow-auto border rounded bg-white"><table className="w-full text-xs"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-2">Event</th><th>External ID</th><th>When</th></tr></thead><tbody>{(drill.recentEvents ?? []).slice(0,8).map((e, i) => <tr key={e.id || i} className="border-t"><td className="p-2">{e.eventType}</td><td className="font-mono">{e.externalId || "-"}</td><td>{e.occurredAt ? new Date(e.occurredAt).toLocaleString() : "-"}</td></tr>)}</tbody></table></div>
                       )}
                     </div>
                   )}
-                  {Array.isArray(ins.recommendations) && <ul className="text-xs text-slate-500 list-disc pl-4 space-y-0.5">{ins.recommendations.map((r: string, i: number) => <li key={i}>{r}</li>)}</ul>}
+                  {Array.isArray(ins.recommendations) && <ul className="text-xs text-slate-500 list-disc pl-4 space-y-0.5">{ins.recommendations.map((r, i) => <li key={i}>{r}</li>)}</ul>}
                 </div>
               )}
             </div>);

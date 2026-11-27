@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { onboardingRoutes } from "../modules/onboarding/onboarding.routes.js";
 import { adsRoutes } from "../modules/ads/ads.routes.js";
 import { aiRoutes } from "../modules/ai/ai.routes.js";
 import { apiKeyRoutes } from "../modules/api-keys/api-keys.routes.js";
@@ -22,6 +23,7 @@ import { optimizationRoutes } from "../modules/optimization/optimization.routes.
 import { orderRoutes } from "../modules/orders/orders.routes.js";
 
 export async function registerRoutes(app: FastifyInstance): Promise<void> {
+  await app.register(onboardingRoutes);
   await app.register(authRoutes);
   await app.register(customerRoutes);
   await app.register(contactRoutes);

@@ -1,5 +1,5 @@
 "use client";
-import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api, getStoredAuth, setStoredAuth, type AuthState, type Membership } from "./api";
 
 type AuthCtx = {
@@ -9,6 +9,8 @@ type AuthCtx = {
   register: (payload: { organizationName: string; fullName: string; email: string; password: string }) => Promise<void>;
   logout: () => Promise<void>;
   setOrg: (orgId: string) => void;
+  updateUser: (user: AuthState["user"]) => void;
+  clearLocalAuth: () => void;
 };
 
 const Ctx = createContext<AuthCtx | null>(null);
@@ -19,28 +21,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => { setAuth(getStoredAuth()); setReady(true); }, []);
 
-  const persist = (a: AuthState | null) => { setAuth(a); setStoredAuth(a); };
+  const persist = useCallback((a: AuthState | null) => { setAuth(a); setStoredAuth(a); }, []);
 
-  const applyResult = (res: any) => {
-    const a: AuthState = { ...res, currentOrgId: res.memberships?.[0]?.organizationId };
-    persist(a); return a;
-  };
+  const applyResult = useCallback((res: Partial<AuthState> & Pick<AuthState, "accessToken" | "refreshToken" | "refreshExpiresAt" | "user" | "memberships">) => {
+    const a: AuthState = { ...res, currentOrgId: res.memberships?.[0]?.organizationId } as AuthState;
+    persist(a);
+    return a;
+  }, [persist]);
 
-  const login = async (email: string, password: string) => {
-    const res = await api("/auth/login", { method: "POST", body: JSON.stringify({ email, password }), auth: false, org: false });
+  const login = useCallback(async (email: string, password: string) => {
+    const res = await api<Partial<AuthState> & Pick<AuthState, "accessToken" | "refreshToken" | "refreshExpiresAt" | "user" | "memberships">>("/auth/login", { method: "POST", body: JSON.stringify({ email, password }), auth: false, org: false });
     applyResult(res);
-  };
-  const register = async (payload: { organizationName: string; fullName: string; email: string; password: string }) => {
-    const res = await api("/auth/register", { method: "POST", body: JSON.stringify(payload), auth: false, org: false });
+  }, [applyResult]);
+  const register = useCallback(async (payload: { organizationName: string; fullName: string; email: string; password: string }) => {
+    const res = await api<Partial<AuthState> & Pick<AuthState, "accessToken" | "refreshToken" | "refreshExpiresAt" | "user" | "memberships">>("/auth/register", { method: "POST", body: JSON.stringify(payload), auth: false, org: false });
     applyResult(res);
-  };
-  const logout = async () => {
+  }, [applyResult]);
+  const logout = useCallback(async () => {
     try { if (auth?.refreshToken) await api("/auth/logout", { method: "POST", body: JSON.stringify({ refreshToken: auth.refreshToken }), org: false }); } catch {}
     persist(null);
-  };
-  const setOrg = (orgId: string) => { if (!auth) return; persist({ ...auth, currentOrgId: orgId }); };
+  }, [auth, persist]);
+  const setOrg = useCallback((orgId: string) => { if (!auth) return; persist({ ...auth, currentOrgId: orgId }); }, [auth, persist]);
+  const updateUser = useCallback((user: AuthState["user"]) => { if (!auth || auth.user.id !== user.id) return; persist({ ...auth, user }); }, [auth, persist]);
+  const clearLocalAuth = useCallback(() => persist(null), [persist]);
 
-  const value = useMemo(() => ({ auth, ready, login, register, logout, setOrg }), [auth, ready]);
+  const value = useMemo(() => ({ auth, ready, login, register, logout, setOrg, updateUser, clearLocalAuth }), [auth, ready, login, register, logout, setOrg, updateUser, clearLocalAuth]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

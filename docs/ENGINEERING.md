@@ -87,3 +87,13 @@ Page titles and paths come from the connected GA4 report. The UI identifies proc
 - Complete channel-specific outbound adapters and public onboarding review.
 - Persisted CAPI consent/deduplication/outbox before automatic conversion delivery.
 - Provider contract tests, staged live verification, and measured load testing.
+
+## Workflow implementation and verification
+
+The staff workflow now supports linked draft-order creation from Inbox, idempotent retries, protected attribution relationships, and recorded inventory deductions for new orders. Closing pauses automation; opted-out contacts cannot resume it. Order status changes record staff-reported outcomes rather than initiating payments.
+
+The separate exception view supplements rather than replaces legacy lead/campaign attention. It supplies evidence and cautious next steps for uncertain delivery, failed sends, waiting customers, and human handling. It never retries a send or resumes AI from a review link. Its SQL uses explicit tenant predicates and a transaction-local statement timeout; returned candidates are bounded, but large backlogs still need query-plan/load validation.
+
+Guided onboarding exposes retail, service, and general profiles through administrative read-only checks. Walkthroughs accept no customer content and make no provider calls or database changes. Tests compare tenant-table digests before and after simulation, including pre-existing live-control fixtures.
+
+Each workflow has a real loopback HTTP plus PostgreSQL suite using a restricted runtime role. These cover permission/tenant failures and business-state changes with provider HTTP blocked or mocked. They do not establish browser usability, live delivery, or production scale.

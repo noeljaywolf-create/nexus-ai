@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import { conversationIdFromSearch } from '../web/src/lib/inbox-deep-link.js';
+const id = '00000000-0000-4000-8000-000000000123';
+assert.equal(conversationIdFromSearch(`?conversationId=${id}`), id);
+assert.equal(conversationIdFromSearch(''), null);
+assert.equal(conversationIdFromSearch('?conversationId=../../contacts'), null);
+assert.equal(conversationIdFromSearch('?conversationId=https://untrusted.invalid'), null);
+assert.equal(conversationIdFromSearch('?conversationId=%3Cscript%3E'), null);
+assert.equal(conversationIdFromSearch('?conversationId='), null);
+console.log('PASS: Inbox review links accept only opaque conversation IDs');

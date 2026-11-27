@@ -1,6 +1,7 @@
 import { withTenantTransaction } from "../../db.js";
 import { decryptSecret } from "../../utils/crypto.js";
 import { env } from "../../config/env.js";
+import { summarizeMetaActions } from "./meta-metrics.js";
 
 type CacheEntry = { expiresAt: number; value: any };
 const reportCache = new Map<string, CacheEntry>();
@@ -89,7 +90,7 @@ export async function getMetaAdsReport(organizationId: string, userId: string | 
   }));
 
   const overviewRow = insights?.data?.[0] || null;
-  const actionCount = (actions: any[], type: string) => num(actions?.find((a) => a.action_type === type)?.value);
+  const actionCount = (actions: any[], type: "lead" | "purchase") => summarizeMetaActions(actions)[type === "lead" ? "leads" : "purchases"];
   const overview = overviewRow ? {
     spend: num(overviewRow.spend),
     impressions: num(overviewRow.impressions),
@@ -100,7 +101,7 @@ export async function getMetaAdsReport(organizationId: string, userId: string | 
     cpm: num(overviewRow.cpm),
     leads: actionCount(overviewRow.actions || [], "lead"),
     purchases: actionCount(overviewRow.actions || [], "purchase"),
-    conversions: (overviewRow.actions || []).reduce((n: number, a: any) => n + num(a.value), 0),
+    conversions: summarizeMetaActions(overviewRow.actions).conversions,
     dateStart: overviewRow.date_start,
     dateStop: overviewRow.date_stop,
   } : null;
@@ -122,7 +123,7 @@ export async function getMetaAdsReport(organizationId: string, userId: string | 
   const result = {
     connected: true,
     reportingAvailable: Boolean(overview || campaignRows.length || account),
-    message: warnings.length ? "Some Meta Ads data could not be loaded. Showing available read-only data." : "Read-only Meta Ads data loaded.",
+    message: warnings.length ? "Some Meta Ads data could not be loaded. Showing available read-only data." : "Read-only Meta Ads data loaded. Conversion events count reported leads and purchases only; attribution and deduplication may differ from your CRM.",
     account: account ? {
       id: account.id, accountId: account.account_id, name: account.name, status: account.account_status,
       currency: account.currency, timezone: account.timezone_name, businessName: account.business_name,

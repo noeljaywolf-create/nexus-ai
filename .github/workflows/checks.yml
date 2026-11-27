@@ -38,3 +38,64 @@ jobs:
         run: npm --prefix web ci
       - name: Typecheck web
         run: npm --prefix web run typecheck
+
+  workflow-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: nexus_e2e_owner
+          POSTGRES_PASSWORD: ci-owner-test-password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nexus_e2e_owner -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      NODE_ENV: test
+      JWT_SECRET: ci-only-workflow-tests-placeholder-not-a-deployment-secret
+      SECRETS_ENCRYPTION_KEY: "1111111111111111111111111111111111111111111111111111111111111111"
+      WHATSAPP_SEND_MODE: log
+      EMAIL_SEND_MODE: log
+      CLUSTER_URL: postgres://nexus_e2e_owner:ci-owner-test-password@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Create and migrate disposable workflow databases
+        shell: bash
+        run: |
+          psql "$CLUSTER_URL" -v ON_ERROR_STOP=1 -c "CREATE ROLE nexus_app LOGIN PASSWORD 'ci-app-test-password';"
+          for database in nexus_core_test nexus_exceptions_test nexus_onboarding_test; do
+            createdb --maintenance-db="$CLUSTER_URL" "$database"
+            export DATABASE_URL="postgres://nexus_e2e_owner:ci-owner-test-password@127.0.0.1:5432/$database"
+            export APP_DATABASE_URL="postgres://nexus_app:ci-app-test-password@127.0.0.1:5432/$database"
+            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/setup-app-role.sql
+            npm run migrate
+          done
+      - name: Core journey HTTP and PostgreSQL E2E
+        env:
+          DATABASE_URL: postgres://nexus_e2e_owner:ci-owner-test-password@127.0.0.1:5432/nexus_core_test
+          APP_DATABASE_URL: postgres://nexus_app:ci-app-test-password@127.0.0.1:5432/nexus_core_test
+          CORE_JOURNEY_DISPOSABLE_DB: nexus_core_test
+        run: npm run test:core-journey:e2e
+      - name: Exception workspace HTTP and PostgreSQL E2E
+        env:
+          NEXUS_TEST_DATABASE_URL: postgres://nexus_e2e_owner:ci-owner-test-password@127.0.0.1:5432/nexus_exceptions_test
+          NEXUS_TEST_APP_DATABASE_URL: postgres://nexus_app:ci-app-test-password@127.0.0.1:5432/nexus_exceptions_test
+          NEXUS_EXCEPTION_E2E: disposable
+        run: npm run test:exceptions:e2e
+      - name: Onboarding HTTP and PostgreSQL E2E
+        env:
+          ONBOARDING_TEST_DATABASE_URL: postgres://nexus_e2e_owner:ci-owner-test-password@127.0.0.1:5432/nexus_onboarding_test
+          ONBOARDING_TEST_APP_DATABASE_URL: postgres://nexus_app:ci-app-test-password@127.0.0.1:5432/nexus_onboarding_test
+          ONBOARDING_TEST_DB_CONFIRM: disposable-onboarding-db
+        run: npm run test:onboarding:e2e

@@ -34,7 +34,10 @@ export async function withTransaction<T>(
   try {
     await client.query("BEGIN");
     const result = await fn(client);
-    await client.query("COMMIT");
+    const committed = await client.query("COMMIT");
+    if (committed.command === "ROLLBACK") {
+      throw new Error("Transaction was aborted before commit; rolled back");
+    }
     return result;
   } catch (error) {
     await client.query("ROLLBACK");
@@ -80,7 +83,10 @@ export async function withTenantTransaction<T>(
       ]);
     }
     const result = await fn(client);
-    await client.query("COMMIT");
+    const committed = await client.query("COMMIT");
+    if (committed.command === "ROLLBACK") {
+      throw new Error("Transaction was aborted before commit; rolled back");
+    }
     return result;
   } catch (error) {
     await client.query("ROLLBACK");

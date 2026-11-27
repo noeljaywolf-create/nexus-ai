@@ -28,6 +28,10 @@ function isExpired(expiresAt?: string) {
   return !Number.isFinite(t) || t <= Date.now();
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" ? value as Record<string, unknown> : null;
+}
+
 async function doRefresh(current: AuthState): Promise<AuthState | null> {
   if (!current.refreshToken || isExpired(current.refreshExpiresAt)) return null;
   try {
@@ -37,9 +41,10 @@ async function doRefresh(current: AuthState): Promise<AuthState | null> {
       body: JSON.stringify({ refreshToken: current.refreshToken }),
     });
     const text = await res.text();
-    let data: any = null; try { data = text ? JSON.parse(text) : null; } catch { data = null; }
-    if (!res.ok || !data?.accessToken) return null;
-    const next: AuthState = { ...current, ...data, currentOrgId: current.currentOrgId || data.memberships?.[0]?.organizationId };
+    let data: unknown = null; try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+    const record = asRecord(data);
+    if (!res.ok || typeof record?.accessToken !== "string") return null;
+    const next: AuthState = { ...current, ...(record as Partial<AuthState>), currentOrgId: current.currentOrgId || (Array.isArray(record.memberships) ? (record.memberships[0] as Membership | undefined)?.organizationId : undefined) };
     setStoredAuth(next);
     return next;
   } catch {
@@ -64,19 +69,21 @@ function handleSessionExpired() {
   }
 }
 
-export async function api<T = any>(path: string, opts: RequestInit & { auth?: boolean; org?: boolean; _retried?: boolean } = {}): Promise<T> {
+export async function api<T = unknown>(path: string, opts: RequestInit & { auth?: boolean; org?: boolean; _retried?: boolean } = {}): Promise<T> {
   const auth = getStoredAuth();
-  const headers: Record<string, string> = { ...(opts.headers as any || {}) };
+  const headers: Record<string, string> = { ...(opts.headers as Record<string, string> | undefined ?? {}) };
   if (!(opts.body instanceof FormData) && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
   if (opts.auth !== false && auth?.accessToken) headers["Authorization"] = `Bearer ${auth.accessToken}`;
   const orgId = auth?.currentOrgId || auth?.memberships?.[0]?.organizationId;
   if (opts.org !== false && orgId) headers["x-org-id"] = orgId;
   const res = await fetch(`${API_BASE}${path}`, { ...opts, headers });
   const text = await res.text();
-  let data: any = null; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  let data: unknown = null; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
 
   if (res.status === 401 && opts.auth !== false && !opts._retried && path !== "/auth/login" && path !== "/auth/register" && path !== "/auth/refresh") {
+    if (opts.signal?.aborted) throw opts.signal.reason ?? new DOMException("Aborted", "AbortError");
     const refreshed = await ensureFreshAuth();
+    if (opts.signal?.aborted) throw opts.signal.reason ?? new DOMException("Aborted", "AbortError");
     if (refreshed?.accessToken) {
       return api<T>(path, { ...opts, _retried: true });
     }
@@ -84,7 +91,11 @@ export async function api<T = any>(path: string, opts: RequestInit & { auth?: bo
     throw Object.assign(new Error("Your session expired. Please sign in again."), { status: 401, data, code: "SESSION_EXPIRED" });
   }
 
-  if (!res.ok) throw Object.assign(new Error(data?.error || data?.message || `Request failed (${res.status})`), { status: res.status, data });
+  if (!res.ok) {
+    const record = asRecord(data);
+    const message = typeof record?.error === "string" ? record.error : typeof record?.message === "string" ? record.message : `Request failed (${res.status})`;
+    throw Object.assign(new Error(message), { status: res.status, data });
+  }
   return data as T;
 }
 
@@ -93,5 +104,7 @@ export function formatMoney(cents?: number | null, currency = "USD") {
   return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(cents / 100);
 }
 export function formatDate(v?: string | null) {
-  if (!v) return "—"; const d = new Date(v); return isNaN(d.getTime()) ? v : d.toLocaleString();
+  if (!v) return "—";
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? v : d.toLocaleString();
 }

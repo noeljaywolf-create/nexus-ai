@@ -2,50 +2,79 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api, formatMoney } from "@/lib/api";
+import type { ExceptionQueue } from "../../../../../src/modules/operations/exceptions.model";
 
-function Stat({ label, value, hint, tone="slate" }: any) {
-  const tones:any={ slate:"bg-slate-50 text-slate-900", teal:"bg-teal-50 text-teal-900", amber:"bg-amber-50 text-amber-900", rose:"bg-rose-50 text-rose-900", emerald:"bg-emerald-50 text-emerald-900" };
-  return <div className={`card p-4 ${tones[tone]||tones.slate}`}><div className="text-sm text-slate-600">{label}</div><div className="text-2xl font-semibold mt-1">{value}</div>{hint && <div className="text-xs text-slate-500 mt-1">{hint}</div>}</div>;
+type StatTone = "slate" | "teal" | "amber" | "rose" | "emerald";
+function Stat({ label, value, hint, tone = "slate" }: { label: string; value: string | number; hint?: string; tone?: StatTone }) {
+  const tones: Record<StatTone, string> = { slate: "bg-slate-50 text-slate-900", teal: "bg-teal-50 text-teal-900", amber: "bg-amber-50 text-amber-900", rose: "bg-rose-50 text-rose-900", emerald: "bg-emerald-50 text-emerald-900" };
+  return <div className={`card p-4 ${tones[tone] || tones.slate}`}><div className="text-sm text-slate-600">{label}</div><div className="text-2xl font-semibold mt-1">{value}</div>{hint && <div className="text-xs text-slate-500 mt-1">{hint}</div>}</div>;
 }
 
+type ApprovalItem = { id: string; title?: string; status?: string; actionType?: string; riskLevel?: string; risk_level?: string; reason?: string; requestedBySource?: string; payload?: { preview?: { recipientCount?: number | null } } };
+type ApprovalsResponse = { requests?: ApprovalItem[]; items?: ApprovalItem[] };
+type OverviewResponse = { overview?: { summary?: { active?: number; leads?: number; conversions?: number } }; summary?: { active?: number; leads?: number; conversions?: number } };
+type OptReport = {
+  summary?: { pendingApprovals?: number; paidRevenueCents?: number; openConversations?: number };
+  recommendations?: Array<{ type?: string; priority?: string; message?: string }>;
+  ga4?: {
+    connected?: boolean; message?: string;
+    reports?: { overview?: { rows?: Array<Record<string, unknown>> } };
+    available?: { metricCount?: number; dimensionCount?: number };
+  };
+  searchConsole?: {
+    connected?: boolean; reportingAvailable?: boolean; message?: string;
+    overview?: { clicks?: number; impressions?: number; ctr?: number; position?: number };
+  };
+};
+type Policy = { autoPublishContent?: boolean; autoSendBroadcasts?: boolean; autoManageAds?: boolean; approvalSpendThresholdCents?: number };
+type AiConfig = { knowledge?: string | null; systemPrompt?: string | null };
+type ChannelAccount = { id?: string };
+type WaAccount = { id?: string };
+
 export default function DashboardPage() {
-  const [attention, setAttention] = useState<any>(null);
-  const [overview, setOverview] = useState<any>(null);
-  const [approvals, setApprovals] = useState<any>(null);
-  const [recent, setRecent] = useState<any>(null);
-  const [opt, setOpt] = useState<any>(null);
-  const [policy, setPolicy] = useState<any>(null);
-  const [ai, setAi] = useState<any>(null);
-  const [channels, setChannels] = useState<any[]>([]);
-  const [waAccounts, setWaAccounts] = useState<any[]>([]);
+  const [exceptions, setExceptions] = useState<ExceptionQueue | null>(null);
+  const [overview, setOverview] = useState<OverviewResponse["overview"] | null>(null);
+  const [approvals, setApprovals] = useState<ApprovalsResponse | null>(null);
+  const [recent, setRecent] = useState<ApprovalsResponse | null>(null);
+  const [opt, setOpt] = useState<OptReport | null>(null);
+  const [policy, setPolicy] = useState<Policy | null>(null);
+  const [ai, setAi] = useState<AiConfig | null>(null);
+  const [channels, setChannels] = useState<ChannelAccount[]>([]);
+  const [waAccounts, setWaAccounts] = useState<WaAccount[]>([]);
   const [err, setErr] = useState<string|null>(null);
   useEffect(() => {
     (async () => {
       try {
         const [a, o, ap, op, pol, rec, aiCfg, ch, wa] = await Promise.allSettled([
-          api("/operations/attention?limit=10"),
-          api("/campaigns/overview?days=30"),
-          api("/approvals?status=pending&limit=10"),
-          api("/optimization/report"),
-          api("/automation/policy"),
-          api("/approvals?limit=8"),
-          api("/ai/config"),
-          api("/channels/accounts"),
-          api("/whatsapp/accounts"),
+          api<{ exceptions: ExceptionQueue }>("/operations/exceptions?limit=10"),
+          api<OverviewResponse>("/campaigns/overview?days=30"),
+          api<ApprovalsResponse>("/approvals?status=pending&limit=10"),
+          api<{ report?: OptReport } & OptReport>("/optimization/report"),
+          api<{ policy?: Policy } & Policy>("/automation/policy"),
+          api<ApprovalsResponse>("/approvals?limit=8"),
+          api<{ config?: AiConfig } & AiConfig>("/ai/config"),
+          api<{ accounts?: ChannelAccount[]; items?: ChannelAccount[] } | ChannelAccount[]>("/channels/accounts"),
+          api<{ accounts?: WaAccount[]; items?: WaAccount[] } | WaAccount[]>("/whatsapp/accounts"),
         ]);
-        if (a.status==="fulfilled") setAttention(a.value.attention || a.value);
+        if (a.status==="fulfilled") setExceptions(a.value.exceptions);
         if (o.status==="fulfilled") setOverview(o.value.overview || o.value);
         if (ap.status==="fulfilled") setApprovals(ap.value);
         if (op.status==="fulfilled") setOpt(op.value.report || op.value);
         if (pol.status==="fulfilled") setPolicy(pol.value.policy || pol.value);
         if (rec.status==="fulfilled") setRecent(rec.value);
         if (aiCfg.status==="fulfilled") setAi(aiCfg.value.config || aiCfg.value);
-        if (ch.status==="fulfilled") setChannels(ch.value.accounts || ch.value.items || ch.value || []);
-        if (wa.status==="fulfilled") setWaAccounts(wa.value.accounts || wa.value.items || wa.value || []);
-      } catch(e:any){ setErr(e.message); }
+        if (ch.status==="fulfilled") {
+          const v = ch.value;
+          setChannels(Array.isArray(v) ? v : (v.accounts || v.items || []));
+        }
+        if (wa.status==="fulfilled") {
+          const v = wa.value;
+          setWaAccounts(Array.isArray(v) ? v : (v.accounts || v.items || []));
+        }
+      } catch(e: unknown){ setErr(e && typeof e === "object" && "message" in e ? String((e as { message?: unknown }).message) : "Failed to load dashboard"); }
     })();
   }, []);
-  const items = attention?.items || [];
+  const items = exceptions?.items || [];
   const pending = approvals?.requests || approvals?.items || [];
   const trail = recent?.requests || recent?.items || [];
   const governed = policy ? [
@@ -104,7 +133,7 @@ export default function DashboardPage() {
       </section>
 
       <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <Stat label="Needs attention" value={attention?.summary?.total ?? items.length ?? '—'} hint={`${attention?.summary?.high ?? 0} high priority`} tone="amber" />
+        <Stat label="Exceptions shown" value={exceptions?.summary?.total ?? '—'} hint={`Bounded snapshot · ${exceptions?.summary?.high ?? 0} high priority`} tone="amber" />
         <Stat label="Pending approvals" value={pending.length ?? opt?.summary?.pendingApprovals ?? '—'} hint="Important actions awaiting decision" tone="rose" />
         <Stat label="Active campaigns" value={overview?.summary?.active ?? '—'} hint={`${overview?.summary?.leads ?? 0} leads, ${overview?.summary?.conversions ?? 0} conversions`} tone="teal" />
         <Stat label="Paid revenue (tracked)" value={formatMoney(opt?.summary?.paidRevenueCents)} hint={`${opt?.summary?.openConversations ?? 0} open conversations`} tone="emerald" />
@@ -112,17 +141,18 @@ export default function DashboardPage() {
 
       <div className="grid xl:grid-cols-2 gap-6">
         <section className="card p-5">
-          <div className="flex items-center justify-between mb-4"><h2 className="font-semibold">Needs attention</h2><Link href="/inbox" className="text-sm text-teal-700 hover:underline">View inbox</Link></div>
+          <div className="flex items-center justify-between mb-4"><h2 className="font-semibold">Needs attention · snapshot</h2><Link href="/operations" className="text-sm text-teal-700 hover:underline">Explain exceptions</Link></div>
           <div className="space-y-3">
-            {items.length===0 && <div className="text-sm text-slate-500">No urgent items right now.</div>}
-            {items.map((it:any)=> (
+            {items.length===0 && <div className="text-sm text-slate-500">{exceptions ? "No matching exceptions in this snapshot. Review the inbox for other work." : "Exception data is unavailable; this is not an empty queue."}</div>}
+            {items.map((it)=> (
               <div key={it.id} className="rounded-xl border p-3 bg-slate-50/50">
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-medium text-sm">{it.title}</div>
                   <span className={`badge ${it.priority==='high'?'bg-rose-100 text-rose-700':it.priority==='medium'?'bg-amber-100 text-amber-700':'bg-slate-100 text-slate-700'}`}>{it.priority}</span>
                 </div>
                 <div className="text-sm text-slate-600 mt-1">{it.reason}</div>
-                <div className="text-xs text-teal-700 mt-2">Suggested: {it.suggestedAction}</div>
+                 <div className="text-xs text-teal-700 mt-2">Suggested: {it.suggestedAction}</div>
+                 {it.href && <Link href={it.href} className="mt-2 inline-block text-sm text-teal-800 underline">Review conversation</Link>}
               </div>
             ))}
           </div>
@@ -132,7 +162,7 @@ export default function DashboardPage() {
           <div className="flex items-center justify-between mb-4"><h2 className="font-semibold">Pending approvals & impact</h2><Link href="/approvals" className="text-sm text-teal-700 hover:underline">Open queue</Link></div>
           <div className="space-y-3">
             {pending.length===0 && <div className="text-sm text-slate-500">No actions waiting for approval. Autonomous actions proceed within policy and are recorded.</div>}
-            {pending.map((r:any)=> (
+            {pending.map((r)=> (
               <div key={r.id} className="rounded-xl border p-3">
                 <div className="flex items-center justify-between gap-2"><div className="font-medium text-sm">{r.title}</div><span className="badge bg-amber-100 text-amber-700">{r.riskLevel || r.risk_level}</span></div>
                 <div className="text-sm text-slate-600 mt-1">{r.reason || r.actionType}</div>
@@ -161,9 +191,9 @@ export default function DashboardPage() {
             </div>;
           }
           const ov = ga4.reports.overview.rows?.[0] || {};
-          const fmt = (v:any)=>{ const n=Number(v); return Number.isFinite(n)? (Number.isInteger(n)? n.toLocaleString() : (Math.round(n*100)/100).toLocaleString()) : '0'; };
-          const items = [["Total users", ov.totalUsers],["Sessions", ov.sessions],["Engaged sessions", ov.engagedSessions],["Page/screen views", ov.screenPageViews],["Event count", ov.eventCount],["Conversions", ov.conversions]];
-          return <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">{items.map(([label,val]:any)=><div key={label} className="rounded-xl border p-3 bg-slate-50"><div className="text-xs text-slate-500">{label}</div><div className="text-xl font-semibold mt-1">{fmt(val)}</div></div>)}</div>;
+          const fmt = (v: unknown)=>{ const n=Number(v); return Number.isFinite(n)? (Number.isInteger(n)? n.toLocaleString() : (Math.round(n*100)/100).toLocaleString()) : '0'; };
+          const items: Array<[string, unknown]> = [["Total users", ov.totalUsers],["Sessions", ov.sessions],["Engaged sessions", ov.engagedSessions],["Page/screen views", ov.screenPageViews],["Event count", ov.eventCount],["Conversions", ov.conversions]];
+          return <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">{items.map(([label,val])=><div key={label} className="rounded-xl border p-3 bg-slate-50"><div className="text-xs text-slate-500">{label}</div><div className="text-xl font-semibold mt-1">{fmt(val)}</div></div>)}</div>;
         })()}
         {opt?.ga4?.available && <p className="text-xs text-slate-500">Available in GA4 for this property: {opt.ga4.available.metricCount} metrics, {opt.ga4.available.dimensionCount} dimensions. Open Full GA4 report to view detailed tables and the complete catalog.</p>}
       </section>
@@ -182,11 +212,11 @@ export default function DashboardPage() {
             return <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700"><p className="font-medium">{sc?.message || "Search Console is not connected."}</p><p className="mt-1">Optional: connect Search Console to see Google search queries, clicks, impressions, CTR, and position.</p></div>;
           }
           const ov = sc.overview || {};
-          const fmtNum = (v:any)=>{ const n=Number(v); return Number.isFinite(n)? Math.round(n).toLocaleString() : "0"; };
-          const fmtPct = (v:any)=>{ const n=Number(v); return Number.isFinite(n)? `${Math.round(n*1000)/10}%` : "0%"; };
-          const fmtPos = (v:any)=>{ const n=Number(v); return Number.isFinite(n)? (Math.round(n*10)/10).toLocaleString() : "0"; };
-          const items = [["Clicks", fmtNum(ov.clicks)],["Impressions", fmtNum(ov.impressions)],["CTR", fmtPct(ov.ctr)],["Avg position", fmtPos(ov.position)]];
-          return <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">{items.map(([label,val]:any)=><div key={label} className="rounded-xl border p-3 bg-slate-50"><div className="text-xs text-slate-500">{label}</div><div className="text-xl font-semibold mt-1">{val}</div></div>)}</div>;
+          const fmtNum = (v: unknown)=>{ const n=Number(v); return Number.isFinite(n)? Math.round(n).toLocaleString() : "0"; };
+          const fmtPct = (v: unknown)=>{ const n=Number(v); return Number.isFinite(n)? `${Math.round(n*1000)/10}%` : "0%"; };
+          const fmtPos = (v: unknown)=>{ const n=Number(v); return Number.isFinite(n)? (Math.round(n*10)/10).toLocaleString() : "0"; };
+          const items: Array<[string, string]> = [["Clicks", fmtNum(ov.clicks)],["Impressions", fmtNum(ov.impressions)],["CTR", fmtPct(ov.ctr)],["Avg position", fmtPos(ov.position)]];
+          return <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">{items.map(([label,val])=><div key={label} className="rounded-xl border p-3 bg-slate-50"><div className="text-xs text-slate-500">{label}</div><div className="text-xl font-semibold mt-1">{val}</div></div>)}</div>;
         })()}
       </section>
 
@@ -194,7 +224,7 @@ export default function DashboardPage() {
         <section className="card p-5">
           <div className="flex items-center justify-between mb-4"><h2 className="font-semibold">Optimization & closed-loop insights</h2><span className="text-xs text-slate-500">Learn → recommend → act (governed)</span></div>
           <div className="grid md:grid-cols-2 gap-3">
-            {(opt?.recommendations||[]).slice(0,6).map((rec:any, i:number)=> (
+            {(opt?.recommendations||[]).slice(0,6).map((rec, i)=> (
               <div key={i} className="rounded-xl border p-3 bg-white"><div className="text-xs uppercase tracking-wide text-slate-500">{rec.type} · {rec.priority}</div><div className="text-sm mt-1">{rec.message}</div></div>
             ))}
             {(!opt?.recommendations || opt.recommendations.length===0) && <div className="text-sm text-slate-500">No recommendations yet. As campaigns, conversations, and orders flow in, NEXUS will surface ROI and ops insights to guide governed actions.</div>}
@@ -204,7 +234,7 @@ export default function DashboardPage() {
           <div className="flex items-center justify-between mb-4"><h2 className="font-semibold">Recent trust trail</h2><Link href="/approvals" className="text-sm text-teal-700 hover:underline">View all</Link></div>
           <div className="space-y-2">
             {trail.length===0 && <div className="text-sm text-slate-500">No audited actions yet. Important actions and decisions will appear here.</div>}
-            {trail.map((r:any)=> (
+            {trail.map((r)=> (
               <div key={r.id} className="flex items-center justify-between gap-3 rounded-xl border p-3 text-sm">
                 <div className="min-w-0"><div className="font-medium truncate">{r.title}</div><div className="text-xs text-slate-500">{r.actionType} · {r.requestedBySource || '—'}</div></div>
                 <span className={`badge ${r.status==='pending'?'bg-amber-100 text-amber-700':r.status==='executed'||r.status==='approved'?'bg-emerald-100 text-emerald-700':r.status==='rejected'?'bg-rose-100 text-rose-700':'bg-slate-100 text-slate-700'}`}>{r.status}</span>

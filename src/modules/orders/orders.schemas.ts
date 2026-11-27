@@ -15,7 +15,7 @@ export const createOrderSchema = z.object({
   conversationId: z.uuid().nullable().optional(),
   leadId: z.uuid().nullable().optional(),
   status: z.enum(["draft","pending","paid","fulfilled","cancelled","refunded"]).default("draft"),
-  currency: z.string().trim().toUpperCase().length(3).default("USD"),
+  currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).default("USD"),
   externalId: z.string().trim().min(1).max(200).nullable().optional(),
   notes: z.string().trim().max(4000).nullable().optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),

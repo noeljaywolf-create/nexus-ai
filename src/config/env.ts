@@ -3,6 +3,7 @@ import "dotenv/config";
 import { parseBaseUrls, normalizeBaseUrl } from "./outbound-urls.js";
 
 const envSchema = z.object({
+  HOST: z.string().min(1).default("0.0.0.0"),
   PORT: z.coerce.number().int().positive().default(3000),
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
   APP_DATABASE_URL: z
@@ -54,6 +55,8 @@ const envSchema = z.object({
   MEDIA_MAX_BYTES: z.coerce.number().int().positive().max(100_000_000).default(25_000_000),
   /** Comma-separated browser origins allowed to access MCP. No Origin is OK. */
   MCP_ALLOWED_ORIGINS: z.string().default(""),
+  /** Comma-separated browser origins allowed by CORS. If empty, APP_PUBLIC_URL is used in production and localhost is allowed in development. */
+  CORS_ALLOWED_ORIGINS: z.string().default(""),
   LLM_OPENAI_BASE_URLS: z.string().default("https://api.openai.com"),
   LLM_ANTHROPIC_BASE_URLS: z.string().default("https://api.anthropic.com"),
   LLM_GEMINI_BASE_URLS: z.string().default("https://generativelanguage.googleapis.com"),
@@ -64,7 +67,7 @@ const envSchema = z.object({
   /** Recovery mail defaults to no-network development delivery. */
   EMAIL_SEND_MODE: z.enum(["log", "smtp"]).default("log"),
   EMAIL_FROM: z.email().optional(),
-  APP_PUBLIC_URL: z.url().default("http://localhost:5173"),
+  APP_PUBLIC_URL: z.url().default("http://127.0.0.1:3001"),
   SMTP_HOST: z.string().min(1).optional(),
   SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
   SMTP_SECURE: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
@@ -125,8 +128,9 @@ const envSchema = z.object({
       issue("JWT_SECRET", "Production requires a strong non-placeholder JWT secret (at least 48 characters)");
     }
     if (value.DEV_API_KEY) issue("DEV_API_KEY", "Development API access must be disabled in production");
-    if (value.WHATSAPP_SEND_MODE !== "live") issue("WHATSAPP_SEND_MODE", "Production requires verified live WhatsApp routing");
-    if (!value.WHATSAPP_APP_SECRET || !/^[a-f0-9]{32}$/i.test(value.WHATSAPP_APP_SECRET)) issue("WHATSAPP_APP_SECRET", "Production requires a valid 32-hex-character Meta app secret");
+    if (value.WHATSAPP_SEND_MODE === "live" && (!value.WHATSAPP_APP_SECRET || !/^[a-f0-9]{32}$/i.test(value.WHATSAPP_APP_SECRET))) {
+      issue("WHATSAPP_APP_SECRET", "Live WhatsApp mode requires a valid 32-hex-character Meta app secret");
+    }
   }
   if (value.SECRETS_ENCRYPTION_KEY) {
     const raw = value.SECRETS_ENCRYPTION_KEY;

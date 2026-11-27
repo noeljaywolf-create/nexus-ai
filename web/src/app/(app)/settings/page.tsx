@@ -1,6 +1,33 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+
+function getErrorMessage(e: unknown, fallback: string): string {
+  if (e instanceof TypeError && e.message === "Failed to fetch") return "Cannot reach the NEXUS API. Check the server connection and try again.";
+  if (e instanceof Error && e.message) return e.message;
+  if (e && typeof e === "object") {
+    const rec = e as Record<string, unknown>;
+    if (typeof rec.message === "string" && rec.message) return rec.message;
+  }
+  return fallback;
+}
+
+function getApiErrorMessage(e: unknown, fallback: string): string {
+  if (e && typeof e === "object") {
+    const rec = e as Record<string, unknown>;
+    const data = rec.data;
+    if (data && typeof data === "object") {
+      const d = data as Record<string, unknown>;
+      if (typeof d.error === "string" && d.error) return d.error;
+    }
+  }
+  return getErrorMessage(e, fallback);
+}
+
+type JsonRecord = Record<string, unknown>;
+const asRec = (v: unknown): JsonRecord => (v && typeof v === 'object' && !Array.isArray(v) ? v as JsonRecord : {});
+const asArr = (v: unknown): JsonRecord[] => Array.isArray(v) ? v as JsonRecord[] : [];
+const asStr = (v: unknown, d = ''): string => typeof v === 'string' ? v : (v == null ? d : String(v));
 
 const API_SCOPES = ["campaigns:read","campaigns:write","conversations:read","conversations:write","contacts:read","tracking:write","inventory:read","inventory:manage"];
 const providerKeyLinks: Record<string, { label: string; href: string }> = {
@@ -40,23 +67,24 @@ function composeKnowledge(p: SimpleProfile): string {
 }
 
 export default function SettingsPage() {
-  const [policy, setPolicy] = useState<any>(null);
-  const [ai, setAi] = useState<any>(null);
-  const [channels, setChannels] = useState<any[]>([]);
-  const [waAccounts, setWaAccounts] = useState<any[]>([]);
-  const [apiKeys, setApiKeys] = useState<any[]>([]);
+  const [policy, setPolicy] = useState<JsonRecord | null>(null);
+  const [ai, setAi] = useState<JsonRecord | null>(null);
+  const [channels, setChannels] = useState<JsonRecord[]>([]);
+  const [waAccounts, setWaAccounts] = useState<JsonRecord[]>([]);
+  const [apiKeys, setApiKeys] = useState<JsonRecord[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [aiMsg, setAiMsg] = useState<string | null>(null);
   const [aiErr, setAiErr] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [clearApiKey, setClearApiKey] = useState(false);
   const [testText, setTestText] = useState("Hi, I need help with your services.");
-  const [testResult, setTestResult] = useState<any>(null);
+  const [testResult, setTestResult] = useState<JsonRecord | null>(null);
   const [testing, setTesting] = useState(false);
   const [savingAi, setSavingAi] = useState(false);
-  const [capEdits, setCapEdits] = useState<Record<string, any>>({});
+  const [capEdits, setCapEdits] = useState<Record<string, JsonRecord>>({});
   const [capMsg, setCapMsg] = useState<string | null>(null);
   const [capErr, setCapErr] = useState<string | null>(null);
   const [savingCaps, setSavingCaps] = useState(false);
@@ -70,10 +98,10 @@ export default function SettingsPage() {
   const [createdSecret, setCreatedSecret] = useState<string | null>(null);
   const [newCh, setNewCh] = useState({ channel: "whatsapp", name: "", externalId: "", status: "active" });
   const [newWa, setNewWa] = useState({ phoneNumberId: "", wabaId: "", displayPhone: "", accessToken: "" });
-  const [waSetup, setWaSetup] = useState<any>(null);
+  const [waSetup, setWaSetup] = useState<JsonRecord | null>(null);
   const [waSetupError, setWaSetupError] = useState<string | null>(null);
   const [waSetupLoading, setWaSetupLoading] = useState(true);
-  const [waEsConfig, setWaEsConfig] = useState<any>(null);
+  const [waEsConfig, setWaEsConfig] = useState<JsonRecord | null>(null);
   const [waEsBusy, setWaEsBusy] = useState(false);
   const [waControls, setWaControls] = useState<{sendMode: 'log' | 'live'; receiveEnabled: boolean} | null>(null);
   const [waControlsBusy, setWaControlsBusy] = useState(false);
@@ -85,7 +113,7 @@ export default function SettingsPage() {
   const [waVerifyBusy, setWaVerifyBusy] = useState<string | null>(null);
   const [waVerifyResults, setWaVerifyResults] = useState<Record<string, { ok: boolean; message: string }>>({});
   const [waTraceBusy, setWaTraceBusy] = useState<string | null>(null);
-  const [waTraces, setWaTraces] = useState<Record<string, any>>({});
+  const [waTraces, setWaTraces] = useState<Record<string, JsonRecord>>({});
   const [showWaToken, setShowWaToken] = useState(false);
   const [newKey, setNewKey] = useState({ name: "", scopes: ["campaigns:read", "conversations:read"] as string[] });
   // Simple setup (non-technical)
@@ -93,12 +121,12 @@ export default function SettingsPage() {
   const [simpleMsg, setSimpleMsg] = useState<string | null>(null);
   const [simpleErr, setSimpleErr] = useState<string | null>(null);
   const [savingSimple, setSavingSimple] = useState(false);
-  const [localAi, setLocalAi] = useState<any>(null);
+  const [localAi, setLocalAi] = useState<JsonRecord | null>(null);
   const [checkingLocal, setCheckingLocal] = useState(false);
   const [showAdvancedAi, setShowAdvancedAi] = useState(false);
   const [showAdvancedOps, setShowAdvancedOps] = useState(false);
-  const [waHealth, setWaHealth] = useState<any>(null);
-  const [waTemplates, setWaTemplates] = useState<any[]>([]);
+  const [waHealth, setWaHealth] = useState<JsonRecord | null>(null);
+  const [waTemplates, setWaTemplates] = useState<JsonRecord[]>([]);
   const [waTplMsg, setWaTplMsg] = useState<string | null>(null);
   const [waTplErr, setWaTplErr] = useState<string | null>(null);
   const [newTpl, setNewTpl] = useState({ name: "", languageCode: "en_US", status: "unknown", category: "", bodyPreview: "", notes: "" });
@@ -107,62 +135,62 @@ export default function SettingsPage() {
   const loadWaSetup = async () => {
     setWaSetupLoading(true); setWaSetupError(null);
     try {
-      const r = await api("/whatsapp/setup", { signal: AbortSignal.timeout(15_000) });
-      setWaSetup(r.setup); setWaAppId(r.setup?.appId || "");
-    } catch (e: any) {
+      const r = await api<JsonRecord>("/whatsapp/setup", { signal: AbortSignal.timeout(15_000) });
+      const setup = asRec(r.setup); setWaSetup(setup); setWaAppId(asStr(setup.appId));
+    } catch (e: unknown) {
       setWaSetup(null);
-      setWaSetupError(e?.message || "Could not load Meta app setup. Check your API connection and workspace permissions.");
+      setWaSetupError(getErrorMessage(e, "Could not load Meta app setup. Check your API connection and workspace permissions."));
     } finally { setWaSetupLoading(false); }
   };
 
   const loadWaControls = async () => {
-    try { const r = await api('/whatsapp/controls'); setWaControls(r.controls); }
-    catch (e: any) { setWaControlsFeedback(e.message || 'Could not load sending/receiving controls'); }
+    try { const r = await api<JsonRecord>('/whatsapp/controls'); setWaControls(r.controls as {sendMode:'log'|'live';receiveEnabled:boolean} | null); }
+    catch (e: unknown) { setWaControlsFeedback(getErrorMessage(e, 'Could not load sending/receiving controls')); }
   };
   useEffect(() => { void loadWaControls(); }, []);
   const changeWaControls = async (next: {sendMode: 'log' | 'live'; receiveEnabled: boolean}) => {
     if (next.sendMode === 'live' && waControls?.sendMode !== 'live' && !window.confirm('Enable real WhatsApp sending for this workspace? New manual replies and enabled AI auto-replies will be sent to Meta. Meta limits and charges may apply. Old simulated replies will not be replayed.')) return;
     setWaControlsBusy(true); setWaControlsFeedback('');
     try {
-      const r = await api('/whatsapp/controls', {method:'PUT', body:JSON.stringify(next), signal:AbortSignal.timeout(15000)});
-      setWaControls(r.controls); setWaControlsFeedback('WhatsApp controls saved.'); setWaTraces({});
-    } catch (e: any) { setWaControlsFeedback(e.message || 'Could not save controls'); }
+      const r = await api<JsonRecord>('/whatsapp/controls', {method:'PUT', body:JSON.stringify(next), signal:AbortSignal.timeout(15000)});
+      setWaControls(r.controls as {sendMode:'log'|'live';receiveEnabled:boolean} | null); setWaControlsFeedback('WhatsApp controls saved.'); setWaTraces({});
+    } catch (e: unknown) { setWaControlsFeedback(getErrorMessage(e, 'Could not save controls')); }
     finally { setWaControlsBusy(false); }
   };
 
   const load = async () => {
-    try { const r = await api("/automation/policy"); setPolicy(r.policy || r); } catch (e: any) { setErr(e.message); }
+    try { const r = await api<JsonRecord>("/automation/policy"); setPolicy(asRec(r.policy) && Object.keys(asRec(r.policy)).length ? asRec(r.policy) : r); } catch (e: unknown) { setErr(getErrorMessage(e, "An error occurred")); setPolicy({}); }
     try {
-      const r = await api("/ai/config"); const cfg = r.config || r; setAi(cfg);
-      setProfile((p) => ({ ...splitKnowledge(cfg.knowledge), preset: p.preset || "general" }));
-      const edits: Record<string, any> = {};
-      for (const c of (cfg.capabilities || [])) edits[c.capability] = { provider: c.provider || "", model: c.model || "", baseUrl: c.baseUrl || "", enabled: c.enabled !== false, apiKey: "", clearApiKey: false, hasApiKey: !!c.hasApiKey, source: c.source };
+      const r = await api<JsonRecord>("/ai/config"); const cfg = (asRec(r.config) && Object.keys(asRec(r.config)).length ? asRec(r.config) : r); setAi(cfg);
+      setProfile((p) => ({ ...splitKnowledge(asStr(cfg.knowledge)), preset: p.preset || "general" }));
+      const edits: Record<string, JsonRecord> = {};
+      for (const c of asArr(cfg.capabilities)) edits[asStr(c.capability)] = { provider: asStr(c.provider), model: asStr(c.model), baseUrl: asStr(c.baseUrl), enabled: c.enabled !== false, apiKey: "", clearApiKey: false, hasApiKey: !!c.hasApiKey, source: c.source };
       setCapEdits(edits);
-    } catch (e: any) { setAiErr(e.message || "Could not load AI config (check permissions)."); }
-    try { const r = await api("/channels/accounts"); setChannels(r.accounts || r.items || r || []); } catch { setChannels([]); }
-    try { const r = await api("/whatsapp/accounts"); setWaAccounts(r.accounts || []); } catch { setWaAccounts([]); }
-    try { const r = await api("/whatsapp/health"); setWaHealth(r); } catch { setWaHealth(null); }
-    try { const r = await api("/whatsapp/templates?limit=100"); setWaTemplates(r.items || []); } catch { setWaTemplates([]); }
-    try { const r = await api("/api-keys"); setApiKeys(r.apiKeys || r.keys || []); } catch { setApiKeys([]); }
+    } catch (e: unknown) { setAiErr(getErrorMessage(e, "Could not load AI config (check permissions).")); setAi({}); }
+    try { const r = await api<JsonRecord>("/channels/accounts"); { const a = asArr(r.accounts); const i = asArr(r.items); setChannels(a.length ? a : i); } } catch { setChannels([]); }
+    try { const r = await api<JsonRecord>("/whatsapp/accounts"); setWaAccounts(asArr(r.accounts)); } catch { setWaAccounts([]); }
+    try { const r = await api<JsonRecord>("/whatsapp/health"); setWaHealth(r); } catch { setWaHealth(null); }
+    try { const r = await api<JsonRecord>("/whatsapp/templates?limit=100"); setWaTemplates(asArr(r.items)); } catch { setWaTemplates([]); }
+    try { const r = await api<JsonRecord>("/api-keys"); { const a = asArr(r.apiKeys); const k = asArr(r.keys); setApiKeys(a.length ? a : k); } } catch { setApiKeys([]); }
+    setLoaded(true);
   };
   useEffect(() => { load(); }, []);
-  const loadWaEsConfig = async () => { try { setWaEsConfig(await api("/whatsapp/embedded-signup/config", { signal: AbortSignal.timeout(15_000) })); } catch { setWaEsConfig(null); } };
+  const loadWaEsConfig = async () => { try { setWaEsConfig(await api<JsonRecord>("/whatsapp/embedded-signup/config", { signal: AbortSignal.timeout(15_000) })); } catch { setWaEsConfig(null); } };
   useEffect(() => { void loadWaSetup(); void loadWaEsConfig(); }, []);
 
-  const hasExternalOrLocalModel = useMemo(() => !!(ai?.provider && ai.provider !== "fallback") || (ai?.capabilities || []).some((c: any) => c.source === "configured" && c.provider && c.provider !== "fallback"), [ai]);
 
   const save = async () => {
     setErr(null); setMsg(null);
-    try { const r = await api("/automation/policy", { method: "PUT", body: JSON.stringify(policy) }); setPolicy(r.policy || r); setMsg("Automation policy saved"); }
-    catch (e: any) { setErr(e.message); }
+    try { const r = await api<JsonRecord>("/automation/policy", { method: "PUT", body: JSON.stringify(policy) }); setPolicy(asRec(r.policy) && Object.keys(asRec(r.policy)).length ? asRec(r.policy) : r); setMsg("Automation policy saved"); }
+    catch (e: unknown) { setErr(getErrorMessage(e, "An error occurred")); }
   };
 
   const saveAi = async () => {
     if (!ai) return;
     setSavingAi(true); setAiErr(null); setAiMsg(null);
     try {
-      const payload: any = { ...ai };
-      const body: any = {
+      const payload: JsonRecord = { ...(ai || {}) };
+      const body: JsonRecord = {
         enabled: !!payload.enabled, autoReply: !!payload.autoReply, provider: payload.provider || "fallback",
         model: payload.model ?? null, baseUrl: payload.baseUrl ?? null, systemPrompt: payload.systemPrompt ?? null,
         knowledge: payload.knowledge ?? null, temperature: payload.temperature ?? 0.7, handoffThreshold: payload.handoffThreshold ?? 40,
@@ -170,57 +198,57 @@ export default function SettingsPage() {
       };
       if (apiKeyInput.trim()) body.apiKey = apiKeyInput.trim();
       if (clearApiKey) body.clearApiKey = true;
-      const r = await api("/ai/config", { method: "PUT", body: JSON.stringify(body) });
-      setAi(r.config || r); setApiKeyInput(""); setClearApiKey(false);
+      const r = await api<JsonRecord>("/ai/config", { method: "PUT", body: JSON.stringify(body) });
+      setAi(asRec(r.config) && Object.keys(asRec(r.config)).length ? asRec(r.config) : r); setApiKeyInput(""); setClearApiKey(false);
       setAiMsg("AI agent configuration saved.");
-    } catch (e: any) { setAiErr(e.message || "Failed to save AI config"); }
+    } catch (e: unknown) { setAiErr(getErrorMessage(e, "Failed to save AI config")); }
     finally { setSavingAi(false); }
   };
 
   const runTest = async () => {
     setTesting(true); setAiErr(null); setSimpleErr(null); setTestResult(null);
-    try { const r = await api("/ai/test", { method: "POST", body: JSON.stringify({ message: testText }) }); setTestResult(r.decision || r); }
-    catch (e: any) { const m = e.message || "Test failed"; setAiErr(m); setSimpleErr(m); }
+    try { const r = await api<JsonRecord>("/ai/test", { method: "POST", body: JSON.stringify({ message: testText }) }); setTestResult(asRec(r.decision) && Object.keys(asRec(r.decision)).length ? asRec(r.decision) : r); }
+    catch (e: unknown) { const m = getErrorMessage(e, "Test failed"); setAiErr(m); setSimpleErr(m); }
     finally { setTesting(false); }
   };
 
-  const setCap = (cap: string, patch: any) => setCapEdits((prev) => ({ ...prev, [cap]: { ...(prev[cap] || {}), ...patch } }));
+  const setCap = (cap: string, patch: JsonRecord) => setCapEdits((prev) => ({ ...prev, [cap]: { ...(prev[cap] || {}), ...patch } }));
   const saveCapabilities = async () => {
     setSavingCaps(true); setCapErr(null); setCapMsg(null);
     try {
-      const capabilities: Record<string, any> = {};
+      const capabilities: Record<string, JsonRecord> = {};
       for (const [cap, v] of Object.entries(capEdits)) {
-        const c: any = { provider: v.provider || undefined, model: v.model?.trim() ? v.model.trim() : null, baseUrl: v.baseUrl?.trim() ? v.baseUrl.trim() : null, enabled: !!v.enabled };
-        if (v.apiKey && v.apiKey.trim()) c.apiKey = v.apiKey.trim();
-        if (v.clearApiKey) c.clearApiKey = true;
+        const vRec = v as JsonRecord; const c: JsonRecord = { provider: (typeof vRec.provider === "string" && vRec.provider) || undefined, model: typeof vRec.model === "string" && vRec.model.trim() ? vRec.model.trim() : null, baseUrl: typeof vRec.baseUrl === "string" && vRec.baseUrl.trim() ? vRec.baseUrl.trim() : null, enabled: !!vRec.enabled };
+        if (typeof vRec.apiKey === "string" && vRec.apiKey.trim()) c.apiKey = vRec.apiKey.trim();
+        if (vRec.clearApiKey) c.clearApiKey = true;
         capabilities[cap] = c;
       }
-      const r = await api("/ai/config", { method: "PUT", body: JSON.stringify({ capabilities }) });
-      const cfg = r.config || r; setAi(cfg);
-      const edits: Record<string, any> = {};
-      for (const c of (cfg.capabilities || [])) edits[c.capability] = { provider: c.provider || "", model: c.model || "", baseUrl: c.baseUrl || "", enabled: c.enabled !== false, apiKey: "", clearApiKey: false, hasApiKey: !!c.hasApiKey, source: c.source };
+      const r = await api<JsonRecord>("/ai/config", { method: "PUT", body: JSON.stringify({ capabilities }) });
+      const cfg = (Object.keys(asRec(r.config)).length ? asRec(r.config) : r) as JsonRecord; setAi(cfg);
+      const edits: Record<string, JsonRecord> = {};
+      for (const c of asArr(cfg.capabilities)) edits[asStr(c.capability)] = { provider: asStr(c.provider), model: asStr(c.model), baseUrl: asStr(c.baseUrl), enabled: c.enabled !== false, apiKey: "", clearApiKey: false, hasApiKey: !!c.hasApiKey, source: c.source };
       setCapEdits(edits);
       setCapMsg("AI provider routing saved.");
-    } catch (e: any) { setCapErr(e.message || "Failed to save capabilities"); }
+    } catch (e: unknown) { setCapErr(getErrorMessage(e, "Failed to save capabilities")); }
     finally { setSavingCaps(false); }
   };
 
   const detectLocal = async () => {
     setCheckingLocal(true);
-    try { const r = await api("/ai/local-availability"); setLocalAi(r); }
+    try { const r = await api<JsonRecord>("/ai/local-availability"); setLocalAi(r); }
     catch { setLocalAi({ ollama: { available: false, baseUrl: null, models: [] } }); }
     finally { setCheckingLocal(false); }
   };
 
   const useOllama = async () => {
-    if (!localAi?.ollama?.available) return;
+    const localOllamaRec = asRec(asRec(localAi).ollama); if (!localOllamaRec.available) return;
     setSimpleErr(null); setSimpleMsg(null); setSavingSimple(true);
     try {
-      const model = localAi.ollama.models?.[0] || "llama3.1";
-      const r = await api("/ai/config", { method: "PUT", body: JSON.stringify({ provider: "ollama", model, baseUrl: localAi.ollama.baseUrl, enabled: true, autoReply: ai?.autoReply ?? true }) });
-      setAi(r.config || r);
+      const localOllamaRec2 = asRec(asRec(localAi).ollama); const model = asStr((asArr(localOllamaRec2.models)[0] as unknown), "llama3.1") || "llama3.1";
+      const r = await api<JsonRecord>("/ai/config", { method: "PUT", body: JSON.stringify({ provider: "ollama", model, baseUrl: asStr(localOllamaRec2.baseUrl), enabled: true, autoReply: ai?.autoReply ?? true }) });
+      setAi(asRec(r.config) && Object.keys(asRec(r.config)).length ? asRec(r.config) : r);
       setSimpleMsg(`Local AI (Ollama) turned on with model "${model}". No external AI keys needed.`);
-    } catch (e: any) { setSimpleErr(e.message || "Could not enable local AI"); }
+    } catch (e: unknown) { setSimpleErr(getErrorMessage(e, "Could not enable local AI")); }
     finally { setSavingSimple(false); }
   };
 
@@ -234,11 +262,11 @@ export default function SettingsPage() {
     try {
       const knowledge = composeKnowledge(profile);
       const systemPrompt = "You are a helpful, polite customer service assistant for this business. Use the business information provided. Never invent prices, stock, availability, policies, or commitments. If you are unsure, or the customer asks for a person, a refund, makes a complaint, or raises anything sensitive, respond with care and help connect them with a human.";
-      const payload: any = { enabled: ai?.enabled ?? true, autoReply: ai?.autoReply ?? true, knowledge: knowledge || null, systemPrompt };
-      const r = await api("/ai/config", { method: "PUT", body: JSON.stringify(payload) });
-      setAi(r.config || r);
+      const payload: JsonRecord = { enabled: ai?.enabled ?? true, autoReply: ai?.autoReply ?? true, knowledge: knowledge || null, systemPrompt };
+      const r = await api<JsonRecord>("/ai/config", { method: "PUT", body: JSON.stringify(payload) });
+      setAi(asRec(r.config) && Object.keys(asRec(r.config)).length ? asRec(r.config) : r);
       setSimpleMsg("Saved. Your built-in agent can greet customers, answer basics using this info, collect details, and hand off to a person when needed — no external AI required.");
-    } catch (e: any) { setSimpleErr(e.message || "Could not save setup"); }
+    } catch (e: unknown) { setSimpleErr(getErrorMessage(e, "Could not save setup")); }
     finally { setSavingSimple(false); }
   };
 
@@ -246,54 +274,54 @@ export default function SettingsPage() {
     setChErr(null); setChMsg(null);
     if (!newCh.externalId.trim()) { setChErr("External/account ID is required."); return; }
     try {
-      await api("/channels/accounts", { method: "POST", body: JSON.stringify({ channel: newCh.channel, name: newCh.name || undefined, externalId: newCh.externalId.trim(), status: newCh.status }) });
+      await api<JsonRecord>("/channels/accounts", { method: "POST", body: JSON.stringify({ channel: newCh.channel, name: newCh.name || undefined, externalId: newCh.externalId.trim(), status: newCh.status }) });
       setChMsg("Channel/account saved.");
       setNewCh({ channel: "whatsapp", name: "", externalId: "", status: "active" });
-      const r = await api("/channels/accounts"); setChannels(r.accounts || r.items || r || []);
-    } catch (e: any) { setChErr(e.message || "Failed to connect channel/account"); }
+      const r = await api<JsonRecord>("/channels/accounts"); { const a = asArr(r.accounts); const i = asArr(r.items); setChannels(a.length ? a : i); }
+    } catch (e: unknown) { setChErr(getErrorMessage(e, "Failed to connect channel/account")); }
   };
 
   const refreshWaMeta = async () => {
-    try { const h = await api("/whatsapp/health"); setWaHealth(h); } catch { /* ignore */ }
-    try { const t = await api("/whatsapp/templates?limit=100"); setWaTemplates(t.items || []); } catch { /* ignore */ }
+    try { const h = await api<JsonRecord>("/whatsapp/health"); setWaHealth(h); } catch { /* ignore */ }
+    try { const t = await api<JsonRecord>("/whatsapp/templates?limit=100"); setWaTemplates(asArr(t.items)); } catch { /* ignore */ }
   };
 
   const connectWhatsapp = async () => {
     setWaErr(null); setWaMsg(null);
     if (!newWa.phoneNumberId.trim() || !newWa.accessToken.trim()) { setWaErr("Phone Number ID and Access Token are required."); return; }
     try {
-      const body: any = { phoneNumberId: newWa.phoneNumberId.trim(), accessToken: newWa.accessToken.trim() };
+      const body: JsonRecord = { phoneNumberId: newWa.phoneNumberId.trim(), accessToken: newWa.accessToken.trim() };
       if (newWa.wabaId.trim()) body.wabaId = newWa.wabaId.trim();
       if (newWa.displayPhone.trim()) body.displayPhone = newWa.displayPhone.trim();
-      const r = await api("/whatsapp/accounts", { method: "POST", body: JSON.stringify(body) });
-      setWaMsg(`WhatsApp account connected${r?.account?.verified ? " and verified" : ""}.`);
+      const r = await api<JsonRecord>("/whatsapp/accounts", { method: "POST", body: JSON.stringify(body) });
+      const acct = asRec(r.account); setWaMsg(`WhatsApp account connected${acct?.verified ? " and verified" : ""}.`);
       setNewWa({ phoneNumberId: "", wabaId: "", displayPhone: "", accessToken: "" });
-      const w = await api("/whatsapp/accounts"); setWaAccounts(w.accounts || []);
+      const w = await api<JsonRecord>("/whatsapp/accounts"); setWaAccounts(asArr(w.accounts));
       await refreshWaMeta();
-    } catch (e: any) { setWaErr(e?.data?.error || e?.message || "Could not connect WhatsApp account. Check the Phone Number ID and access token."); }
+    } catch (e: unknown) { setWaErr(getApiErrorMessage(e, "Could not connect WhatsApp account. Check the Phone Number ID and access token.")); }
   };
 
   const connectWhatsAppMeta = async () => {
     setWaEsBusy(true); setWaErr(null); setWaMsg(null);
     try {
-      const cfg = waEsConfig || await api("/whatsapp/embedded-signup/config", { signal: AbortSignal.timeout(15_000) });
+      const cfg = waEsConfig || await api<JsonRecord>("/whatsapp/embedded-signup/config", { signal: AbortSignal.timeout(15_000) });
       setWaEsConfig(cfg);
       if (!cfg?.available || !cfg?.appId || !cfg?.configId) {
         setWaErr("Meta connect is not set up on this server yet. A one-time platform setup is required (Meta app + Embedded Signup config). You can still use manual setup below.");
         return;
       }
       await new Promise<void>((resolve, reject) => {
-        const w = window as any;
+        const w = window as unknown as { FB?: { init: (args: Record<string, unknown>) => void; login: (cb: (resp: Record<string, unknown>) => void, opts: Record<string, unknown>) => void } };
         if (w.FB) return resolve();
         const id = "facebook-jssdk";
         if (document.getElementById(id)) { const t = setInterval(() => { if (w.FB) { clearInterval(t); resolve(); } }, 100); setTimeout(() => { clearInterval(t); reject(new Error("Facebook SDK did not load.")); }, 10000); return; }
-        w.fbAsyncInit = function () { w.FB.init({ appId: cfg.appId, cookie: false, xfbml: false, version: cfg.graphApiVersion || "v22.0" }); resolve(); };
+        (w as unknown as { fbAsyncInit: () => void }).fbAsyncInit = function () { w.FB!.init({ appId: asStr(cfg.appId), cookie: false, xfbml: false, version: asStr(cfg.graphApiVersion, "v22.0") }); resolve(); };
         const js = document.createElement("script"); js.id = id; js.async = true; js.defer = true; js.src = "https://connect.facebook.net/en_US/sdk.js";
         js.onerror = () => reject(new Error("Could not load Facebook SDK."));
         document.body.appendChild(js);
       });
-      const w = window as any;
-      let sessionInfo: any = null;
+      const w = window as unknown as { FB?: { init: (args: Record<string, unknown>) => void; login: (cb: (resp: Record<string, unknown>) => void, opts: Record<string, unknown>) => void } };
+      let sessionInfo: JsonRecord | null = null;
       const onMessage = (event: MessageEvent) => {
         if (!["https://www.facebook.com", "https://web.facebook.com"].includes(event.origin)) return;
         try {
@@ -305,18 +333,18 @@ export default function SettingsPage() {
       };
       window.addEventListener("message", onMessage);
       await new Promise<void>((resolve, reject) => {
-        w.FB.login((response: any) => {
+        w.FB!.login((response: Record<string, unknown>) => {
           (async () => {
             try {
-              const code = response?.authResponse?.code;
+              const code = (response?.authResponse as JsonRecord | undefined)?.code;
               if (!code) { reject(new Error(response?.status === "unknown" ? "Meta sign-in was cancelled." : "Meta sign-in did not return a code. Please try again.")); return; }
               // Wait briefly for WA_EMBEDDED_SIGNUP message event.
-              for (let i = 0; i < 20 && !sessionInfo?.phone_number_id; i++) await new Promise(r => setTimeout(r, 200));
-              const wabaId = sessionInfo?.waba_id;
-              const phoneNumberId = sessionInfo?.phone_number_id;
+              for (let i = 0; i < 20 && !(sessionInfo as JsonRecord | null)?.phone_number_id; i++) await new Promise(r => setTimeout(r, 200));
+              const wabaId = (sessionInfo as JsonRecord | null)?.waba_id;
+              const phoneNumberId = (sessionInfo as JsonRecord | null)?.phone_number_id;
               if (!wabaId || !phoneNumberId) { reject(new Error("Meta connected, but WhatsApp account details were not received. Please try again and complete the WhatsApp setup in the Meta window.")); return; }
-              const r = await api("/whatsapp/embedded-signup/complete", { method: "POST", signal: AbortSignal.timeout(30_000), body: JSON.stringify({ code, wabaId: String(wabaId), phoneNumberId: String(phoneNumberId) }) });
-              setWaMsg(`WhatsApp connected${r?.account?.display_phone ? ` (${r.account.display_phone})` : ""}. ${r?.subscribed ? "Webhook subscription requested." : ""} ${r?.subscribeError ? `Subscription note: ${r.subscribeError}` : ""} ${r?.registerError || ""}`.trim());
+              const r = await api<JsonRecord>("/whatsapp/embedded-signup/complete", { method: "POST", signal: AbortSignal.timeout(30_000), body: JSON.stringify({ code, wabaId: String(wabaId), phoneNumberId: String(phoneNumberId) }) });
+              const acct = asRec(r.account); setWaMsg(`WhatsApp connected${acct?.display_phone ? ` (${asStr(acct.display_phone)})` : ""}. ${r?.subscribed ? "Webhook subscription requested." : ""} ${r?.subscribeError ? `Subscription note: ${asStr(r.subscribeError)}` : ""} ${asStr(r.registerError)}`.trim());
               await refreshWaMeta();
               await loadWaSetup();
               resolve();
@@ -329,8 +357,8 @@ export default function SettingsPage() {
           extras: { setup: {}, featureType: "", sessionInfoVersion: "3" },
         });
       }).finally(() => window.removeEventListener("message", onMessage));
-    } catch (e: any) {
-      setWaErr(e?.message || "Could not connect WhatsApp with Meta. Please try again.");
+    } catch (e: unknown) {
+      setWaErr(getErrorMessage(e, "Could not connect WhatsApp with Meta. Please try again."));
     } finally {
       setWaEsBusy(false);
     }
@@ -339,15 +367,15 @@ export default function SettingsPage() {
   const saveWaSetup = async () => {
     setWaSetupBusy(true); setWaErr(null); setWaMsg(null); setWaSetupSaveResult(null);
     try {
-      const r = await api("/whatsapp/setup", { method: "PUT", signal: AbortSignal.timeout(15_000), body: JSON.stringify({ appId: waAppId.trim(), ...(waAppSecret.trim() ? { appSecret: waAppSecret.trim() } : {}) }) });
-      setWaSetup(r.setup); setWaAppSecret("");
+      const r = await api<JsonRecord>("/whatsapp/setup", { method: "PUT", signal: AbortSignal.timeout(15_000), body: JSON.stringify({ appId: waAppId.trim(), ...(waAppSecret.trim() ? { appSecret: waAppSecret.trim() } : {}) }) });
+      setWaSetup(asRec(r.setup)); setWaAppSecret("");
       setWaSetupError(null); setWaVerifyResults({});
       setWaSetupSaveResult({ ok: true, message: "App settings saved. Click Verify connection beside your number below." });
       setWaMsg("Meta app settings saved securely. Click Verify connection next to your saved number. This does not send messages or enable live sending.");
-      const w = await api("/whatsapp/accounts"); setWaAccounts(w.accounts || []);
+      const w = await api<JsonRecord>("/whatsapp/accounts"); setWaAccounts(asArr(w.accounts));
       await refreshWaMeta();
-    } catch (e: any) {
-      const message = e?.name === "TimeoutError" ? "Saving timed out. Check the API connection and try again." : e.message || "Could not save Meta app settings";
+    } catch (e: unknown) {
+      const message = (e instanceof Error && e.name === "TimeoutError") ? "Saving timed out. Check the API connection and try again." : getErrorMessage(e, "Could not save Meta app settings");
       setWaErr(message); setWaSetupSaveResult({ ok: false, message });
     }
     finally { setWaSetupBusy(false); }
@@ -357,16 +385,14 @@ export default function SettingsPage() {
     setWaVerifyBusy(id); setWaErr(null); setWaMsg(null);
     setWaVerifyResults(previous => { const next = { ...previous }; delete next[id]; return next; });
     try {
-      const result = await api(`/whatsapp/accounts/${id}/verify`, { method: "POST", body: "{}", signal: AbortSignal.timeout(45_000) });
-      if (!result?.account?.verified) throw new Error("The server did not confirm verification. Check Meta app setup and try again.");
-      setWaAccounts(previous => previous.map(a => a.id === id ? result.account : a));
+      const result = await api<JsonRecord>(`/whatsapp/accounts/${id}/verify`, { method: "POST", body: "{}", signal: AbortSignal.timeout(45_000) });
+      const verifiedAccount = asRec(result.account);
+      if (!verifiedAccount?.verified) throw new Error("The server did not confirm verification. Check Meta app setup and try again.");
+      setWaAccounts(previous => previous.map(a => String(a.id) === id ? verifiedAccount : a));
       setWaVerifyResults(previous => ({ ...previous, [id]: { ok: true, message: "Verified by Meta. No message was sent; sending mode is unchanged." } }));
       void refreshWaMeta();
-    } catch (e: any) {
-      const message = ["TimeoutError", "AbortError"].includes(e?.name)
-        ? "Verification timed out. Check the API connection and try again. No message was sent."
-        : e?.message === "Failed to fetch" ? "Cannot reach the NEXUS API. Check that the backend is running, then try again."
-        : e?.message || "Verification failed. Check your App ID, App Secret, Phone Number ID and token.";
+    } catch (e: unknown) {
+      const errName = e instanceof Error ? e.name : ""; const errMsg = e instanceof Error ? e.message : ""; const message = ["TimeoutError", "AbortError"].includes(errName) ? "Verification timed out. Check the API connection and try again. No message was sent." : errMsg === "Failed to fetch" ? "Cannot reach the NEXUS API. Check that the backend is running, then try again." : getErrorMessage(e, "Verification failed. Check your App ID, App Secret, Phone Number ID and token.");
       setWaVerifyResults(previous => ({ ...previous, [id]: { ok: false, message } }));
     }
     finally { setWaVerifyBusy(null); }
@@ -375,22 +401,19 @@ export default function SettingsPage() {
   const traceWhatsapp = async (id: string) => {
     setWaTraceBusy(id);
     try {
-      const result = await api(`/whatsapp/accounts/${id}/trace`, { signal: AbortSignal.timeout(60_000) });
-      setWaTraces(previous => ({ ...previous, [id]: result.trace }));
-    } catch (e: any) {
-      const message = ["TimeoutError", "AbortError"].includes(e?.name)
-        ? "Trace timed out. The API or Meta checks may be slow/unreachable; try again."
-        : e?.message === "Failed to fetch" ? "Cannot reach the NEXUS API. Check that the backend is running."
-        : e?.message || "Trace failed.";
-      setWaTraces(previous => ({ ...previous, [id]: { error: message } }));
+      const result = await api<JsonRecord>(`/whatsapp/accounts/${id}/trace`, { signal: AbortSignal.timeout(60_000) });
+      setWaTraces(previous => ({ ...previous, [id]: asRec(result.trace) }));
+    } catch (e: unknown) {
+      const errName = e instanceof Error ? e.name : ""; const errMsg = e instanceof Error ? e.message : ""; const message = ["TimeoutError", "AbortError"].includes(errName) ? "Trace timed out. The API or Meta checks may be slow/unreachable; try again." : errMsg === "Failed to fetch" ? "Cannot reach the NEXUS API. Check that the backend is running." : getErrorMessage(e, "Trace failed.");
+      setWaTraces(previous => ({ ...previous, [id]: { error: message } as JsonRecord }));
     }
     finally { setWaTraceBusy(null); }
   };
 
   const removeWhatsapp = async (id: string) => {
     setWaErr(null); setWaMsg(null);
-    try { await api(`/whatsapp/accounts/${id}`, { method: "DELETE" }); setWaMsg("WhatsApp account removed."); const w = await api("/whatsapp/accounts"); setWaAccounts(w.accounts || []); await refreshWaMeta(); }
-    catch (e: any) { setWaErr(e.message || "Failed to remove account"); }
+    try { await api<JsonRecord>(`/whatsapp/accounts/${id}`, { method: "DELETE" }); setWaMsg("WhatsApp account removed."); const w = await api<JsonRecord>("/whatsapp/accounts"); setWaAccounts(asArr(w.accounts)); await refreshWaMeta(); }
+    catch (e: unknown) { setWaErr(getErrorMessage(e, "Failed to remove account")); }
   };
 
   const saveWaTemplate = async () => {
@@ -398,18 +421,18 @@ export default function SettingsPage() {
     if (!newTpl.name.trim()) { setWaTplErr("Template name is required (lowercase, numbers, underscores)."); return; }
     setSavingTpl(true);
     try {
-      await api("/whatsapp/templates", { method: "POST", body: JSON.stringify({ name: newTpl.name.trim(), languageCode: newTpl.languageCode.trim() || "en_US", status: newTpl.status, category: newTpl.category.trim() || null, bodyPreview: newTpl.bodyPreview.trim() || null, notes: newTpl.notes.trim() || null, components: [] }) });
+      await api<JsonRecord>("/whatsapp/templates", { method: "POST", body: JSON.stringify({ name: newTpl.name.trim(), languageCode: newTpl.languageCode.trim() || "en_US", status: newTpl.status, category: newTpl.category.trim() || null, bodyPreview: newTpl.bodyPreview.trim() || null, notes: newTpl.notes.trim() || null, components: [] }) });
       setWaTplMsg("Template saved. You can select it when sending from the Inbox.");
       setNewTpl({ name: "", languageCode: "en_US", status: "unknown", category: "", bodyPreview: "", notes: "" });
-      const t = await api("/whatsapp/templates?limit=100"); setWaTemplates(t.items || []);
-    } catch (e: any) { setWaTplErr(e?.data?.error || e.message || "Failed to save template"); }
+      const t = await api<JsonRecord>("/whatsapp/templates?limit=100"); setWaTemplates(asArr(t.items));
+    } catch (e: unknown) { setWaTplErr(getApiErrorMessage(e, "Failed to save template")); }
     finally { setSavingTpl(false); }
   };
 
   const deleteWaTemplate = async (id: string) => {
     setWaTplErr(null); setWaTplMsg(null);
-    try { await api(`/whatsapp/templates/${id}`, { method: "DELETE" }); setWaTplMsg("Template removed."); const t = await api("/whatsapp/templates?limit=100"); setWaTemplates(t.items || []); }
-    catch (e: any) { setWaTplErr(e?.data?.error || e.message || "Failed to delete template"); }
+    try { await api<JsonRecord>(`/whatsapp/templates/${id}`, { method: "DELETE" }); setWaTplMsg("Template removed."); const t = await api<JsonRecord>("/whatsapp/templates?limit=100"); setWaTemplates(asArr(t.items)); }
+    catch (e: unknown) { setWaTplErr(getApiErrorMessage(e, "Failed to delete template")); }
   };
 
   const toggleScope = (s: string) => setNewKey(k => ({ ...k, scopes: k.scopes.includes(s) ? k.scopes.filter(x => x !== s) : [...k.scopes, s] }));
@@ -418,21 +441,21 @@ export default function SettingsPage() {
     if (!newKey.name.trim()) { setKeyErr("API key name is required."); return; }
     if (newKey.scopes.length === 0) { setKeyErr("Select at least one scope."); return; }
     try {
-      const r = await api("/api-keys", { method: "POST", body: JSON.stringify({ name: newKey.name.trim(), scopes: newKey.scopes }) });
-      const secret = r.secret || r.apiKey?.secret || r.token || r.plaintextKey || null;
+      const r = await api<JsonRecord>("/api-keys", { method: "POST", body: JSON.stringify({ name: newKey.name.trim(), scopes: newKey.scopes }) });
+      const secret = (asStr(r.secret) || asStr(asRec(r.apiKey).secret) || asStr(r.token) || asStr(r.plaintextKey) || null) as string | null;
       setCreatedSecret(secret);
       setKeyMsg("API key created. Copy the secret now — it will not be shown again.");
       setNewKey({ name: "", scopes: ["campaigns:read", "conversations:read"] });
-      const k = await api("/api-keys"); setApiKeys(k.apiKeys || k.keys || []);
-    } catch (e: any) { setKeyErr(e?.data?.error || e?.message || "Failed to create API key"); }
+      const k = await api<JsonRecord>("/api-keys"); { const a = asArr(k.apiKeys); const kk = asArr(k.keys); setApiKeys(a.length ? a : kk); }
+    } catch (e: unknown) { setKeyErr(getApiErrorMessage(e, "Failed to create API key")); }
   };
   const revokeApiKey = async (id: string) => {
     setKeyErr(null); setKeyMsg(null);
-    try { await api(`/api-keys/${id}`, { method: "DELETE" }); setKeyMsg("API key revoked."); const k = await api("/api-keys"); setApiKeys(k.apiKeys || k.keys || []); }
-    catch (e: any) { setKeyErr(e.message || "Failed to revoke key"); }
+    try { await api<JsonRecord>(`/api-keys/${id}`, { method: "DELETE" }); setKeyMsg("API key revoked."); const k = await api<JsonRecord>("/api-keys"); { const a = asArr(k.apiKeys); const kk = asArr(k.keys); setApiKeys(a.length ? a : kk); } }
+    catch (e: unknown) { setKeyErr(getErrorMessage(e, "Failed to revoke key")); }
   };
 
-  if (!policy && !ai) return <div className="card p-6 text-slate-500">Loading settings…</div>;
+  if (!loaded) return <div className="card p-6 text-slate-500" role="status">Loading settings…</div>;
 
   return (
     <div className="space-y-6 max-w-5xl">
@@ -449,7 +472,7 @@ export default function SettingsPage() {
           <div>
             <h2 className="font-semibold">Customer service agent - simple setup</h2>
             <p className="text-sm text-slate-600 mt-1">Ready in a safe default mode with <b>no AI keys and no external AI subscription</b>. It can greet customers, answer using the business details and catalog context you provide, collect details, and hand off to a person when needed or uncertain. Add clear information below so it can help accurately.</p>
-            <div className="mt-2 text-xs text-slate-600"><span className="font-medium text-slate-800">Active mode:</span> {ai?.provider && ai.provider !== "fallback" ? <span>AI provider connected ({ai.provider}{ai?.model ? ` · ${ai.model}` : ""}). Replies are generated by the configured provider API.</span> : <span>Built-in assistant (no external AI). Replies are grounded in your saved business info and may ask for details or hand off when information is missing - it does not guess.</span>}</div>
+            <div className="mt-2 text-xs text-slate-600"><span className="font-medium text-slate-800">Active mode:</span> {asStr(ai?.provider) && asStr(ai?.provider) !== "fallback" ? <span>AI provider connected ({asStr(ai?.provider)}{asStr(ai?.model) ? ` · ${asStr(ai?.model)}` : ""}). Replies are generated by the configured provider API.</span> : <span>Built-in assistant (no external AI). Replies are grounded in your saved business info and may ask for details or hand off when information is missing - it does not guess.</span>}</div>
           </div>
           <span className="badge bg-teal-100 text-teal-800 border border-teal-200">Safe default mode</span>
         </div>
@@ -483,9 +506,9 @@ export default function SettingsPage() {
           <p className="text-sm text-slate-600">If an <b>Ollama</b> server is reachable from this NEXUS deployment, NEXUS can use it for more natural replies. This check detects Ollama running on the <b>same server/environment as NEXUS</b>. For cloud-hosted NEXUS, Ollama on your personal device is not reachable unless you run a self-hosted Ollama endpoint that this server can access (configure its URL in Advanced AI options). Consumer chat subscriptions (ChatGPT Plus/Claude Pro/etc.) are not API connections.</p>
           <div className="flex flex-wrap gap-2 items-center">
             <button className="btn-secondary" onClick={detectLocal} disabled={checkingLocal}>{checkingLocal ? "Checking..." : "Check for Ollama on this server"}</button>
-            {localAi?.ollama?.available && <button className="btn-primary" onClick={useOllama} disabled={savingSimple}>Use detected Ollama</button>}
-            {localAi && !localAi.ollama?.available && <span className="text-sm text-slate-500">No Ollama detected on this NEXUS server. You can keep using the built-in assistant, connect a provider API, or point to a reachable self-hosted Ollama endpoint in Advanced AI options.</span>}
-            {localAi?.ollama?.available && <span className="text-sm text-emerald-700">Ollama detected on this server{localAi.ollama.models?.[0] ? ` (e.g. ${localAi.ollama.models[0]})` : ""} at {localAi.ollama.baseUrl}.</span>}
+            {asRec(asRec(localAi).ollama).available ? <button className="btn-primary" onClick={useOllama} disabled={savingSimple}>Use detected Ollama</button> : null}
+            {localAi && !asRec(asRec(localAi).ollama).available ? <span className="text-sm text-slate-500">No Ollama detected on this NEXUS server. You can keep using the built-in assistant, connect a provider API, or point to a reachable self-hosted Ollama endpoint in Advanced AI options.</span> : null}
+            {asRec(asRec(localAi).ollama).available ? <span className="text-sm text-emerald-700">Ollama detected on this server{asArr(asRec(asRec(localAi).ollama).models)[0] ? ` (e.g. ${asStr(asArr(asRec(asRec(localAi).ollama).models)[0])})` : ""} at {asStr(asRec(asRec(localAi).ollama).baseUrl)}.</span> : null}
           </div>
         </div>
 
@@ -504,11 +527,11 @@ export default function SettingsPage() {
           {testResult && (
             <div className="mt-1 rounded-xl border bg-white p-4 space-y-3 text-sm">
               <div className="flex flex-wrap gap-2">
-                {testResult.intent && <span className="badge bg-teal-50 text-teal-700 border border-teal-200">Intent: {testResult.intent}</span>}
+                {testResult.intent ? <span className="badge bg-teal-50 text-teal-700 border border-teal-200">Intent: {asStr(testResult.intent)}</span> : null}
                 {typeof testResult.handoff === "boolean" && <span className={`badge ${testResult.handoff ? "bg-amber-100 text-amber-700" : "bg-emerald-100 text-emerald-700"}`}>{testResult.handoff ? "Will hand off to a person" : "Can handle"}</span>}
-                {testResult.sentiment && <span className="badge bg-slate-100 text-slate-700">Sentiment: {String(testResult.sentiment)}</span>}
+                {testResult.sentiment ? <span className="badge bg-slate-100 text-slate-700">Sentiment: {String(testResult.sentiment)}</span> : null}
               </div>
-              {testResult.reply && <div><div className="text-xs font-medium text-slate-500 mb-1">Reply (as the assistant would send)</div><div className="whitespace-pre-wrap rounded-lg bg-slate-50 border p-3 text-slate-800">{String(testResult.reply)}</div></div>}
+              {testResult.reply ? <div><div className="text-xs font-medium text-slate-500 mb-1">Reply (as the assistant would send)</div><div className="whitespace-pre-wrap rounded-lg bg-slate-50 border p-3 text-slate-800">{String(testResult.reply)}</div></div> : null}
               {Array.isArray(testResult.infoUsed) && testResult.infoUsed.length > 0 && (
                 <div className="text-xs text-slate-700">
                   <b>Information used (from your setup):</b>
@@ -521,8 +544,8 @@ export default function SettingsPage() {
                   <ul className="mt-1 list-disc pl-5 space-y-0.5">{testResult.infoMissing.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul>
                 </div>
               )}
-              {testResult.reasoning && <div className="text-xs text-slate-600"><b>How it decided:</b> {String(testResult.reasoning)}</div>}
-              {testResult.handoffReason && <div className="text-xs text-slate-600"><b>Handoff reason:</b> {String(testResult.handoffReason)}</div>}
+              {testResult.reasoning ? <div className="text-xs text-slate-600"><b>How it decided:</b> {asStr(testResult.reasoning)}</div> : null}
+              {testResult.handoffReason ? <div className="text-xs text-slate-600"><b>Handoff reason:</b> {asStr(testResult.handoffReason)}</div> : null}
               {Array.isArray(testResult.nextActions) && testResult.nextActions.length > 0 && <div className="text-xs text-slate-600"><b>Suggested next steps:</b> {testResult.nextActions.join(" · ")}</div>}
               <div className="text-xs text-slate-500">Tip: If details are missing, add or update your business info, FAQs/policies/hours, and inventory/catalog (or add approved knowledge entries) so the assistant can answer accurately. For anything sensitive or uncertain, keep auto-reply off and handle it personally.</div>
             </div>
@@ -578,8 +601,8 @@ export default function SettingsPage() {
           <button className="btn-secondary" onClick={saveWaSetup} disabled={waSetupBusy || !waAppId.trim()}>{waSetupBusy ? "Saving..." : "Save Meta app settings"}</button>
           {waSetupSaveResult && <div role={waSetupSaveResult.ok ? "status" : "alert"} className={`rounded-lg border p-3 text-sm ${waSetupSaveResult.ok ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-rose-200 bg-rose-50 text-rose-900"}`}>{waSetupSaveResult.message}</div>}
           {waSetup.verifyToken && <div className="text-sm space-y-2">
-            <div><b>Webhook path:</b> <code className="break-all">{waSetup.webhookPath}</code></div>
-            <div><label className="label" htmlFor="wa-verify-token">Webhook verify token (copy into Meta)</label><input id="wa-verify-token" className="input font-mono" readOnly value={waSetup.verifyToken} onFocus={e => e.target.select()} /></div>
+            <div><b>Webhook path:</b> <code className="break-all">{asStr(waSetup.webhookPath)}</code></div>
+            <div><label className="label" htmlFor="wa-verify-token">Webhook verify token (copy into Meta)</label><input id="wa-verify-token" className="input font-mono" readOnly value={asStr(waSetup.verifyToken)} onFocus={e => e.target.select()} /></div>
             <p className="text-xs text-slate-500">Use your public HTTPS API address followed by this path as Meta&apos;s callback URL. localhost is not reachable by Meta. The verify token is not your access token or App Secret.</p>
           </div>}
           <p className="text-xs text-slate-500">Verification works in log mode and makes read-only Meta API checks. It does not send messages, enable auto-replies, or change the server&apos;s sending mode.</p>
@@ -610,50 +633,50 @@ export default function SettingsPage() {
         </div>
         <div className="overflow-auto border rounded-xl bg-white">
           <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Phone / ID</th><th>WABA</th><th>Status</th><th>Verified</th><th></th></tr></thead><tbody>
-            {waAccounts.map((a: any) => (
-              <tr key={a.id} className="border-t">
-                <td className="p-3"><div className="font-medium">{a.displayPhone || "-"}</div><div className="text-xs font-mono text-slate-500">{a.phoneNumberId}</div></td>
-                <td className="font-mono text-xs">{a.wabaId || "-"}</td>
-                <td><span className={`badge ${a.status === 'active' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-700'}`}>{a.status || "unknown"}</span></td>
-                <td><span className={`badge ${a.verified ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}>{a.verified ? "Verified by Meta" : "Not verified yet"}</span><div className="text-[11px] text-slate-500 mt-1">{a.verified ? "Credentials checked. Live delivery still needs a public webhook and enabled sending." : "Use Verify connection to check credentials without sending a message."}</div></td>
+            {waAccounts.map((a) => { const aa = a as JsonRecord; return (
+              <tr key={String(aa.id)} className="border-t">
+                <td className="p-3"><div className="font-medium">{String(aa.displayPhone || "-")}</div><div className="text-xs font-mono text-slate-500">{String(aa.phoneNumberId || "")}</div></td>
+                <td className="font-mono text-xs">{String(aa.wabaId || "-")}</td>
+                <td><span className={`badge ${String(aa.status) === 'active' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-700'}`}>{String(aa.status || "unknown")}</span></td>
+                <td><span className={`badge ${aa.verified ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}>{aa.verified ? "Verified by Meta" : "Not verified yet"}</span><div className="text-[11px] text-slate-500 mt-1">{aa.verified ? "Credentials checked. Live delivery still needs a public webhook and enabled sending." : "Use Verify connection to check credentials without sending a message."}</div></td>
                 <td className="space-y-2 p-2 min-w-[260px] max-w-md">
                   <div className="flex flex-wrap gap-2">
-                    <button className="btn-secondary text-xs" disabled={waVerifyBusy !== null} onClick={() => verifyWhatsapp(a.id)}>{waVerifyBusy === a.id ? "Verifying..." : "Verify connection"}</button>
-                    <button className="btn-secondary text-xs" disabled={waTraceBusy !== null} onClick={() => traceWhatsapp(a.id)}>{waTraceBusy === a.id ? "Tracing..." : "Trace delivery & capture"}</button>
+                    <button className="btn-secondary text-xs" disabled={waVerifyBusy !== null} onClick={() => verifyWhatsapp(String(aa.id))}>{waVerifyBusy === String(aa.id) ? "Verifying..." : "Verify connection"}</button>
+                    <button className="btn-secondary text-xs" disabled={waTraceBusy !== null} onClick={() => traceWhatsapp(String(aa.id))}>{waTraceBusy === String(aa.id) ? "Tracing..." : "Trace delivery & capture"}</button>
                   </div>
-                  {waVerifyBusy === a.id && <p role="status" className="text-xs text-slate-600">Checking credentials with Meta. No message will be sent.</p>}
-                  {waTraceBusy === a.id && <p role="status" className="text-xs text-slate-600">Running read-only checks (webhook events, NEXUS capture, Meta subscriptions). No messages are sent.</p>}
-                  {waVerifyResults[a.id] && <div role={waVerifyResults[a.id].ok ? "status" : "alert"} className={`rounded-lg border p-2 text-xs whitespace-normal break-words ${waVerifyResults[a.id].ok ? "bg-emerald-50 border-emerald-200 text-emerald-900" : "bg-rose-50 border-rose-200 text-rose-900"}`}>
-                    <b>{waVerifyResults[a.id].ok ? "Verification successful" : "Verification failed"}</b>
-                    <p className="mt-1">{waVerifyResults[a.id].message}</p>
-                    {!waVerifyResults[a.id].ok && <button className="mt-2 font-medium underline" onClick={() => { document.getElementById("whatsapp-meta-setup")?.scrollIntoView({ behavior: "smooth", block: "center" }); document.getElementById("wa-app-id")?.focus({ preventScroll: true }); }}>Open Meta app setup</button>}
+                  {waVerifyBusy === String(aa.id) && <p role="status" className="text-xs text-slate-600">Checking credentials with Meta. No message will be sent.</p>}
+                  {waTraceBusy === String(aa.id) && <p role="status" className="text-xs text-slate-600">Running read-only checks (webhook events, NEXUS capture, Meta subscriptions). No messages are sent.</p>}
+                  {waVerifyResults[String(aa.id)] && <div role={waVerifyResults[String(aa.id)].ok ? "status" : "alert"} className={`rounded-lg border p-2 text-xs whitespace-normal break-words ${waVerifyResults[String(aa.id)].ok ? "bg-emerald-50 border-emerald-200 text-emerald-900" : "bg-rose-50 border-rose-200 text-rose-900"}`}>
+                    <b>{waVerifyResults[String(aa.id)].ok ? "Verification successful" : "Verification failed"}</b>
+                    <p className="mt-1">{waVerifyResults[String(aa.id)].message}</p>
+                    {!waVerifyResults[String(aa.id)].ok && <button className="mt-2 font-medium underline" onClick={() => { document.getElementById("whatsapp-meta-setup")?.scrollIntoView({ behavior: "smooth", block: "center" }); document.getElementById("wa-app-id")?.focus({ preventScroll: true }); }}>Open Meta app setup</button>}
                   </div>}
-                  {waTraces[a.id]?.error && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-900"><b>Trace failed</b><p className="mt-1">{waTraces[a.id].error}</p></div>}
-                  {waTraces[a.id] && !waTraces[a.id].error && <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs space-y-2 whitespace-normal break-words">
+                  {waTraces[String(aa.id)]?.error ? <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-900"><b>Trace failed</b><p className="mt-1">{asStr(waTraces[String(aa.id)].error)}</p></div> : null}
+                  {waTraces[String(aa.id)] && !waTraces[String(aa.id)].error && <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs space-y-2 whitespace-normal break-words">
                     <div className="font-medium">Delivery & capture trace</div>
-                    <div className="text-slate-700">Mode: <b>{waTraces[a.id].sendMode}</b> • Webhook events (this number): <b>{waTraces[a.id].webhook?.eventsForPhoneNumber?.total ?? 0}</b> • Inbound captured: <b>{waTraces[a.id].capture?.inboundMessages?.total ?? 0}</b> • Outbound recorded: <b>{waTraces[a.id].capture?.outboundMessages?.total ?? 0}</b></div>
+                    <div className="text-slate-700">Mode: <b>{String((waTraces[String(aa.id)] as JsonRecord).sendMode ?? "")}</b> • Webhook events (this number): <b>{Number(((waTraces[String(aa.id)].webhook as JsonRecord | undefined)?.eventsForPhoneNumber as JsonRecord | undefined)?.total ?? 0)}</b> • Inbound captured: <b>{Number(((waTraces[String(aa.id)].capture as JsonRecord | undefined)?.inboundMessages as JsonRecord | undefined)?.total ?? 0)}</b> • Outbound recorded: <b>{Number(((waTraces[String(aa.id)].capture as JsonRecord | undefined)?.outboundMessages as JsonRecord | undefined)?.total ?? 0)}</b></div>
                     <div className="space-y-1">
-                      {(waTraces[a.id].findings || []).map((f: any, i: number) => (
+                      {(asArr(waTraces[String(aa.id)]?.findings)).map((f: JsonRecord, i: number) => (
                         <div key={i} className={`rounded border p-2 ${f.level === 'error' ? 'bg-rose-50 border-rose-200 text-rose-900' : f.level === 'warn' ? 'bg-amber-50 border-amber-200 text-amber-900' : f.level === 'ok' ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-white border-slate-200 text-slate-800'}`}>
-                          <div className="font-medium">{f.title}</div>
-                          <div className="mt-0.5">{f.detail}</div>
+                          <div className="font-medium">{asStr(f.title)}</div>
+                          <div className="mt-0.5">{asStr(f.detail)}</div>
                         </div>
                       ))}
                     </div>
                     <details className="text-slate-600">
                       <summary className="cursor-pointer font-medium">Technical details</summary>
                       <div className="mt-1 space-y-1">
-                        <div>Expected webhook path: <code className="break-all">{waTraces[a.id].webhook?.expectedPath}</code></div>
-                        <div>Latest webhook: {waTraces[a.id].webhook?.eventsForPhoneNumber?.latestReceivedAt || "none"}</div>
-                        <div>Latest inbound: {waTraces[a.id].capture?.inboundMessages?.latestAt || "none"}</div>
-                        <div>Latest outbound: {waTraces[a.id].capture?.outboundMessages?.latestAt || "none"}</div>
+                        <div>Expected webhook path: <code className="break-all">{String(((waTraces[String(aa.id)].webhook as JsonRecord | undefined)?.expectedPath) ?? "")}</code></div>
+                        <div>Latest webhook: {String((((waTraces[String(aa.id)].webhook as JsonRecord | undefined)?.eventsForPhoneNumber as JsonRecord | undefined)?.latestReceivedAt) || "none")}</div>
+                        <div>Latest inbound: {String((((waTraces[String(aa.id)].capture as JsonRecord | undefined)?.inboundMessages as JsonRecord | undefined)?.latestAt) || "none")}</div>
+                        <div>Latest outbound: {String((((waTraces[String(aa.id)].capture as JsonRecord | undefined)?.outboundMessages as JsonRecord | undefined)?.latestAt) || "none")}</div>
                       </div>
                     </details>
                   </div>}
-                  <button className="block text-xs text-red-600 hover:underline" onClick={() => removeWhatsapp(a.id)}>Remove</button>
+                  <button className="block text-xs text-red-600 hover:underline" onClick={() => removeWhatsapp(String(aa.id))}>Remove</button>
                 </td>
               </tr>
-            ))}
+            ); })}
             {waAccounts.length === 0 && <tr><td colSpan={5} className="p-4 text-slate-500">No WhatsApp accounts connected yet. Add one above to see inbound conversations in the Inbox.</td></tr>}
           </tbody></table>
         </div>
@@ -665,12 +688,12 @@ export default function SettingsPage() {
             {waHealth ? (
               <div className="text-sm space-y-2">
                 <div className="flex flex-wrap gap-2">
-                  <span className={`badge ${waHealth.sendMode === 'live' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>Mode: {waHealth.sendMode}</span>
-                  <span className="badge bg-slate-100 text-slate-700">Accounts: {waHealth.accounts?.total ?? 0} (active {waHealth.accounts?.active ?? 0}, verified {waHealth.accounts?.verified ?? 0})</span>
-                  <span className="badge bg-slate-100 text-slate-700">Window: {waHealth.serviceWindowHours ?? 24}h</span>
+                  <span className={`badge ${waHealth.sendMode === 'live' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>Mode: {asStr(waHealth.sendMode)}</span>
+                  <span className="badge bg-slate-100 text-slate-700">Accounts: {asStr(asRec(waHealth.accounts).total, "0")} (active {asStr(asRec(waHealth.accounts).active, "0")}, verified {asStr(asRec(waHealth.accounts).verified, "0")})</span>
+                  <span className="badge bg-slate-100 text-slate-700">Window: {asStr(waHealth.serviceWindowHours, "24")}h</span>
                 </div>
-                <div className="text-xs text-slate-700"><b>Webhook config (server):</b> verify token {waHealth.webhook?.verifyTokenConfigured ? 'configured' : 'not configured'}, app secret {waHealth.webhook?.appSecretConfigured ? 'configured' : 'not configured'}, app ID {waHealth.webhook?.appIdConfigured ? 'configured' : 'not configured'} · expected path <code className="bg-slate-100 px-1 rounded">{waHealth.webhook?.expectedPath || '/webhooks/whatsapp'}</code></div>
-                <ul className="text-xs text-slate-600 list-disc pl-5 space-y-1">{(waHealth.notes || []).map((n: string, i: number) => <li key={i}>{n}</li>)}</ul>
+                <div className="text-xs text-slate-700"><b>Webhook config (server):</b> verify token {asRec(waHealth.webhook).verifyTokenConfigured ? 'configured' : 'not configured'}, app secret {asRec(waHealth.webhook).appSecretConfigured ? 'configured' : 'not configured'}, app ID {asRec(waHealth.webhook).appIdConfigured ? 'configured' : 'not configured'} · expected path <code className="bg-slate-100 px-1 rounded">{asStr(asRec(waHealth.webhook).expectedPath, '/webhooks/whatsapp')}</code></div>
+                <ul className="text-xs text-slate-600 list-disc pl-5 space-y-1">{asArr(waHealth.notes).map((n, i) => <li key={i}>{asStr(n)}</li>)}</ul>
               </div>
             ) : <div className="text-sm text-slate-500">Health info unavailable. Ensure you have permission to manage WhatsApp and the API is reachable.</div>}
           </div>
@@ -691,7 +714,7 @@ export default function SettingsPage() {
             <button className="btn-secondary" onClick={saveWaTemplate} disabled={savingTpl}>{savingTpl ? "Saving..." : "Save template"}</button>
             <div className="max-h-56 overflow-auto border rounded-lg">
               <table className="w-full text-xs"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-2">Name</th><th>Lang</th><th>Status</th><th></th></tr></thead><tbody>
-                {waTemplates.map((t: any) => (<tr key={t.id} className="border-t"><td className="p-2 font-medium">{t.name}<div className="text-slate-500 font-normal">{t.bodyPreview || t.notes || ""}</div></td><td>{t.languageCode}</td><td><span className={`badge ${t.status === 'approved' ? 'bg-emerald-100 text-emerald-700' : t.status === 'rejected' ? 'bg-rose-100 text-rose-700' : t.status === 'pending' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-700'}`}>{t.status}</span></td><td><button className="text-red-600 hover:underline" onClick={() => deleteWaTemplate(t.id)}>Remove</button></td></tr>))}
+                {waTemplates.map((t) => { const tt = t as JsonRecord; return (<tr key={String(tt.id)} className="border-t"><td className="p-2 font-medium">{String(tt.name || "")}<div className="text-slate-500 font-normal">{String(tt.bodyPreview || tt.notes || "")}</div></td><td>{String(tt.languageCode || "")}</td><td><span className={`badge ${String(tt.status) === 'approved' ? 'bg-emerald-100 text-emerald-700' : String(tt.status) === 'rejected' ? 'bg-rose-100 text-rose-700' : String(tt.status) === 'pending' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-700'}`}>{String(tt.status || "")}</span></td><td><button className="text-red-600 hover:underline" onClick={() => deleteWaTemplate(String(tt.id))}>Remove</button></td></tr>); })}
                 {waTemplates.length === 0 && <tr><td colSpan={4} className="p-3 text-slate-500">No saved templates yet. Add approved template names to make sending from Inbox easier.</td></tr>}
               </tbody></table>
             </div>
@@ -718,18 +741,18 @@ export default function SettingsPage() {
                 <div className="grid sm:grid-cols-2 gap-4">
                   <label className="flex items-center gap-3 p-3 border rounded-xl"><input type="checkbox" checked={!!ai.enabled} onChange={e => setAi({ ...ai, enabled: e.target.checked })} /><div><div className="font-medium">Enable AI agent</div><div className="text-xs text-slate-500">Allow the agent to assist/respond.</div></div></label>
                   <label className="flex items-center gap-3 p-3 border rounded-xl"><input type="checkbox" checked={!!ai.autoReply} onChange={e => setAi({ ...ai, autoReply: e.target.checked })} /><div><div className="font-medium">Auto-reply</div><div className="text-xs text-slate-500">Automatically reply when safe/confident.</div></div></label>
-                  <div><label className="label">Provider</label><select className="input" value={ai.provider || "fallback"} onChange={e => setAi({ ...ai, provider: e.target.value })}><option value="fallback">Fallback (built-in, no external AI)</option><option value="openai">OpenAI API</option><option value="anthropic">Anthropic API</option><option value="gemini">Gemini API</option><option value="ollama">Ollama (self-hosted / server-reachable)</option></select></div>
-                  <div><label className="label">Model</label><input className="input" value={ai.model || ""} onChange={e => setAi({ ...ai, model: e.target.value })} placeholder="e.g. gpt-4o-mini, claude-sonnet, gemini-1.5-flash, llama3.1" /></div>
-                  <div className="sm:col-span-2"><label className="label">Base URL (optional)</label><input className="input" value={ai.baseUrl || ""} onChange={e => setAi({ ...ai, baseUrl: e.target.value })} placeholder="Custom endpoint (e.g. http://localhost:11434 for Ollama)" /></div>
+                  <div><label className="label">Provider</label><select className="input" value={asStr(ai.provider, "fallback")} onChange={e => setAi({ ...ai, provider: e.target.value })}><option value="fallback">Fallback (built-in, no external AI)</option><option value="openai">OpenAI API</option><option value="anthropic">Anthropic API</option><option value="gemini">Gemini API</option><option value="ollama">Ollama (self-hosted / server-reachable)</option></select></div>
+                  <div><label className="label">Model</label><input className="input" value={asStr(ai.model)} onChange={e => setAi({ ...ai, model: e.target.value })} placeholder="e.g. gpt-4o-mini, claude-sonnet, gemini-1.5-flash, llama3.1" /></div>
+                  <div className="sm:col-span-2"><label className="label">Base URL (optional)</label><input className="input" value={asStr(ai.baseUrl)} onChange={e => setAi({ ...ai, baseUrl: e.target.value })} placeholder="Custom endpoint (e.g. http://localhost:11434 for Ollama)" /></div>
                   <div className="sm:col-span-2"><label className="label">API key (write-only, encrypted)</label>
                     <div className="flex gap-2"><input className="input" type={showKey ? "text" : "password"} value={apiKeyInput} onChange={e => setApiKeyInput(e.target.value)} placeholder={ai.hasApiKey ? "Key saved — enter a new key to replace" : "Enter provider API key (not needed for fallback/Ollama)"} /><button type="button" className="btn-secondary shrink-0" onClick={() => setShowKey(v => !v)}>{showKey ? "Hide" : "Show"}</button></div>
                     <div className="flex items-center gap-3 mt-2 text-sm"><label className="flex items-center gap-2"><input type="checkbox" checked={clearApiKey} onChange={e => setClearApiKey(e.target.checked)} /> Clear saved key</label><span className="text-xs text-slate-500">{ai.hasApiKey ? "A key is currently saved." : "No key saved."}</span></div>
-                    {providerKeyLinks[ai.provider] && <a className="inline-block mt-2 text-sm font-medium text-teal-700 hover:underline" href={providerKeyLinks[ai.provider].href} target="_blank" rel="noreferrer">Get {providerKeyLinks[ai.provider].label} ↗</a>}
+                    {providerKeyLinks[asStr(ai.provider)] && <a className="inline-block mt-2 text-sm font-medium text-teal-700 hover:underline" href={providerKeyLinks[asStr(ai.provider)].href} target="_blank" rel="noreferrer">Get {providerKeyLinks[asStr(ai.provider)].label} ↗</a>}
                   </div>
-                  <div><label className="label">Temperature</label><input className="input" type="number" step="0.1" min="0" max="2" value={ai.temperature ?? 0.7} onChange={e => setAi({ ...ai, temperature: Number(e.target.value) })} /></div>
-                  <div><label className="label">Handoff threshold</label><input className="input" type="number" min="0" max="100" value={ai.handoffThreshold ?? 40} onChange={e => setAi({ ...ai, handoffThreshold: Number(e.target.value) })} /></div>
-                  <div className="sm:col-span-2"><label className="label">System prompt (advanced)</label><textarea className="input min-h-[90px]" value={ai.systemPrompt || ""} onChange={e => setAi({ ...ai, systemPrompt: e.target.value })} placeholder="Instructions for how the AI agent should behave…" /></div>
-                  <div className="sm:col-span-2"><label className="label">Business knowledge (advanced)</label><textarea className="input min-h-[90px]" value={ai.knowledge || ""} onChange={e => setAi({ ...ai, knowledge: e.target.value })} placeholder="Products, services, policies, FAQs the agent can use…" /></div>
+                  <div><label className="label">Temperature</label><input className="input" type="number" step="0.1" min="0" max="2" value={Number(ai.temperature ?? 0.7)} onChange={e => setAi({ ...ai, temperature: Number(e.target.value) })} /></div>
+                  <div><label className="label">Handoff threshold</label><input className="input" type="number" min="0" max="100" value={Number(ai.handoffThreshold ?? 40)} onChange={e => setAi({ ...ai, handoffThreshold: Number(e.target.value) })} /></div>
+                  <div className="sm:col-span-2"><label className="label">System prompt (advanced)</label><textarea className="input min-h-[90px]" value={asStr(ai.systemPrompt)} onChange={e => setAi({ ...ai, systemPrompt: e.target.value })} placeholder="Instructions for how the AI agent should behave…" /></div>
+                  <div className="sm:col-span-2"><label className="label">Business knowledge (advanced)</label><textarea className="input min-h-[90px]" value={asStr(ai.knowledge)} onChange={e => setAi({ ...ai, knowledge: e.target.value })} placeholder="Products, services, policies, FAQs the agent can use…" /></div>
                 </div>
                 <div className="flex flex-wrap gap-2 pt-1"><button className="btn-primary" onClick={saveAi} disabled={savingAi}>{savingAi ? "Saving…" : "Save advanced AI config"}</button></div>
               </>)}
@@ -747,16 +770,16 @@ export default function SettingsPage() {
                   { key: "video", label: "Video generation", desc: "Short ad videos/reels.", providers: [["runway","Runway"],["openai_compatible","OpenAI-compatible video endpoint"]] },
                 ] as const).map((cap) => {
                   const v = capEdits[cap.key] || { provider: "", model: "", baseUrl: "", enabled: false, apiKey: "", clearApiKey: false, hasApiKey: false };
-                  const keyLink = providerKeyLinks[v.provider];
+                  const keyLink = providerKeyLinks[asStr(v.provider)];
                   return (
                     <div key={cap.key} className="border rounded-xl p-4 space-y-3 bg-white">
                       <div className="flex items-start justify-between gap-2"><div><div className="font-medium">{cap.label}</div><div className="text-xs text-slate-500 mt-0.5">{cap.desc}</div></div><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!v.enabled} onChange={e => setCap(cap.key, { enabled: e.target.checked })} /> Enabled</label></div>
                       <div className="grid sm:grid-cols-2 gap-3">
-                        <div><label className="label">Provider</label><select className="input" value={v.provider || ""} onChange={e => setCap(cap.key, { provider: e.target.value })}>{cap.providers.map(p => <option key={p[0]} value={p[0]}>{p[1]}</option>)}</select></div>
-                        <div><label className="label">Model</label><input className="input" value={v.model || ""} onChange={e => setCap(cap.key, { model: e.target.value })} placeholder={cap.key==="video"?"e.g. gen4_turbo":cap.key==="image"?"e.g. gpt-image-1":"e.g. gpt-4o-mini, llama3.1"} /></div>
-                        <div className="sm:col-span-2"><label className="label">Base URL (optional)</label><input className="input" value={v.baseUrl || ""} onChange={e => setCap(cap.key, { baseUrl: e.target.value })} placeholder={cap.key==="chat"||cap.key==="content_text"?"http://localhost:11434 or provider API base":"Provider endpoint"} /></div>
+                        <div><label className="label">Provider</label><select className="input" value={asStr(v.provider)} onChange={e => setCap(cap.key, { provider: e.target.value })}>{cap.providers.map(p => <option key={p[0]} value={p[0]}>{p[1]}</option>)}</select></div>
+                        <div><label className="label">Model</label><input className="input" value={asStr(v.model)} onChange={e => setCap(cap.key, { model: e.target.value })} placeholder={cap.key==="video"?"e.g. gen4_turbo":cap.key==="image"?"e.g. gpt-image-1":"e.g. gpt-4o-mini, llama3.1"} /></div>
+                        <div className="sm:col-span-2"><label className="label">Base URL (optional)</label><input className="input" value={asStr(v.baseUrl)} onChange={e => setCap(cap.key, { baseUrl: e.target.value })} placeholder={cap.key==="chat"||cap.key==="content_text"?"http://localhost:11434 or provider API base":"Provider endpoint"} /></div>
                         <div className="sm:col-span-2"><label className="label">API key (write-only, encrypted)</label>
-                          <div className="flex gap-2"><input className="input" type={showCapKeys[cap.key] ? "text" : "password"} value={v.apiKey || ""} onChange={e => setCap(cap.key, { apiKey: e.target.value })} placeholder={v.hasApiKey ? "Key saved — enter new key to replace" : "Enter API key / token (if required)"} /><button type="button" className="btn-secondary shrink-0" onClick={() => setShowCapKeys(s => ({ ...s, [cap.key]: !s[cap.key] }))}>{showCapKeys[cap.key] ? "Hide" : "Show"}</button></div>
+                          <div className="flex gap-2"><input className="input" type={showCapKeys[cap.key] ? "text" : "password"} value={asStr(v.apiKey)} onChange={e => setCap(cap.key, { apiKey: e.target.value })} placeholder={v.hasApiKey ? "Key saved — enter new key to replace" : "Enter API key / token (if required)"} /><button type="button" className="btn-secondary shrink-0" onClick={() => setShowCapKeys(s => ({ ...s, [cap.key]: !s[cap.key] }))}>{showCapKeys[cap.key] ? "Hide" : "Show"}</button></div>
                           <div className="flex items-center gap-3 mt-2 text-xs"><label className="flex items-center gap-2"><input type="checkbox" checked={!!v.clearApiKey} onChange={e => setCap(cap.key, { clearApiKey: e.target.checked })} /> Clear saved key</label><span className="text-slate-500">{v.hasApiKey ? "Key configured." : "No key saved."}{v.source ? ` · source: ${v.source}` : ""}</span></div>
                           {keyLink && <a className="inline-block mt-1 text-sm font-medium text-teal-700 hover:underline" href={keyLink.href} target="_blank" rel="noreferrer">Get {keyLink.label} ↗</a>}
                         </div>
@@ -783,7 +806,7 @@ export default function SettingsPage() {
         </div>
         <div className="overflow-auto border rounded-xl bg-white">
           <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Channel</th><th>Name</th><th>External ID</th><th>Status</th></tr></thead><tbody>
-            {channels.map((c: any) => (<tr key={c.id} className="border-t"><td className="p-3 font-medium">{c.channel}</td><td>{c.name || "—"}</td><td className="font-mono text-xs">{c.externalId || c.external_id || "—"}</td><td><span className="badge bg-slate-100 text-slate-700">{c.status}</span></td></tr>))}
+            {channels.map((c) => { const cc = c as JsonRecord; return (<tr key={String(cc.id)} className="border-t"><td className="p-3 font-medium">{String(cc.channel || "")}</td><td>{String(cc.name || "—")}</td><td className="font-mono text-xs">{String(cc.externalId || cc.external_id || "—")}</td><td><span className="badge bg-slate-100 text-slate-700">{String(cc.status || "")}</span></td></tr>); })}
             {channels.length === 0 && <tr><td colSpan={4} className="p-4 text-slate-500">No channel accounts saved yet.</td></tr>}
           </tbody></table>
         </div>
@@ -802,7 +825,7 @@ export default function SettingsPage() {
                 <label className="flex items-center justify-between gap-4 p-3 border rounded-xl"><div><div className="font-medium">Auto-publish/schedule content</div><div className="text-sm text-slate-500">Allow publishing/scheduling without approval (otherwise approval required).</div></div><input type="checkbox" checked={!!policy.autoPublishContent} onChange={e => setPolicy({ ...policy, autoPublishContent: e.target.checked })} /></label>
                 <label className="flex items-center justify-between gap-4 p-3 border rounded-xl"><div><div className="font-medium">Auto-send broadcasts</div><div className="text-sm text-slate-500">Allow bulk/broadcast campaigns without approval (high impact).</div></div><input type="checkbox" checked={!!policy.autoSendBroadcasts} onChange={e => setPolicy({ ...policy, autoSendBroadcasts: e.target.checked })} /></label>
                 <label className="flex items-center justify-between gap-4 p-3 border rounded-xl"><div><div className="font-medium">Auto-manage ads (within threshold)</div><div className="text-sm text-slate-500">Allow ad actions within spend threshold.</div></div><input type="checkbox" checked={!!policy.autoManageAds} onChange={e => setPolicy({ ...policy, autoManageAds: e.target.checked })} /></label>
-                <div><label className="label">Approval spend threshold (cents)</label><input className="input max-w-xs" type="number" value={policy.approvalSpendThresholdCents ?? 0} onChange={e => setPolicy({ ...policy, approvalSpendThresholdCents: Number(e.target.value) })} /></div>
+                <div><label className="label">Approval spend threshold (cents)</label><input className="input max-w-xs" type="number" value={Number(policy.approvalSpendThresholdCents ?? 0)} onChange={e => setPolicy({ ...policy, approvalSpendThresholdCents: Number(e.target.value) })} /></div>
                 <div className="pt-1"><button className="btn-primary" onClick={save}>Save policy</button></div>
               </>) : <div className="text-sm text-slate-500">Policy unavailable.</div>}
             </div>
@@ -818,7 +841,7 @@ export default function SettingsPage() {
               <button className="btn-primary" onClick={createApiKey}>Create API key</button>
               <div className="overflow-auto border rounded-xl bg-white">
                 <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Name</th><th>Prefix/ID</th><th>Scopes</th><th>Status</th><th></th></tr></thead><tbody>
-                  {apiKeys.map((k: any) => (<tr key={k.id} className="border-t"><td className="p-3 font-medium">{k.name}</td><td className="font-mono text-xs">{k.keyPrefix || k.prefix || k.id?.slice(0,8)}</td><td className="text-xs text-slate-600">{Array.isArray(k.scopes) ? k.scopes.join(", ") : "—"}</td><td><span className={`badge ${k.revokedAt ? "bg-rose-100 text-rose-700" : "bg-emerald-100 text-emerald-700"}`}>{k.revokedAt ? "Revoked" : "Active"}</span></td><td>{!k.revokedAt && <button className="text-xs text-red-600 hover:underline" onClick={() => revokeApiKey(k.id)}>Revoke</button>}</td></tr>))}
+                  {apiKeys.map((k) => { const kk = k as JsonRecord; return (<tr key={String(kk.id)} className="border-t"><td className="p-3 font-medium">{String(kk.name || "")}</td><td className="font-mono text-xs">{String(kk.keyPrefix || kk.prefix || String(kk.id || "").slice(0,8))}</td><td className="text-xs text-slate-600">{Array.isArray(kk.scopes) ? (kk.scopes as string[]).join(", ") : "—"}</td><td><span className={`badge ${kk.revokedAt ? "bg-rose-100 text-rose-700" : "bg-emerald-100 text-emerald-700"}`}>{kk.revokedAt ? "Revoked" : "Active"}</span></td><td>{!kk.revokedAt && <button className="text-xs text-red-600 hover:underline" onClick={() => revokeApiKey(String(kk.id))}>Revoke</button>}</td></tr>); })}
                   {apiKeys.length === 0 && <tr><td colSpan={5} className="p-4 text-slate-500">No API keys yet.</td></tr>}
                 </tbody></table>
               </div>

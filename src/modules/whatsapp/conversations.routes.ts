@@ -67,7 +67,7 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
 
   app.get(
     "/conversations/:id/orders",
-    { preHandler: [requirePermission("conversation:read")] },
+    { preHandler: [requirePermission("conversation:read"), requirePermission("inventory:read")] },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const { listOrders } = await import("../orders/orders.service.js");

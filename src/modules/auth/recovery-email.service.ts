@@ -120,3 +120,85 @@ export async function drainRecoveryEmailQueue(limit = 10): Promise<number> {
   }
   return count;
 }
+
+/** A separate queue keeps account-change links out of password-reset jobs. */
+export async function enqueueEmailChange(
+  client: pg.PoolClient, userId: string, tokenId: string, newEmail: string, token: string,
+): Promise<void> {
+  const url = new URL("/confirm-email", env.APP_PUBLIC_URL);
+  url.hash = new URLSearchParams({ token }).toString();
+  await client.query(
+    `INSERT INTO email_change_jobs (user_id, change_token_id, encrypted_payload) VALUES ($1,$2,$3)`,
+    [userId, tokenId, encryptSecret(JSON.stringify({ to: newEmail, confirmUrl: url.toString() }))],
+  );
+}
+
+export async function cancelEmailChanges(client: pg.PoolClient, userId: string): Promise<void> {
+  await client.query("UPDATE email_change_tokens SET used_at=now() WHERE user_id=$1 AND used_at IS NULL", [userId]);
+  await client.query(
+    `UPDATE email_change_jobs SET status='cancelled', encrypted_payload=NULL, lease_token=NULL, leased_until=NULL
+      WHERE user_id=$1 AND status IN ('pending','processing','retry')`, [userId],
+  );
+}
+
+/** Uses the same leased/retry semantics as password recovery; never logs addresses or tokens. */
+export async function drainEmailChangeQueue(limit = 10): Promise<number> {
+  await pool.query(
+    `UPDATE email_change_jobs j SET status='cancelled', encrypted_payload=NULL, lease_token=NULL, leased_until=NULL
+     FROM email_change_tokens t WHERE t.id=j.change_token_id AND j.status IN ('pending','processing','retry')
+       AND (t.used_at IS NOT NULL OR t.expires_at<=now())`,
+  );
+  let count = 0;
+  while (count < limit) {
+    const { rows } = await pool.query(
+      `UPDATE email_change_jobs SET status='processing', attempts=attempts+1,
+        lease_token=gen_random_uuid(), leased_until=now()+interval '2 minutes'
+       WHERE id=(SELECT id FROM email_change_jobs WHERE
+         ((status IN ('pending','retry') AND next_attempt_at<=now()) OR (status='processing' AND leased_until<now()))
+         AND attempts<max_attempts ORDER BY next_attempt_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *`,
+    );
+    const job = rows[0];
+    if (!job) break;
+    count++;
+    try {
+      const valid = await pool.query(
+        `SELECT t.id FROM email_change_tokens t JOIN email_change_jobs j ON j.change_token_id=t.id
+         WHERE j.id=$1 AND j.lease_token=$2 AND j.status='processing'
+           AND t.used_at IS NULL AND t.expires_at>now()`, [job.id, job.lease_token],
+      );
+      if (!valid.rows[0]) continue;
+      const payload = JSON.parse(decryptSecret(job.encrypted_payload as string)) as { to: string; confirmUrl: string };
+      if (env.EMAIL_SEND_MODE === "log") {
+        console.log(`[email-change:log] job=${job.id} (no network; link omitted)`);
+      } else {
+        const transport = nodemailer.createTransport({
+          host: env.SMTP_HOST!, port: env.SMTP_PORT, secure: env.SMTP_SECURE,
+          requireTLS: !env.SMTP_SECURE, tls: { rejectUnauthorized: true },
+          connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 30_000,
+          ...(env.SMTP_USER && env.SMTP_PASSWORD ? { auth: { user: env.SMTP_USER, pass: env.SMTP_PASSWORD } } : {}),
+        });
+        try {
+          await transport.sendMail({ from: env.EMAIL_FROM!, to: payload.to,
+            messageId: `<email-change-${job.id}@nexus.invalid>`, subject: "Confirm your NEXUS AI email address",
+            text: `Confirm this new address for your NEXUS AI account:\n\n${payload.confirmUrl}\n\nThis link expires in 15 minutes. If you did not request this change, ignore it.`,
+            disableFileAccess: true, disableUrlAccess: true });
+        } finally { transport.close(); }
+      }
+      await pool.query(
+        `UPDATE email_change_jobs SET status='sent', sent_at=now(), encrypted_payload=NULL,
+         lease_token=NULL, leased_until=NULL, last_error=NULL WHERE id=$1 AND lease_token=$2 AND status='processing'`,
+        [job.id, job.lease_token],
+      );
+    } catch {
+      const failed = job.attempts >= job.max_attempts;
+      await pool.query(
+        `UPDATE email_change_jobs SET status=$3, last_error='EMAIL_CHANGE_DELIVERY_FAILED',
+         encrypted_payload=CASE WHEN $3='failed' THEN NULL ELSE encrypted_payload END,
+         lease_token=NULL, leased_until=NULL, next_attempt_at=now()+make_interval(secs => $4)
+         WHERE id=$1 AND lease_token=$2 AND status='processing'`,
+        [job.id, job.lease_token, failed ? "failed" : "retry", Math.min(300, 2 ** Math.min(job.attempts as number, 8))],
+      );
+    }
+  }
+  return count;
+}

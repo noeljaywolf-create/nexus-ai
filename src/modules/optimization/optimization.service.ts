@@ -1,9 +1,11 @@
 import { withTenantTransaction } from "../../db.js";
 import { getGa4DashboardReport } from "../ads/ga4-reports.service.js";
 import { getSearchConsoleReport } from "../ads/search-console.service.js";
+import { getMetaAdsReport } from "../ads/meta-insights.service.js";
+import { metaAdvisory } from "./meta-advice.js";
 
 export async function getOptimizationReport(organizationId: string, userId: string | null, days = 30, refresh = false) {
-  return withTenantTransaction(organizationId, userId, async (client) => {
+  const report = await withTenantTransaction(organizationId, userId, async (client) => {
     const campaigns = await client.query(`SELECT c.id, c.name, c.status,
         (SELECT count(*)::int FROM campaign_leads l WHERE l.campaign_id=c.id) AS leads,
         (SELECT count(*)::int FROM campaign_leads l WHERE l.campaign_id=c.id AND l.status='converted') AS converted,
@@ -81,9 +83,9 @@ export async function getOptimizationReport(organizationId: string, userId: stri
       if (spend > 0 && revenue === 0) {
         recommendations.push({
           type: "roi", priority: "high", entityId: c.id,
-          message: `Campaign "${c.name}" has spend but no attributed revenue.`,
-          why: "Money is being spent without measurable return; this can indicate tracking gaps, weak offer/targeting, or funnel drop-off.",
-          impact: "High: continued spend may waste budget without outcomes.",
+          message: `Campaign "${c.name}" has internally tracked spend but no attributed revenue recorded.`,
+          why: "Source: NEXUS tracking events. Missing revenue may mean incomplete measurement, attribution differences, or no recorded outcomes; this is not a provider billing or profit figure.",
+          impact: "Review measurement and outcomes before considering budget changes.",
           suggestedActions: ["Verify conversion/revenue tracking and attribution events", "Review targeting, creative, and offer-market fit", "Improve response speed and qualification flow", "Pause/adjust spend only via approved, policy-gated action"],
         });
       } else if (leads >= 5 && converted === 0) {
@@ -105,9 +107,9 @@ export async function getOptimizationReport(organizationId: string, userId: stri
       } else if (revenue > spend * 2 && spend > 0) {
         recommendations.push({
           type: "scale", priority: "medium", entityId: c.id,
-          message: `Campaign "${c.name}" appears ROI-positive (revenue exceeds 2x spend).`,
-          why: "Signals efficient performance based on available attributed data.",
-          impact: "Positive: opportunity to grow outcomes if margins and capacity allow.",
+          message: `Campaign "${c.name}" has tracked attributed revenue above twice its recorded spend.`,
+          why: "Source: NEXUS tracking events. This is not verified profit or provider-side return; currency, costs, attribution, and refunds need review.",
+          impact: "Potential positive signal, not a recommendation to increase spend automatically.",
           suggestedActions: ["Confirm margin/capacity and attribution quality", "Consider cautious scaling within approved budgets/guardrails", "Replicate winning creative/segments while monitoring ROI"],
         });
       }
@@ -166,7 +168,7 @@ export async function getOptimizationReport(organizationId: string, userId: stri
       searchConsole,
       recommendations,
       notes: [
-        "Closed-loop optimization uses internal tracking/orders/conversations now; connect Meta Ads/commerce/channel analytics for richer automated optimization.",
+        "Internal campaign advice uses NEXUS tracking events; Meta Ads account advice is shown separately when a live read-only report is available. These sources must not be added together as unique conversions.",
         "Attributed campaign revenue/spend are tracked as value cents in events; confirm currency context per market/account when comparing across regions.",
         "AI containment and response metrics are derived from tracked messages/conversations (last 30 days) and are indicative, not billing-grade guarantees.",
         "Google Analytics (GA4) report data is shown when GA4 is connected with read access (required for GA4 dashboard metrics).",
@@ -175,4 +177,7 @@ export async function getOptimizationReport(organizationId: string, userId: stri
       ],
     };
   });
+  let metaAds: Awaited<ReturnType<typeof getMetaAdsReport>> | null = null;
+  try { metaAds = await getMetaAdsReport(organizationId, userId, days); } catch { /* Provider unavailable; internal advice remains available. */ }
+  return { ...report, metaAds, recommendations: [...report.recommendations, ...(metaAds ? metaAdvisory(metaAds) : [])] };
 }

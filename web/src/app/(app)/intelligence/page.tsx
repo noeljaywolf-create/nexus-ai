@@ -2,8 +2,30 @@
 import { useEffect, useState } from "react";
 import { api, formatDate } from "@/lib/api";
 
+type IntelligenceItem = {
+  id: string;
+  kind?: string;
+  subject?: string | null;
+  title?: string | null;
+  content?: string | null;
+  sourceType?: string | null;
+  sourceUrl?: string | null;
+  sentiment?: string | null;
+  createdAt?: string | null;
+};
+type IntelligenceResponse = { items?: IntelligenceItem[] };
+
+function getErrorMessage(e: unknown, fallback: string) {
+  if (e && typeof e === "object") {
+    const obj = e as { message?: unknown; data?: { error?: unknown } };
+    if (typeof obj.data?.error === "string") return obj.data.error;
+    if (typeof obj.message === "string") return obj.message;
+  }
+  return fallback;
+}
+
 export default function IntelligencePage() {
-  const [items, setItems] = useState<any[]>([]);
+  const [items, setItems] = useState<IntelligenceItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -12,8 +34,8 @@ export default function IntelligencePage() {
 
   const load = async () => {
     setLoading(true); setErr(null);
-    try { const res = await api("/intelligence/items?limit=100"); setItems(res.items || []); }
-    catch (e: any) { setErr(e.message || "Failed to load intelligence"); }
+    try { const res = await api<IntelligenceResponse>("/intelligence/items?limit=100"); setItems(res.items || []); }
+    catch (e: unknown) { setErr(getErrorMessage(e, "Failed to load intelligence")); }
     finally { setLoading(false); }
   };
   useEffect(() => { load(); }, []);
@@ -34,14 +56,14 @@ export default function IntelligencePage() {
       setMsg("Intelligence item saved (governed, auditable).");
       setForm({ kind: "review", subject: "", title: "", content: "", sourceType: "manual", sourceUrl: "", sentiment: "neutral" });
       await load();
-    } catch (e: any) { setErr(e?.data?.error || e.message || "Failed to save"); }
+    } catch (e: unknown) { setErr(getErrorMessage(e, "Failed to save")); }
     finally { setBusy(false); }
   };
 
   const remove = async (id: string) => {
     setBusy(true); setErr(null); setMsg(null);
     try { await api(`/intelligence/items/${id}`, { method: "DELETE" }); setMsg("Item removed."); await load(); }
-    catch (e: any) { setErr(e?.data?.error || e.message || "Failed to delete"); }
+    catch (e: unknown) { setErr(getErrorMessage(e, "Failed to delete")); }
     finally { setBusy(false); }
   };
 
@@ -77,7 +99,7 @@ export default function IntelligencePage() {
             <div className="text-sm text-slate-500">No intelligence captured yet. Add competitor reviews, pricing, promotions, or market notes from permitted sources to inform campaigns and positioning.</div>
           ) : (
             <div className="space-y-3">
-              {items.map((it: any) => (
+              {items.map((it) => (
                 <div key={it.id} className="border rounded-xl p-4 space-y-2">
                   <div className="flex items-start justify-between gap-2">
                     <div>

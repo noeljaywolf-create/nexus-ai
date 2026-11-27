@@ -1,11 +1,225 @@
 "use client";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { api, formatDate, formatMoney } from "@/lib/api";
 import { formatAnalyticsDimension, formatAnalyticsMetric } from "@/lib/analytics-format";
 
-function Card({ title, value, hint, tone = "slate" }: { title: string; value: any; hint?: string; tone?: string }) {
-  const tones: any = { slate: "bg-white", teal: "bg-teal-50 border-teal-100", emerald: "bg-emerald-50 border-emerald-100", amber: "bg-amber-50 border-amber-100", rose: "bg-rose-50 border-rose-100" };
+type Tone = "slate" | "teal" | "emerald" | "amber" | "rose";
+
+interface EventBreakdownEntry {
+  count?: number;
+  valueCents?: number;
+}
+
+interface CampaignRow {
+  id: string;
+  name: string;
+  status: string;
+  leads?: number;
+  converted?: number;
+  conversionRate?: number;
+  spendCents?: number;
+  revenueCents?: number;
+  roi?: number | null;
+  eventBreakdown?: Record<string, EventBreakdownEntry>;
+}
+
+interface Recommendation {
+  type?: string;
+  priority?: string;
+  entityId?: string;
+  message?: string;
+  why?: string;
+  suggestedActions?: string[];
+}
+
+interface OptimizationReport {
+  campaigns?: CampaignRow[];
+  operations?: {
+    aiContainment?: {
+      aiReplySharePercent?: number | null;
+      aiOutboundMessages?: number;
+      agentOutboundMessages?: number;
+      totalOutboundMessages?: number;
+      inboundMessages?: number;
+      conversationsWithAiActivity?: number;
+      conversationsInHandoffOrPaused?: number;
+    };
+    responseTime?: {
+      avgMinutesToFirstReply?: number | null;
+      medianMinutesToFirstReply?: number | null;
+      samples?: number;
+    };
+  };
+  ordersByCurrency?: Array<{ currency?: string; total?: number | string; paidCents?: number }>;
+  recommendations?: Recommendation[];
+  notes?: string[];
+  summary?: { handoffConversations?: number };
+  ga4?: Ga4Data;
+  searchConsole?: SearchConsoleData;
+}
+
+interface CampaignOverview {
+  summary?: {
+    active?: number;
+    leads?: number;
+    conversions?: number;
+    averageConversionRate?: number;
+  };
+}
+
+interface AdPlan {
+  id: string;
+  name: string;
+  provider: string;
+  objective?: string;
+  dailyBudgetCents?: number | null;
+  lifetimeBudgetCents?: number | null;
+  creatives?: unknown[];
+  metadata?: { campaignId?: string };
+  externalCampaignId?: string;
+  status: string;
+}
+
+interface AdConnector {
+  provider: string;
+  name: string;
+  status?: string;
+  liveSync?: boolean;
+}
+
+interface AdIntegrations {
+  connectors?: AdConnector[];
+}
+
+interface Order {
+  id: string;
+  status?: string;
+  totalCents?: number;
+  currency?: string;
+  externalId?: string;
+  createdAt?: string;
+}
+
+interface OrdersResponse {
+  orders?: Order[];
+  total?: number;
+}
+
+interface Conversation {
+  status?: string;
+}
+
+interface ConversationsResponse {
+  conversations?: Conversation[];
+  total?: number;
+}
+
+interface AttentionItem {
+  id: string;
+  title?: string;
+  reason?: string;
+  suggestedAction?: string;
+  priority?: string;
+  assignedUserName?: string;
+  sla?: { state?: string; ageMinutes?: number | null };
+}
+
+interface AttentionData {
+  items?: AttentionItem[];
+  summary?: { total?: number; high?: number; medium?: number };
+}
+
+interface Ga4Header {
+  name: string;
+}
+
+interface Ga4Row {
+  [key: string]: unknown;
+}
+
+interface Ga4Report {
+  dimensionHeaders?: Ga4Header[];
+  metricHeaders?: Ga4Header[];
+  rows?: Ga4Row[];
+  rowCount?: number;
+  note?: string;
+}
+
+interface Ga4AvailableItem {
+  apiName: string;
+  uiName?: string;
+  category?: string;
+  type?: string;
+  description?: string;
+}
+
+interface Ga4Data {
+  connected?: boolean;
+  reportingAvailable?: boolean;
+  message?: string;
+  errors?: string[];
+  reports?: Record<string, Ga4Report | undefined> & {
+    overview?: Ga4Report;
+    overviewPrevious?: Ga4Report;
+    googleTrafficSummary?: Ga4Report;
+  };
+  propertyId?: string;
+  measurementId?: string;
+  periodDays?: number;
+  fetchedAt?: string;
+  cached?: boolean;
+  latestReportedDate?: string;
+  note?: string;
+  available?: {
+    metricCount?: number;
+    dimensionCount?: number;
+    metrics?: Ga4AvailableItem[];
+    dimensions?: Ga4AvailableItem[];
+  };
+}
+
+interface SearchConsoleData {
+  connected?: boolean;
+  reportingAvailable?: boolean;
+  message?: string;
+  errors?: string[];
+  overview?: { clicks?: number; impressions?: number; ctr?: number; position?: number };
+  reports?: Record<string, { rows?: Array<Record<string, unknown>> } | undefined>;
+  siteUrl?: string;
+  periodDays?: number;
+  startDate?: string;
+  endDate?: string;
+  fetchedAt?: string;
+  cached?: boolean;
+  notes?: string[];
+}
+
+interface MetaAdsCampaign {
+  campaignId?: string;
+  campaignName?: string;
+  spend?: number;
+  impressions?: number;
+  clicks?: number;
+  ctr?: number;
+  cpc?: number;
+  leads?: number;
+  purchases?: number;
+}
+
+interface MetaAdsData {
+  connected?: boolean;
+  reportingAvailable?: boolean;
+  message?: string;
+  warnings?: string[];
+  account?: { name?: string; accountId?: string; currency?: string };
+  reports?: { overview?: Record<string, number | undefined>; campaigns?: MetaAdsCampaign[] };
+  window?: { days?: number; since?: string; until?: string };
+  checkedAt?: string;
+}
+
+function Card({ title, value, hint, tone = "slate" }: { title: string; value: React.ReactNode; hint?: string; tone?: Tone }) {
+  const tones: Record<Tone, string> = { slate: "bg-white", teal: "bg-teal-50 border-teal-100", emerald: "bg-emerald-50 border-emerald-100", amber: "bg-amber-50 border-amber-100", rose: "bg-rose-50 border-rose-100" };
   return (
     <div className={`card p-4 ${tones[tone] || tones.slate}`}>
       <div className="text-sm text-slate-600">{title}</div>
@@ -15,75 +229,83 @@ function Card({ title, value, hint, tone = "slate" }: { title: string; value: an
   );
 }
 
-function csvEscape(v: any): string {
+function csvEscape(v: unknown): string {
   const s = v == null ? "" : String(v);
   if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
   return s;
 }
 
+function getErrorMessage(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  if (typeof e === "string") return e;
+  return "Failed to load analysis";
+}
+
 export default function AnalysisPage() {
   const [days, setDays] = useState(30);
-  const [report, setReport] = useState<any>(null);
-  const [overview, setOverview] = useState<any>(null);
-  const [adPlans, setAdPlans] = useState<any[]>([]);
-  const [adIntegrations, setAdIntegrations] = useState<any>(null);
-  const [adAccounts, setAdAccounts] = useState<any[]>([]);
-  const [orders, setOrders] = useState<any>({ orders: [], total: 0 });
-  const [conversations, setConversations] = useState<any>({ conversations: [], total: 0 });
-  const [attention, setAttention] = useState<any>(null);
-  const [metaAds, setMetaAds] = useState<any>(null);
+  const [report, setReport] = useState<OptimizationReport | null>(null);
+  const [overview, setOverview] = useState<CampaignOverview | null>(null);
+  const [adPlans, setAdPlans] = useState<AdPlan[]>([]);
+  const [adIntegrations, setAdIntegrations] = useState<AdIntegrations | null>(null);
+  const [orders, setOrders] = useState<OrdersResponse>({ orders: [], total: 0 });
+  const [conversations, setConversations] = useState<ConversationsResponse>({ conversations: [], total: 0 });
+  const [attention, setAttention] = useState<AttentionData | null>(null);
+  const [metaAds, setMetaAds] = useState<MetaAdsData | null>(null);
   const [expandedCampaign, setExpandedCampaign] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
 
-  const load = async (d = days, refresh = false) => {
+  const load = useCallback(async (d: number, refresh = false) => {
     setLoading(true); setErr(null);
     try {
-      const [r, o, p, i, a, ord, conv, att, meta] = await Promise.allSettled([
-        api(`/optimization/report?days=${d}&refresh=${refresh}`),
-        api(`/campaigns/overview?days=${d}`),
-        api("/ads/plans"),
-        api("/ads/integrations"),
-        api("/ads/accounts"),
-        api("/orders?limit=50"),
-        api("/conversations?limit=50"),
-        api("/operations/attention?limit=30"),
-        api(`/ads/meta/report?days=${d}`),
+      const [r, o, p, i, _a, ord, conv, att, meta] = await Promise.allSettled([
+        api<{ report?: OptimizationReport } | OptimizationReport>(`/optimization/report?days=${d}&refresh=${refresh}`),
+        api<{ overview?: CampaignOverview } | CampaignOverview>(`/campaigns/overview?days=${d}`),
+        api<{ plans?: AdPlan[] }>("/ads/plans"),
+        api<AdIntegrations>("/ads/integrations"),
+        api<{ accounts?: unknown[] }>("/ads/accounts"),
+        api<OrdersResponse>("/orders?limit=50"),
+        api<ConversationsResponse>("/conversations?limit=50"),
+        api<{ attention?: AttentionData } | AttentionData>("/operations/attention?limit=30"),
+        api<{ metaAds?: MetaAdsData } | MetaAdsData>(`/ads/meta/report?days=${d}`),
       ]);
-      if (r.status === "fulfilled") setReport((r.value as any)?.report || r.value);
-      if (o.status === "fulfilled") setOverview((o.value as any)?.overview || o.value);
-      if (p.status === "fulfilled") setAdPlans((p.value as any)?.plans || []);
+      if (r.status === "fulfilled") { const v = r.value; setReport(("report" in (v as object) ? (v as { report?: OptimizationReport }).report : v) as OptimizationReport | null); }
+      if (o.status === "fulfilled") { const v = o.value; setOverview(("overview" in (v as object) ? (v as { overview?: CampaignOverview }).overview : v) as CampaignOverview | null); }
+      if (p.status === "fulfilled") setAdPlans((p.value as { plans?: AdPlan[] })?.plans || []);
       if (i.status === "fulfilled") setAdIntegrations(i.value);
-      if (a.status === "fulfilled") setAdAccounts((a.value as any)?.accounts || []);
       if (ord.status === "fulfilled") setOrders(ord.value);
       if (conv.status === "fulfilled") setConversations(conv.value);
-      if (att.status === "fulfilled") setAttention((att.value as any)?.attention || att.value);
-      if (meta.status === "fulfilled") setMetaAds((meta.value as any)?.metaAds || meta.value);
-      const failed = [r, o, p, i, a, ord, conv, att, meta].filter((x) => x.status === "rejected").length;
+      if (att.status === "fulfilled") { const v = att.value; setAttention(("attention" in (v as object) ? (v as { attention?: AttentionData }).attention : v) as AttentionData | null); }
+      if (meta.status === "fulfilled") { const v = meta.value; setMetaAds(("metaAds" in (v as object) ? (v as { metaAds?: MetaAdsData }).metaAds : v) as MetaAdsData | null); }
+      const failed = [r, o, p, i, _a, ord, conv, att, meta].filter((x) => x.status === "rejected").length;
       if (failed) setErr(`Some data sources could not load (${failed}). Showing available data.`);
-    } catch (e: any) {
-      setErr(e.message || "Failed to load analysis");
+    } catch (e: unknown) {
+      setErr(getErrorMessage(e));
     } finally {
       setLoading(false);
     }
-  };
-  useEffect(() => { load(days); }, [days]);
+  }, []);
+
+  useEffect(() => { void load(days); }, [days, load]);
 
   const campaigns = report?.campaigns || [];
   const ops = report?.operations || {};
   const ai = ops.aiContainment || {};
   const rt = ops.responseTime || {};
-  const ordersByCurrency: any[] = report?.ordersByCurrency || [];
+  const ordersByCurrency = report?.ordersByCurrency || [];
 
-  const totalLeads = campaigns.reduce((n: number, c: any) => n + Number(c.leads || 0), 0);
-  const totalConverted = campaigns.reduce((n: number, c: any) => n + Number(c.converted || 0), 0);
-  const totalSpend = campaigns.reduce((n: number, c: any) => n + Number(c.spendCents || 0), 0);
-  const totalRevenue = campaigns.reduce((n: number, c: any) => n + Number(c.revenueCents || 0), 0);
+  const totalLeads = campaigns.reduce((n, c) => n + Number(c.leads || 0), 0);
+  const totalConverted = campaigns.reduce((n, c) => n + Number(c.converted || 0), 0);
+  const totalSpend = campaigns.reduce((n, c) => n + Number(c.spendCents || 0), 0);
+  const totalRevenue = campaigns.reduce((n, c) => n + Number(c.revenueCents || 0), 0);
   const convRate = totalLeads > 0 ? Math.round((totalConverted / totalLeads) * 1000) / 10 : 0;
   const roi = totalSpend > 0 ? Math.round(((totalRevenue - totalSpend) / totalSpend) * 1000) / 10 : null;
 
-  const paidOrders = (orders.orders || []).filter((o: any) => ["paid", "fulfilled", "completed"].includes(o.status));
-  const paidRevenueCents = paidOrders.reduce((n: number, o: any) => n + Number(o.totalCents || 0), 0);
+  const paidOrders = useMemo(
+    () => (orders.orders || []).filter((o) => ["paid", "fulfilled", "completed"].includes(o.status || "")),
+    [orders.orders],
+  );
+  const paidRevenueCents = paidOrders.reduce((n, o) => n + Number(o.totalCents || 0), 0);
   const paidByCurrency = useMemo(() => {
     const map = new Map<string, number>();
     for (const o of paidOrders) {
@@ -91,21 +313,22 @@ export default function AnalysisPage() {
       map.set(cur, (map.get(cur) || 0) + Number(o.totalCents || 0));
     }
     return Array.from(map.entries()).map(([currency, cents]) => ({ currency, cents }));
-  }, [orders.orders]);
-  const openConvs = (conversations.conversations || []).filter((c: any) => ["open", "pending", "handoff"].includes(c.status)).length;
-  const attentionItems: any[] = attention?.items || [];
+  }, [paidOrders]);
+  const openConvs = (conversations.conversations || []).filter((c) => ["open", "pending", "handoff"].includes(c.status || "")).length;
+  const attentionItems = attention?.items || [];
 
   const exportCsv = () => {
     const lines: string[] = [];
     lines.push(["campaign", "status", "leads", "converted", "conversionRate", "spendCents", "revenueCents", "roiPercent", "eventBreakdown"].join(","));
     for (const c of campaigns) {
       const cr = c.conversionRate ?? (Number(c.leads) > 0 ? Math.round((Number(c.converted) / Number(c.leads)) * 1000) / 10 : 0);
-      const ev = c.eventBreakdown ? Object.entries(c.eventBreakdown).map(([k, v]: any) => `${k}:${v?.count ?? 0}`).join(" | ") : "";
+      const ev = c.eventBreakdown ? Object.entries(c.eventBreakdown).map(([k, v]) => `${k}:${v?.count ?? 0}`).join(" | ") : "";
       lines.push([csvEscape(c.name), csvEscape(c.status), csvEscape(c.leads), csvEscape(c.converted), csvEscape(cr), csvEscape(c.spendCents), csvEscape(c.revenueCents), csvEscape(c.roi ?? ""), csvEscape(ev)].join(","));
     }
     lines.push("");
     lines.push(["metric", "value"].join(","));
-    [["totalLeads", totalLeads], ["totalConverted", totalConverted], ["conversionRatePercent", convRate], ["attributedRevenueCents", totalRevenue], ["attributedSpendCents", totalSpend], ["roiPercent", roi ?? ""], ["ordersPaidRevenueCents", paidRevenueCents], ["aiReplySharePercent", ai.aiReplySharePercent ?? ""], ["avgMinutesToFirstReply", rt.avgMinutesToFirstReply ?? ""], ["medianMinutesToFirstReply", rt.medianMinutesToFirstReply ?? ""]].forEach(([k, v]) => lines.push([csvEscape(k), csvEscape(v)].join(",")));
+    const metrics: Array<[string, unknown]> = [["totalLeads", totalLeads], ["totalConverted", totalConverted], ["conversionRatePercent", convRate], ["attributedRevenueCents", totalRevenue], ["attributedSpendCents", totalSpend], ["roiPercent", roi ?? ""], ["ordersPaidRevenueCents", paidRevenueCents], ["aiReplySharePercent", ai.aiReplySharePercent ?? ""], ["avgMinutesToFirstReply", rt.avgMinutesToFirstReply ?? ""], ["medianMinutesToFirstReply", rt.medianMinutesToFirstReply ?? ""]];
+    metrics.forEach(([k, v]) => lines.push([csvEscape(k), csvEscape(v)].join(",")));
     lines.push("");
     lines.push(["ordersByCurrency", "total", "paidCents"].join(","));
     for (const r of ordersByCurrency) lines.push([csvEscape(r.currency), csvEscape(r.total), csvEscape(r.paidCents)].join(","));
@@ -115,9 +338,9 @@ export default function AnalysisPage() {
     URL.revokeObjectURL(url);
   };
 
-  const breakdownText = (ev: any) => {
+  const breakdownText = (ev?: Record<string, EventBreakdownEntry>) => {
     if (!ev) return "No tracked events";
-    const parts = Object.entries(ev).map(([k, v]: any) => `${k}: ${v?.count ?? 0}`);
+    const parts = Object.entries(ev).map(([k, v]) => `${k}: ${v?.count ?? 0}`);
     return parts.length ? parts.join(" • ") : "No tracked events";
   };
 
@@ -125,7 +348,7 @@ export default function AnalysisPage() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold">Analysis & conversions</h1>
+          <h1 className="text-2xl font-semibold">Analysis &amp; conversions</h1>
           <p className="text-sm text-slate-500 mt-1">Track leads, conversions, revenue, campaign/ad performance, SLA/response, AI handling, and Google Analytics (GA4) metrics from your connected property. GA4 dashboard data requires read access to your GA4 reports.</p>
         </div>
         <div className="flex flex-wrap gap-2 items-center">
@@ -136,10 +359,10 @@ export default function AnalysisPage() {
             <option value={30}>30 days</option>
             <option value={90}>90 days</option>
           </select>
-          <button className="btn-secondary" disabled={loading} onClick={() => load(days, true)}>Refresh</button>
+          <button className="btn-secondary" disabled={loading} onClick={() => void load(days, true)}>Refresh</button>
           <button className="btn-secondary" onClick={exportCsv} disabled={loading}>Export CSV</button>
           <Link href="/ads" className="btn-secondary">Ads</Link>
-          <Link href="/ads/configuration" className="btn-secondary">Connect analytics & ads</Link>
+          <Link href="/ads/configuration" className="btn-secondary">Connect analytics &amp; ads</Link>
           <Link href="/campaigns" className="btn-secondary">Campaigns</Link>
         </div>
       </div>
@@ -174,21 +397,21 @@ export default function AnalysisPage() {
 
       <div className="grid xl:grid-cols-2 gap-6">
         <section className="card p-5">
-          <div className="flex items-center justify-between mb-3"><h2 className="font-semibold">Campaign performance & conversion drilldown</h2><span className="text-xs text-slate-500">Click a row for event breakdown</span></div>
+          <div className="flex items-center justify-between mb-3"><h2 className="font-semibold">Campaign performance &amp; conversion drilldown</h2><span className="text-xs text-slate-500">Click a row for event breakdown</span></div>
           <div className="overflow-auto">
             <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-2">Campaign</th><th>Status</th><th>Leads</th><th>Conv</th><th>Conv %</th><th>Spend</th><th>Revenue</th><th>ROI</th></tr></thead><tbody>
-              {campaigns.map((c: any) => (
+              {campaigns.map((c) => (
                 <Fragment key={c.id}>
                   <tr className="border-t hover:bg-slate-50 cursor-pointer" onClick={() => setExpandedCampaign(expandedCampaign === c.id ? null : c.id)}>
                     <td className="p-2 font-medium"><span className="mr-1 text-slate-400">{expandedCampaign === c.id ? "▾" : "▸"}</span>{c.name}</td>
-                    <td><span className="badge bg-slate-100 text-slate-700">{c.status}</span></td><td>{c.leads}</td><td>{c.converted}</td><td>{c.conversionRate ?? (c.leads > 0 ? Math.round((c.converted / c.leads) * 1000) / 10 : 0)}%</td><td>{formatMoney(Number(c.spendCents || 0), "USD")}</td><td>{formatMoney(Number(c.revenueCents || 0), "USD")}</td><td>{c.roi == null ? "-" : `${c.roi}%`}</td>
+                    <td><span className="badge bg-slate-100 text-slate-700">{c.status}</span></td><td>{c.leads}</td><td>{c.converted}</td><td>{c.conversionRate ?? (Number(c.leads) > 0 ? Math.round((Number(c.converted) / Number(c.leads)) * 1000) / 10 : 0)}%</td><td>{formatMoney(Number(c.spendCents || 0), "USD")}</td><td>{formatMoney(Number(c.revenueCents || 0), "USD")}</td><td>{c.roi == null ? "-" : `${c.roi}%`}</td>
                   </tr>
                   {expandedCampaign === c.id && (
                     <tr className="bg-slate-50/70"><td colSpan={8} className="p-3 text-xs text-slate-700">
-                      <div className="font-medium mb-1">Conversion & tracking event drilldown</div>
+                      <div className="font-medium mb-1">Conversion &amp; tracking event drilldown</div>
                       <div className="mb-1">{breakdownText(c.eventBreakdown)}</div>
                       {c.eventBreakdown && Object.keys(c.eventBreakdown).length > 0 && (
-                        <div className="flex flex-wrap gap-2 mt-2">{Object.entries(c.eventBreakdown).map(([k, v]: any) => <span key={k} className="badge bg-white border border-slate-200 text-slate-700">{k}: {v.count}{v.valueCents ? ` (${formatMoney(Number(v.valueCents), "USD")})` : ""}</span>)}</div>
+                        <div className="flex flex-wrap gap-2 mt-2">{Object.entries(c.eventBreakdown).map(([k, v]) => <span key={k} className="badge bg-white border border-slate-200 text-slate-700">{k}: {v.count}{v.valueCents ? ` (${formatMoney(Number(v.valueCents), "USD")})` : ""}</span>)}</div>
                       )}
                       <div className="mt-2 text-slate-500">Linked/ad platform click/impression/conversion sync from Meta/Google requires provider API setup. Tracked events shown are those ingested in NEXUS.</div>
                     </td></tr>
@@ -202,14 +425,14 @@ export default function AnalysisPage() {
         </section>
 
         <section className="card p-5">
-          <div className="flex items-center justify-between mb-3"><h2 className="font-semibold">SLA, AI containment & attention</h2><Link href="/inbox" className="text-sm text-teal-700 hover:underline">Open inbox</Link></div>
+          <div className="flex items-center justify-between mb-3"><h2 className="font-semibold">SLA, AI containment &amp; attention</h2><Link href="/inbox" className="text-sm text-teal-700 hover:underline">Open inbox</Link></div>
           <div className="grid sm:grid-cols-2 gap-3 mb-4">
             <div className="border rounded-xl p-3"><div className="text-xs text-slate-500">AI containment (30d)</div><div className="text-lg font-semibold">{ai.aiReplySharePercent == null ? "n/a" : `${ai.aiReplySharePercent}%`}</div><div className="text-xs text-slate-500 mt-1">AI outbound {ai.aiOutboundMessages ?? 0} • Agent {ai.agentOutboundMessages ?? 0} • Inbound {ai.inboundMessages ?? 0}</div><div className="text-xs text-slate-500">Conversations with AI activity: {ai.conversationsWithAiActivity ?? 0} • In handoff/paused: {ai.conversationsInHandoffOrPaused ?? 0}</div></div>
             <div className="border rounded-xl p-3"><div className="text-xs text-slate-500">Response time (30d, indicative)</div><div className="text-lg font-semibold">{rt.avgMinutesToFirstReply == null ? "n/a" : `${rt.avgMinutesToFirstReply} min avg`}</div><div className="text-xs text-slate-500 mt-1">Median {rt.medianMinutesToFirstReply == null ? "n/a" : `${rt.medianMinutesToFirstReply} min`} • Samples {rt.samples ?? 0}</div><div className="text-xs text-slate-500">Approx. first outbound reply within 24h of inbound (tracked messages).</div></div>
           </div>
           <div className="text-sm font-medium mb-2">Attention queue (top items)</div>
           <div className="space-y-2 max-h-72 overflow-auto pr-1">
-            {attentionItems.slice(0, 8).map((it: any) => (
+            {attentionItems.slice(0, 8).map((it) => (
               <div key={it.id} className={`border rounded-lg p-2 text-sm ${it.priority === "high" ? "bg-rose-50/50 border-rose-100" : it.priority === "medium" ? "bg-amber-50/40 border-amber-100" : "bg-white"}`}>
                 <div className="flex items-center justify-between gap-2"><span className="font-medium">{it.title}</span><span className={`badge ${it.priority === "high" ? "bg-rose-100 text-rose-700" : it.priority === "medium" ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-700"}`}>{it.priority}</span></div>
                 <div className="text-xs text-slate-600 mt-1">{it.reason}</div>
@@ -223,10 +446,10 @@ export default function AnalysisPage() {
 
       <div className="grid xl:grid-cols-2 gap-6">
         <section className="card p-5">
-          <div className="flex items-center justify-between mb-3"><h2 className="font-semibold">Ad conversions & delivery status</h2><Link href="/ads" className="text-sm text-teal-700 hover:underline">Manage ads</Link></div>
-          <p className="text-sm text-slate-500 mb-3">Ad plans and creatives prepared in NEXUS. Link plans to internal campaigns (metadata) for conversion drilldowns from tracked data. Live delivery, spend, impressions, clicks, and platform-side conversion sync from Meta/Google require provider API & OAuth setup.</p>
+          <div className="flex items-center justify-between mb-3"><h2 className="font-semibold">Ad conversions &amp; delivery status</h2><Link href="/ads" className="text-sm text-teal-700 hover:underline">Manage ads</Link></div>
+          <p className="text-sm text-slate-500 mb-3">Ad plans and creatives prepared in NEXUS. Link plans to internal campaigns (metadata) for conversion drilldowns from tracked data. Live delivery, spend, impressions, clicks, and platform-side conversion sync from Meta/Google require provider API &amp; OAuth setup.</p>
           <div className="space-y-2">
-            {adPlans.slice(0, 8).map((p: any) => (
+            {adPlans.slice(0, 8).map((p) => (
               <div key={p.id} className="border rounded-xl p-3 flex items-center justify-between gap-3">
                 <div><div className="font-medium text-sm">{p.name}</div><div className="text-xs text-slate-500">{p.provider} • {p.objective || "objective n/a"} • daily {p.dailyBudgetCents ?? "-"}c • {(Array.isArray(p.creatives) ? p.creatives.length : 0)} creative(s){p.metadata?.campaignId ? " • linked campaign" : ""}{p.externalCampaignId ? ` • ext ${p.externalCampaignId}` : ""}</div></div>
                 <span className={`badge ${p.status === "active" ? "bg-emerald-100 text-emerald-700" : p.status === "pending_approval" ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-700"}`}>{p.status}</span>
@@ -236,7 +459,7 @@ export default function AnalysisPage() {
           </div>
           {adIntegrations?.connectors && (
             <div className="mt-4 grid sm:grid-cols-3 gap-2">
-              {adIntegrations.connectors.map((c: any) => (
+              {adIntegrations.connectors.map((c) => (
                 <div key={c.provider} className="border rounded-lg p-2 text-xs"><div className="font-medium">{c.name}</div><div className="text-slate-500">{c.status === "account_linked" ? "Account linked" : "Not connected"} • {c.liveSync ? "Live sync on" : "Live sync needs config"}</div></div>
               ))}
             </div>
@@ -248,8 +471,8 @@ export default function AnalysisPage() {
           <p className="text-sm text-slate-500 mb-3">International view: revenue is grouped by order currency. Attributed campaign event values are stored as cents; align currency context per market/account when comparing across regions.</p>
           <div className="overflow-auto mb-4">
             <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-2">Currency</th><th>Orders</th><th>Paid revenue</th></tr></thead><tbody>
-              {(ordersByCurrency.length ? ordersByCurrency : paidByCurrency.map((p) => ({ currency: p.currency, total: "-", paidCents: p.cents }))).map((r: any, i: number) => (
-                <tr key={i} className="border-t"><td className="p-2 font-medium">{r.currency || "USD"}</td><td>{r.total}</td><td>{formatMoney(Number(r.paidCents || 0), r.currency || "USD")}</td></tr>
+              {(ordersByCurrency.length ? ordersByCurrency : paidByCurrency.map((p) => ({ currency: p.currency, total: "-" as string | number, paidCents: p.cents }))).map((r, i) => (
+                <tr key={`${r.currency || "USD"}-${i}`} className="border-t"><td className="p-2 font-medium">{r.currency || "USD"}</td><td>{r.total}</td><td>{formatMoney(Number(r.paidCents || 0), r.currency || "USD")}</td></tr>
               ))}
               {ordersByCurrency.length === 0 && paidByCurrency.length === 0 && <tr><td colSpan={3} className="p-4 text-slate-500">No order currency data yet.</td></tr>}
             </tbody></table>
@@ -257,7 +480,7 @@ export default function AnalysisPage() {
           <div className="flex items-center justify-between mb-2"><h3 className="font-medium">Recent orders</h3><Link href="/orders" className="text-sm text-teal-700 hover:underline">View orders</Link></div>
           <div className="overflow-auto max-h-56">
             <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-2">Order</th><th>Status</th><th>Total</th><th>Created</th></tr></thead><tbody>
-              {(orders.orders || []).slice(0, 8).map((o: any) => (
+              {(orders.orders || []).slice(0, 8).map((o) => (
                 <tr key={o.id} className="border-t"><td className="p-2 font-medium">{String(o.id).slice(0, 8)}{o.externalId ? ` • ${o.externalId}` : ""}</td><td><span className="badge bg-slate-100 text-slate-700">{o.status}</span></td><td>{formatMoney(o.totalCents, o.currency || "USD")}</td><td>{formatDate(o.createdAt)}</td></tr>
               ))}
               {(orders.orders || []).length === 0 && <tr><td colSpan={4} className="p-4 text-slate-500">No orders yet. Orders linked to conversations/campaigns help close the loop from ads to revenue.</td></tr>}
@@ -268,9 +491,9 @@ export default function AnalysisPage() {
 
       <div className="grid xl:grid-cols-2 gap-6">
         <section className="card p-5">
-          <h2 className="font-semibold mb-3">Recommendations & insights</h2>
+          <h2 className="font-semibold mb-3">Recommendations &amp; insights</h2>
           <div className="space-y-3">
-            {(report?.recommendations || []).slice(0, 10).map((rec: any, i: number) => (
+            {(report?.recommendations || []).slice(0, 10).map((rec, i) => (
               <div key={i} className="rounded-xl border p-3 bg-white">
                 <div className="flex items-center justify-between gap-2"><div className="text-xs uppercase tracking-wide text-slate-500">{rec.type} • {rec.priority}</div>{rec.entityId && <span className="text-[11px] text-slate-400">campaign {String(rec.entityId).slice(0, 8)}</span>}</div>
                 <div className="text-sm mt-1 font-medium">{rec.message}</div>
@@ -280,14 +503,14 @@ export default function AnalysisPage() {
             ))}
             {(!report?.recommendations || report.recommendations.length === 0) && <div className="text-sm text-slate-500">No recommendations yet. As leads, conversations, conversions, orders, and spend data flow in, NEXUS will surface actionable insights.</div>}
           </div>
-          {Array.isArray(report?.notes) && <ul className="mt-3 text-xs text-slate-500 list-disc pl-5 space-y-1">{report.notes.map((n: string, i: number) => <li key={i}>{n}</li>)}</ul>}
+          {Array.isArray(report?.notes) && <ul className="mt-3 text-xs text-slate-500 list-disc pl-5 space-y-1">{report.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
         </section>
 
         <section className="card p-5">
           <h2 className="font-semibold mb-3">Ad plans detail</h2>
           <p className="text-sm text-slate-500 mb-3">Plans can be linked to internal campaigns via metadata for conversion drilldowns (insights endpoint). External IDs help reconcile with provider campaigns when live sync is configured.</p>
           <div className="space-y-2 max-h-[420px] overflow-auto pr-1">
-            {adPlans.map((p: any) => (
+            {adPlans.map((p) => (
               <div key={p.id} className="border rounded-xl p-3">
                 <div className="flex items-center justify-between gap-2"><div className="font-medium text-sm">{p.name}</div><span className={`badge ${p.status === "active" ? "bg-emerald-100 text-emerald-700" : p.status === "pending_approval" ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-700"}`}>{p.status}</span></div>
                 <div className="text-xs text-slate-500 mt-1">{p.provider} • {p.objective || "objective n/a"} • daily {p.dailyBudgetCents ?? "-"}c • lifetime {p.lifetimeBudgetCents ?? "-"}c</div>
@@ -310,27 +533,29 @@ export default function AnalysisPage() {
   );
 }
 
-function ga4Num(v: any) { const n = Number(v); return Number.isFinite(n) ? n : 0; }
-function ga4Fmt(v: any, type?: string) {
+
+function ga4Num(v: unknown) { const n = Number(v); return Number.isFinite(n) ? n : 0; }
+function ga4Fmt(v: unknown, type?: string) {
   return formatAnalyticsMetric(v, type === "percent");
 }
-function Ga4Table({ title, report, max = 20 }: { title: string; report: any; max?: number }) {
+function Ga4Table({ report, max = 20 }: { report?: Ga4Report; max?: number }) {
   const [shown, setShown] = useState(max);
   if (!report) return <div className="text-sm text-slate-500">No data available.</div>;
-  const dims = (report.dimensionHeaders || []).map((h: any) => h.name);
-  const mets = (report.metricHeaders || []).map((h: any) => h.name);
+  const dims = (report.dimensionHeaders || []).map((h) => h.name);
+  const mets = (report.metricHeaders || []).map((h) => h.name);
   const rows = (report.rows || []).slice(0, shown);
   if (rows.length === 0) return <div className="text-sm text-slate-500">No rows for this period.</div>;
+  const columns = [...dims, ...mets];
   return (
     <div className="overflow-auto">
-      <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr>{[...dims, ...mets].map((h: string) => <th key={h} className="p-2 whitespace-nowrap">{h}</th>)}</tr></thead>
-        <tbody>{rows.map((r: any, i: number) => <tr key={i} className="border-t">{[...dims, ...mets].map((h: string) => <td key={h} className="p-2 align-top break-all max-w-[260px]">{dims.includes(h) ? formatAnalyticsDimension(h, r[h]) : ga4Fmt(r[h], h === "engagementRate" ? "percent" : undefined)}</td>)}</tr>)}</tbody></table>
-      {(report.rows || []).length > rows.length && <button type="button" className="btn-secondary text-xs mt-2" onClick={() => setShown(n => n + max)}>Show more rows</button>}
-      {report.rowCount > rows.length && <div className="text-xs text-slate-500 mt-1">Showing {rows.length} of {report.rowCount} rows.</div>}
+      <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr>{columns.map((h) => <th key={h} className="p-2 whitespace-nowrap">{h}</th>)}</tr></thead>
+        <tbody>{rows.map((r, i) => <tr key={i} className="border-t">{columns.map((h) => <td key={h} className="p-2 align-top break-all max-w-[260px]">{dims.includes(h) ? formatAnalyticsDimension(h, r[h]) : ga4Fmt(r[h], h === "engagementRate" ? "percent" : undefined)}</td>)}</tr>)}</tbody></table>
+      {(report.rows || []).length > rows.length && <button type="button" className="btn-secondary text-xs mt-2" onClick={() => setShown((n) => n + max)}>Show more rows</button>}
+      {(report.rowCount ?? 0) > rows.length && <div className="text-xs text-slate-500 mt-1">Showing {rows.length} of {report.rowCount} rows.</div>}
     </div>
   );
 }
-function Ga4Section({ ga4, days }: { ga4: any; days: number }) {
+function Ga4Section({ ga4, days }: { ga4?: Ga4Data; days: number }) {
   if (!ga4) return null;
   if (!ga4.connected || ga4.reports == null || (ga4.errors?.length && !ga4.reports?.overview)) {
     return (
@@ -338,13 +563,13 @@ function Ga4Section({ ga4, days }: { ga4: any; days: number }) {
         <div className="flex items-center justify-between gap-3 flex-wrap"><h2 className="text-lg font-semibold">Google Analytics (GA4) metrics</h2><Link href="/ads/configuration" className="btn-primary text-sm">Connect GA4 read access</Link></div>
         <p className="text-sm text-slate-700">{ga4.message || "Google Analytics data is not available."}</p>
         <p className="text-sm font-medium text-amber-900">Read access to your GA4 reports is required to show Google Analytics metrics in the NEXUS dashboard.</p>
-        {Array.isArray(ga4.errors) && ga4.errors.length > 0 && <ul className="text-xs text-rose-700 list-disc pl-5 space-y-1">{ga4.errors.map((e: string, i: number) => <li key={i}>{e}</li>)}</ul>}
+        {Array.isArray(ga4.errors) && ga4.errors.length > 0 && <ul className="text-xs text-rose-700 list-disc pl-5 space-y-1">{ga4.errors.map((e, i) => <li key={i}>{e}</li>)}</ul>}
       </section>
     );
   }
   const ov = ga4.reports?.overview?.rows?.[0] || {};
   const prev = ga4.reports?.overviewPrevious?.rows?.[0] || {};
-  const cards = [
+  const cards: Array<[string, unknown, unknown, string?]> = [
     ["Total users", ov.totalUsers, prev.totalUsers], ["New users", ov.newUsers, prev.newUsers], ["Active users", ov.activeUsers, prev.activeUsers], ["Sessions", ov.sessions, prev.sessions],
     ["Engaged sessions", ov.engagedSessions, prev.engagedSessions], ["Engagement rate", ov.engagementRate, prev.engagementRate, "percent"], ["Avg session duration (s)", ov.averageSessionDuration, prev.averageSessionDuration],
     ["Page/screen views", ov.screenPageViews, prev.screenPageViews], ["Views per session", ov.screenPageViewsPerSession, prev.screenPageViewsPerSession], ["Event count", ov.eventCount, prev.eventCount],
@@ -358,8 +583,8 @@ function Ga4Section({ ga4, days }: { ga4: any; days: number }) {
     ["Events", "events"], ["Pages", "pages"], ["Countries", "countries"], ["Devices", "devices"],
   ];
   const googleTrafficRows = Array.isArray(ga4.reports?.googleTrafficSummary?.rows) ? ga4.reports.googleTrafficSummary.rows : [];
-  const googleTrafficReport = googleTrafficRows.length ? { dimensionHeaders: [{name:"sessionSource"},{name:"sessionMedium"}], metricHeaders: [{name:"totalUsers"},{name:"sessions"},{name:"conversions"},{name:"totalRevenue"}], rows: googleTrafficRows, rowCount: googleTrafficRows.length } : null;
-  const reportsForRender = { ...(ga4.reports || {}), googleTrafficSummaryReport: googleTrafficReport };
+  const googleTrafficReport: Ga4Report | undefined = googleTrafficRows.length ? { dimensionHeaders: [{ name: "sessionSource" }, { name: "sessionMedium" }], metricHeaders: [{ name: "totalUsers" }, { name: "sessions" }, { name: "conversions" }, { name: "totalRevenue" }], rows: googleTrafficRows, rowCount: googleTrafficRows.length } : undefined;
+  const reportsForRender: Record<string, Ga4Report | undefined> = { ...(ga4.reports || {}), googleTrafficSummaryReport: googleTrafficReport };
   return (
     <section className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
@@ -373,7 +598,7 @@ function Ga4Section({ ga4, days }: { ga4: any; days: number }) {
       </div>
       {Array.isArray(ga4.errors) && ga4.errors.length > 0 && <div className="card p-3 bg-amber-50 text-amber-800 text-sm border-amber-200">Some GA4 reports could not load: {ga4.errors.join(" | ")}</div>}
       <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-        {cards.map(([label, val, prevVal, type]: any) => {
+        {cards.map(([label, val, prevVal, type]) => {
           const cur = ga4Num(val), p = ga4Num(prevVal);
           const delta = p ? Math.round(((cur - p) / p) * 1000) / 10 : null;
           return <div key={label} className="card p-4"><div className="text-sm text-slate-600">{label}</div><div className="text-xl font-semibold mt-1">{ga4Fmt(val, type)}</div>{delta != null && <div className={`text-xs mt-1 ${delta >= 0 ? "text-emerald-700" : "text-rose-700"}`}>{delta >= 0 ? "▲" : "▼"} {Math.abs(delta)}% vs previous period</div>}</div>;
@@ -383,27 +608,28 @@ function Ga4Section({ ga4, days }: { ga4: any; days: number }) {
       {tables.map(([title, key]) => (
         <section key={key} className="card p-5 space-y-3">
           <h3 className="font-semibold">{title}</h3>
-          <Ga4Table title={title} report={reportsForRender?.[key]} max={key === "daily" ? 31 : 25} />
+          <Ga4Table report={reportsForRender?.[key]} max={key === "daily" ? 31 : 25} />
         </section>
       ))}
       {ga4.available && (
         <section className="card p-5 space-y-3">
-          <h3 className="font-semibold">Available GA4 metrics & dimensions (property catalog)</h3>
+          <h3 className="font-semibold">Available GA4 metrics &amp; dimensions (property catalog)</h3>
           <p className="text-sm text-slate-600">{ga4.available.metricCount} metrics and {ga4.available.dimensionCount} dimensions are available for this property via the GA4 API. Standard report views are shown above. {ga4.note || ""}</p>
           <details className="rounded-xl border bg-slate-50 p-3">
             <summary className="cursor-pointer font-medium text-sm">Metrics ({ga4.available.metricCount})</summary>
-            <div className="overflow-auto mt-2 max-h-80"><table className="w-full text-xs"><thead className="text-left text-slate-500"><tr><th className="p-2">API name</th><th>UI name</th><th>Category</th><th>Type</th><th>Description</th></tr></thead><tbody>{(ga4.available.metrics || []).map((m: any) => <tr key={m.apiName} className="border-t"><td className="p-2 font-mono">{m.apiName}</td><td>{m.uiName}</td><td>{m.category}</td><td>{m.type}</td><td className="max-w-md">{m.description}</td></tr>)}</tbody></table></div>
+            <div className="overflow-auto mt-2 max-h-80"><table className="w-full text-xs"><thead className="text-left text-slate-500"><tr><th className="p-2">API name</th><th>UI name</th><th>Category</th><th>Type</th><th>Description</th></tr></thead><tbody>{(ga4.available.metrics || []).map((m) => <tr key={m.apiName} className="border-t"><td className="p-2 font-mono">{m.apiName}</td><td>{m.uiName}</td><td>{m.category}</td><td>{m.type}</td><td className="max-w-md">{m.description}</td></tr>)}</tbody></table></div>
           </details>
           <details className="rounded-xl border bg-slate-50 p-3">
             <summary className="cursor-pointer font-medium text-sm">Dimensions ({ga4.available.dimensionCount})</summary>
-            <div className="overflow-auto mt-2 max-h-80"><table className="w-full text-xs"><thead className="text-left text-slate-500"><tr><th className="p-2">API name</th><th>UI name</th><th>Category</th><th>Description</th></tr></thead><tbody>{(ga4.available.dimensions || []).map((d: any) => <tr key={d.apiName} className="border-t"><td className="p-2 font-mono">{d.apiName}</td><td>{d.uiName}</td><td>{d.category}</td><td className="max-w-md">{d.description}</td></tr>)}</tbody></table></div>
+            <div className="overflow-auto mt-2 max-h-80"><table className="w-full text-xs"><thead className="text-left text-slate-500"><tr><th className="p-2">API name</th><th>UI name</th><th>Category</th><th>Description</th></tr></thead><tbody>{(ga4.available.dimensions || []).map((d) => <tr key={d.apiName} className="border-t"><td className="p-2 font-mono">{d.apiName}</td><td>{d.uiName}</td><td>{d.category}</td><td className="max-w-md">{d.description}</td></tr>)}</tbody></table></div>
           </details>
         </section>
       )}
     </section>
   );
 }
-function SearchConsoleSection({ sc, days }: { sc: any; days: number }) {
+
+function SearchConsoleSection({ sc, days }: { sc?: SearchConsoleData; days: number }) {
   if (!sc) return null;
   if (!sc.connected || !sc.reportingAvailable) {
     return (
@@ -411,15 +637,15 @@ function SearchConsoleSection({ sc, days }: { sc: any; days: number }) {
         <div className="flex items-center justify-between gap-3 flex-wrap"><h2 className="text-lg font-semibold">Google Search Console (optional)</h2><Link href="/ads/configuration" className="btn-secondary text-sm">Connect Search Console</Link></div>
         <p className="text-sm text-slate-700">{sc.message || "Search Console is not connected."}</p>
         <p className="text-xs text-slate-500">Read-only. Shows Google Search queries, clicks, impressions, CTR, and position. Data may be delayed and is different from GA4 sessions.</p>
-        {Array.isArray(sc.errors) && sc.errors.length > 0 && <ul className="text-xs text-rose-700 list-disc pl-5 space-y-1">{sc.errors.map((e: string, i: number) => <li key={i}>{e}</li>)}</ul>}
+        {Array.isArray(sc.errors) && sc.errors.length > 0 && <ul className="text-xs text-rose-700 list-disc pl-5 space-y-1">{sc.errors.map((e, i) => <li key={i}>{e}</li>)}</ul>}
       </section>
     );
   }
   const ov = sc.overview || {};
-  const fmtNum = (v: any) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n).toLocaleString() : "0"; };
-  const fmtPct = (v: any) => { const n = Number(v); return Number.isFinite(n) ? `${Math.round(n * 1000) / 10}%` : "0%"; };
-  const fmtPos = (v: any) => { const n = Number(v); return Number.isFinite(n) ? (Math.round(n * 10) / 10).toLocaleString() : "0"; };
-  const cards = [["Clicks", fmtNum(ov.clicks)], ["Impressions", fmtNum(ov.impressions)], ["CTR", fmtPct(ov.ctr)], ["Avg position", fmtPos(ov.position)]];
+  const fmtNum = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n).toLocaleString() : "0"; };
+  const fmtPct = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? `${Math.round(n * 1000) / 10}%` : "0%"; };
+  const fmtPos = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? (Math.round(n * 10) / 10).toLocaleString() : "0"; };
+  const cards: Array<[string, string]> = [["Clicks", fmtNum(ov.clicks)], ["Impressions", fmtNum(ov.impressions)], ["CTR", fmtPct(ov.ctr)], ["Avg position", fmtPos(ov.position)]];
   const tables: Array<[string, string]> = [["Top queries", "queries"], ["Top pages", "pages"], ["Countries", "countries"], ["Devices", "devices"], ["Daily", "daily"]];
   return (
     <section className="space-y-5">
@@ -431,23 +657,28 @@ function SearchConsoleSection({ sc, days }: { sc: any; days: number }) {
         <Link href="/ads/configuration" className="btn-secondary text-sm">Manage connection</Link>
       </div>
       {Array.isArray(sc.errors) && sc.errors.length > 0 && <div className="card p-3 bg-amber-50 text-amber-800 text-sm border-amber-200">Some Search Console reports could not load: {sc.errors.join(" | ")}</div>}
-      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">{cards.map(([label, val]: any) => <div key={label} className="card p-4"><div className="text-sm text-slate-600">{label}</div><div className="text-xl font-semibold mt-1">{val}</div></div>)}</div>
-      {tables.map(([title, key]) => (
-        <section key={key} className="card p-5 space-y-3">
-          <h3 className="font-semibold">{title}</h3>
-          <div className="overflow-auto">
-            {sc.reports?.[key]?.rows?.length ? (
-              <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr>{Object.keys(sc.reports[key].rows[0] || {}).map((h: string) => <th key={h} className="p-2 whitespace-nowrap">{h}</th>)}</tr></thead>
-                <tbody>{sc.reports[key].rows.slice(0, 25).map((r: any, i: number) => <tr key={i} className="border-t">{Object.keys(sc.reports[key].rows[0] || {}).map((h: string) => <td key={h} className="p-2 align-top break-all max-w-[280px]">{h === "ctr" ? fmtPct(r[h]) : h === "position" ? fmtPos(r[h]) : typeof r[h] === "number" ? fmtNum(r[h]) : String(r[h] ?? "")}</td>)}</tr>)}</tbody></table>
-            ) : <div className="text-sm text-slate-500">No data available for this period.</div>}
-          </div>
-        </section>
-      ))}
+      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">{cards.map(([label, val]) => <div key={label} className="card p-4"><div className="text-sm text-slate-600">{label}</div><div className="text-xl font-semibold mt-1">{val}</div></div>)}</div>
+      {tables.map(([title, key]) => {
+        const reportRows = sc.reports?.[key]?.rows || [];
+        const firstRow = reportRows[0] || {};
+        const headers = Object.keys(firstRow);
+        return (
+          <section key={key} className="card p-5 space-y-3">
+            <h3 className="font-semibold">{title}</h3>
+            <div className="overflow-auto">
+              {reportRows.length ? (
+                <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr>{headers.map((h) => <th key={h} className="p-2 whitespace-nowrap">{h}</th>)}</tr></thead>
+                  <tbody>{reportRows.slice(0, 25).map((r, i) => <tr key={i} className="border-t">{headers.map((h) => { const value = r[h]; return <td key={h} className="p-2 align-top break-all max-w-[280px]">{h === "ctr" ? fmtPct(value) : h === "position" ? fmtPos(value) : typeof value === "number" ? fmtNum(value) : String(value ?? "")}</td>; })}</tr>)}</tbody></table>
+              ) : <div className="text-sm text-slate-500">No data available for this period.</div>}
+            </div>
+          </section>
+        );
+      })}
       {Array.isArray(sc.notes) && sc.notes.length > 0 && <div className="text-xs text-slate-500">{sc.notes.join(" ")}</div>}
     </section>
   );
 }
-function MetaAdsSection({ meta, days }: { meta: any; days: number }) {
+function MetaAdsSection({ meta, days }: { meta?: MetaAdsData | null; days: number }) {
   if (!meta) return null;
   if (!meta.connected || !meta.reportingAvailable) {
     return (
@@ -455,34 +686,34 @@ function MetaAdsSection({ meta, days }: { meta: any; days: number }) {
         <div className="flex items-center justify-between gap-3 flex-wrap"><h2 className="text-lg font-semibold">Meta Ads (read-only)</h2><Link href="/ads/configuration" className="btn-secondary text-sm">Connect Meta Ads</Link></div>
         <p className="text-sm text-slate-700">{meta.message || "Meta Ads is not connected."}</p>
         <p className="text-xs text-slate-500">Read-only performance reporting. NEXUS does not publish ads, change budgets, or upload conversions.</p>
-        {Array.isArray(meta.warnings) && meta.warnings.length > 0 && <ul className="text-xs text-rose-700 list-disc pl-5 space-y-1">{meta.warnings.map((e: string, i: number) => <li key={i}>{e}</li>)}</ul>}
+        {Array.isArray(meta.warnings) && meta.warnings.length > 0 && <ul className="text-xs text-rose-700 list-disc pl-5 space-y-1">{meta.warnings.map((e, i) => <li key={i}>{e}</li>)}</ul>}
       </section>
     );
   }
   const ov = meta.reports?.overview || {};
-  const fmtNum = (v: any) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n).toLocaleString() : "0"; };
-  const fmtMoney = (v: any) => { const n = Number(v); return Number.isFinite(n) ? n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "0.00"; };
+  const fmtNum = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? Math.round(n).toLocaleString() : "0"; };
+  const fmtMoney = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "0.00"; };
   const cur = meta.account?.currency || "";
-  const money = (v: any) => cur ? cur + " " + fmtMoney(v) : fmtMoney(v);
-  const cards = [["Spend", money(ov.spend)], ["Impressions", fmtNum(ov.impressions)], ["Reach", fmtNum(ov.reach)], ["Clicks", fmtNum(ov.clicks)], ["CTR", fmtMoney(ov.ctr) + "%"], ["CPC", money(ov.cpc)], ["Leads", fmtNum(ov.leads)], ["Purchases", fmtNum(ov.purchases)]];
+  const money = (v: unknown) => cur ? `${cur} ${fmtMoney(v)}` : fmtMoney(v);
+  const cards: Array<[string, string]> = [["Spend", money(ov.spend)], ["Impressions", fmtNum(ov.impressions)], ["Reach", fmtNum(ov.reach)], ["Clicks", fmtNum(ov.clicks)], ["CTR", `${fmtMoney(ov.ctr)}%`], ["CPC", money(ov.cpc)], ["Leads", fmtNum(ov.leads)], ["Purchases", fmtNum(ov.purchases)]];
   const campaigns = Array.isArray(meta.reports?.campaigns) ? meta.reports.campaigns : [];
   return (
     <section className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold">Meta Ads (read-only)</h2>
-          <p className="text-sm text-slate-500 mt-1">Read-only ad performance for {meta.account?.name || meta.account?.accountId || "your ad account"}. Last {meta.window?.days || days} days{meta.window?.since ? ` (${meta.window.since} to ${meta.window.until})` : ""}{meta.checkedAt ? ` ? fetched ${new Date(meta.checkedAt).toLocaleString()}` : ""}</p>
+          <p className="text-sm text-slate-500 mt-1">Read-only ad performance for {meta.account?.name || meta.account?.accountId || "your ad account"}. Last {meta.window?.days || days} days{meta.window?.since ? ` (${meta.window.since} to ${meta.window.until})` : ""}{meta.checkedAt ? ` • fetched ${new Date(meta.checkedAt).toLocaleString()}` : ""}</p>
         </div>
         <Link href="/ads/configuration" className="btn-secondary text-sm">Manage connection</Link>
       </div>
       {Array.isArray(meta.warnings) && meta.warnings.length > 0 && <div className="card p-3 bg-amber-50 text-amber-800 text-sm border-amber-200">Some Meta Ads reports could not load: {meta.warnings.join(" | ")}</div>}
-      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">{cards.map(([label, val]: any) => <div key={label} className="card p-4"><div className="text-sm text-slate-600">{label}</div><div className="text-xl font-semibold mt-1">{val}</div></div>)}</div>
+      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">{cards.map(([label, val]) => <div key={label} className="card p-4"><div className="text-sm text-slate-600">{label}</div><div className="text-xl font-semibold mt-1">{val}</div></div>)}</div>
       <section className="card p-5 space-y-3">
         <h3 className="font-semibold">Campaign performance</h3>
         <div className="overflow-auto">
           {campaigns.length ? (
             <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-2">Campaign</th><th>Spend</th><th>Impr.</th><th>Clicks</th><th>CTR</th><th>CPC</th><th>Leads</th><th>Purchases</th></tr></thead>
-              <tbody>{campaigns.slice(0, 25).map((c: any, i: number) => <tr key={c.campaignId || i} className="border-t"><td className="p-2">{c.campaignName || c.campaignId}</td><td>{fmtMoney(c.spend)}</td><td>{fmtNum(c.impressions)}</td><td>{fmtNum(c.clicks)}</td><td>{fmtMoney(c.ctr)}%</td><td>{fmtMoney(c.cpc)}</td><td>{fmtNum(c.leads)}</td><td>{fmtNum(c.purchases)}</td></tr>)}</tbody></table>
+              <tbody>{campaigns.slice(0, 25).map((c, i) => <tr key={c.campaignId || i} className="border-t"><td className="p-2">{c.campaignName || c.campaignId}</td><td>{fmtMoney(c.spend)}</td><td>{fmtNum(c.impressions)}</td><td>{fmtNum(c.clicks)}</td><td>{fmtMoney(c.ctr)}%</td><td>{fmtMoney(c.cpc)}</td><td>{fmtNum(c.leads)}</td><td>{fmtNum(c.purchases)}</td></tr>)}</tbody></table>
           ) : <div className="text-sm text-slate-500">No campaign data available for this period.</div>}
         </div>
         <p className="text-xs text-slate-500">Read-only data from Meta Marketing API. NEXUS does not change ads, budgets, or targeting.</p>

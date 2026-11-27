@@ -8,7 +8,7 @@ import { signAccessToken } from "../../utils/jwt.js";
 import { generateOpaqueToken, hashToken } from "../../utils/tokens.js";
 import { recordAudit } from "../audit/audit.service.js";
 import * as sessions from "./session.service.js";
-import { enqueueRecoveryEmail, invalidateRecovery } from "./recovery-email.service.js";
+import { enqueueRecoveryEmail, invalidateRecovery, enqueueEmailChange, cancelEmailChanges } from "./recovery-email.service.js";
 import type {
   ChangePasswordInput,
   ForgotPasswordInput,
@@ -16,6 +16,8 @@ import type {
   RefreshInput,
   RegisterInput,
   ResetPasswordInput,
+  UpdateProfileInput,
+  RequestEmailChangeInput,
 } from "./auth.schemas.js";
 
 const RESET_TOKEN_TTL_MS = 15 * 60 * 1000; // 15 minutes
@@ -244,6 +246,7 @@ export async function changePassword(
     await client.query("UPDATE users SET password_hash = $1, updated_at = now() WHERE id = $2", [hashPassword(input.newPassword), userId]);
     await sessions.revokeAllUserSessions(userId, client, currentSessionId);
     await invalidateRecovery(client, userId);
+    await cancelEmailChanges(client, userId);
     await recordAudit({
       organizationId: null, actorUserId: userId, action: "auth.change_password", metadata: {}, ...audit,
     }, client);
@@ -313,6 +316,7 @@ export async function resetPassword(
     await client.query("UPDATE users SET password_hash = $1, updated_at = now() WHERE id = $2", [hashPassword(input.newPassword), userId]);
     await sessions.revokeAllUserSessions(userId, client);
     await invalidateRecovery(client, userId);
+    await cancelEmailChanges(client, userId);
     await recordAudit({
       organizationId: null, actorUserId: userId, action: "auth.password_reset_completed", metadata: {}, ...audit,
     }, client);
@@ -356,6 +360,76 @@ export async function getMe(userId: string): Promise<{
     email: user.email as string,
     memberships: await listMemberships(userId),
   };
+}
+
+/** Identity-only self-service update; workspace settings and other users are untouched. */
+export async function updateProfile(
+  userId: string,
+  input: UpdateProfileInput,
+  audit?: { ipAddress: string; userAgent: string | null },
+): Promise<{ id: string; fullName: string; email: string }> {
+  return withTransaction(async (client) => {
+    const { rows } = await client.query(
+      "UPDATE users SET full_name = $1, updated_at = now() WHERE id = $2 RETURNING id, full_name, email",
+      [input.fullName, userId],
+    );
+    if (!rows[0]) throw unauthorized();
+    await recordAudit({ organizationId: null, actorUserId: userId, action: "auth.profile_updated", metadata: {}, ...audit }, client);
+    return { id: rows[0].id, fullName: rows[0].full_name, email: rows[0].email };
+  });
+}
+
+/** Current password proves account control; a one-use link proves control of the new inbox. */
+export async function requestEmailChange(
+  userId: string, input: RequestEmailChangeInput,
+  audit?: { ipAddress: string; userAgent: string | null },
+): Promise<{ ok: true; devConfirmToken?: string }> {
+  const newEmail = input.newEmail.trim().toLowerCase();
+  return withTransaction(async (client) => {
+    const { rows } = await client.query("SELECT email, password_hash FROM users WHERE id=$1 FOR UPDATE", [userId]);
+    const user = rows[0];
+    if (!user || !verifyPassword(input.currentPassword, user.password_hash)) throw unauthorized("Current password is incorrect");
+    if (user.email === newEmail) throw badRequest("This is already your email address");
+    const exists = await client.query("SELECT 1 FROM users WHERE lower(email)=$1", [newEmail]);
+    if (exists.rows.length) throw conflict("This email address is already in use");
+    await cancelEmailChanges(client, userId);
+    const token = generateOpaqueToken(32);
+    const { rows: inserted } = await client.query(
+      `INSERT INTO email_change_tokens (user_id,new_email,token_hash,expires_at)
+       VALUES ($1,$2,$3,now()+interval '15 minutes') RETURNING id`,
+      [userId, newEmail, hashToken(token)],
+    );
+    await enqueueEmailChange(client, userId, inserted[0].id, newEmail, token);
+    await recordAudit({ organizationId: null, actorUserId: userId, action: "auth.email_change_requested", metadata: {}, ...audit }, client);
+    return env.NODE_ENV === "production" ? { ok: true } : { ok: true, devConfirmToken: token };
+  });
+}
+
+export async function confirmEmailChange(
+  token: string, audit?: { ipAddress: string; userAgent: string | null },
+): Promise<void> {
+  await withTransaction(async (client) => {
+    const tokenHash = hashToken(token);
+    const candidate = await client.query("SELECT user_id FROM email_change_tokens WHERE token_hash=$1", [tokenHash]);
+    const userId = candidate.rows[0]?.user_id as string | undefined;
+    if (!userId) throw badRequest("Invalid or expired confirmation link");
+    await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [userId]);
+    const { rows } = await client.query(
+      `UPDATE email_change_tokens SET used_at=now() WHERE token_hash=$1 AND used_at IS NULL
+       AND expires_at>clock_timestamp() RETURNING new_email`, [tokenHash],
+    );
+    if (!rows[0]) throw badRequest("Invalid or expired confirmation link");
+    try {
+      await client.query("UPDATE users SET email=$1, updated_at=now() WHERE id=$2", [rows[0].new_email, userId]);
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") throw conflict("This email address is already in use");
+      throw error;
+    }
+    await sessions.revokeAllUserSessions(userId, client);
+    await invalidateRecovery(client, userId);
+    await cancelEmailChanges(client, userId);
+    await recordAudit({ organizationId: null, actorUserId: userId, action: "auth.email_change_confirmed", metadata: {}, ...audit }, client);
+  });
 }
 
 export { badRequest };

@@ -322,8 +322,8 @@ assert(
   "AI reply was generated and sent (log mode)",
 );
 assert(
-  Boolean(aiMessage?.body?.includes("Thanks for reaching out")),
-  "Rule-based fallback produced a sales reply",
+  Boolean(aiMessage?.body && /pricing|price|product\/service/i.test(aiMessage.body) && aiMessage.body.includes("?")),
+  "Rule-based fallback responds to the pricing enquiry with a clarification (not a fixed greeting string)",
 );
 
 const statsResponse = await app.inject({

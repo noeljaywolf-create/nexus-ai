@@ -1,13 +1,54 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, formatDate } from "@/lib/api";
 import { currentAiDraft } from '@/lib/inbox-drafts';
+import { currentOrg, useAuth } from '@/lib/auth';
+import { conversationIdFromSearch } from '@/lib/inbox-deep-link';
+
+type Conversation = {
+  id: string; contactName?: string | null; contactPhone?: string | null; contactWaId?: string | null;
+  channel?: string | null; status?: string | null; automationPaused?: boolean; lastMessagePreview?: string | null;
+  lastMessageAt?: string | null; lastInboundAt?: string | null;
+};
+type Message = {
+  id?: string; createdAt?: string; status?: string; direction?: string; sender?: string; body?: string | null; type?: string;
+  metadata?: { mode?: string } | null; providerMessageId?: string | null;
+  deliveryFailure?: { code?: string | number; message?: string } | null;
+  [k: string]: unknown;
+};
+type ConversationDetail = { id?: string; conversation?: Conversation & { messages?: Message[] }; messages?: Message[]; [k: string]: unknown };
+type AssistResult = {
+  snapshotId?: string; intent?: string; confidence?: string | number; provider?: string; fallback?: boolean;
+  summary?: string; nextBestAction?: string; reasoning?: string;
+  suggestedReplies?: string[]; opportunities?: string[]; risks?: string[]; keyFacts?: string[];
+  [k: string]: unknown;
+};
+type AssistResponse = { assist?: AssistResult } & AssistResult;
+type OrderItem = { name?: string; [k: string]: unknown };
+type Order = { id: string; status?: string; totalCents?: number; currency?: string; items?: OrderItem[] };
+type OrdersResponse = { orders?: Order[] };
+type SavedTemplate = { id: string; name?: string; languageCode?: string; status?: string };
+type TemplatesResponse = { items?: SavedTemplate[] };
+type ConversationsResponse = { conversations?: Conversation[]; items?: Conversation[] };
+
+function getErrorMessage(e: unknown, fallback = "Request failed") {
+  if (e && typeof e === "object") {
+    const obj = e as { message?: unknown; data?: { error?: unknown } };
+    if (typeof obj.data?.error === "string") return obj.data.error;
+    if (typeof obj.message === "string") return obj.message;
+  }
+  return fallback;
+}
 
 export default function InboxPage() {
-  const [conversations, setConversations] = useState<any[]>([]);
+  const { auth } = useAuth();
+  const organizationId = auth ? currentOrg(auth)?.organizationId : null;
+  const organizationRef = useRef(organizationId);
+  organizationRef.current = organizationId;
+  const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [detail, setDetail] = useState<any>(null);
-  const [assist, setAssist] = useState<any>(null);
+  const [detail, setDetail] = useState<ConversationDetail | null>(null);
+  const [assist, setAssist] = useState<AssistResult | null>(null);
   const [selectedSuggestion, setSelectedSuggestion] = useState<{ index: number; text: string; snapshotId?: string } | null>(null);
   const [assistRated, setAssistRated] = useState<string | null>(null);
   const [text, setText] = useState("");
@@ -20,41 +61,81 @@ export default function InboxPage() {
   const [composeMode, setComposeMode] = useState<"reply" | "template">("reply");
   const [tplName, setTplName] = useState("");
   const [tplLang, setTplLang] = useState("en_US");
-  const [savedTemplates, setSavedTemplates] = useState<any[]>([]);
-  const [templatesLoaded, setTemplatesLoaded] = useState(false);
+  const [savedTemplates, setSavedTemplates] = useState<SavedTemplate[]>([]);
   const selectedRef = useRef<string | null>(null);
   const usedDrafts = useRef(new Set<string>());
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const textRef = useRef(text);
   textRef.current = text;
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [orderName, setOrderName] = useState("");
+  const [orderPrice, setOrderPrice] = useState("");
+  const [orderCurrency, setOrderCurrency] = useState("USD");
+  const [orderError, setOrderError] = useState<string | null>(null);
+  const orderRequest = useRef<{ fingerprint: string; key: string } | null>(null);
+  const loadOrders = async (id: string) => {
+    const requestedOrg = organizationId;
+    try {
+      const result = await api<OrdersResponse>(`/conversations/${id}/orders`);
+      if (organizationRef.current === requestedOrg && selectedRef.current === id) { setOrders(result.orders || []); setOrderError(null); }
+    } catch { if (organizationRef.current === requestedOrg && selectedRef.current === id) setOrderError("Orders unavailable. Inventory read permission is required."); }
+  };
+  const createStaffOrder = async () => {
+    if (!selected || busy) return;
+    const id = selected;
+    const cents = Number(orderPrice);
+    if (!orderName.trim() || !Number.isSafeInteger(cents) || cents < 0 || cents > 2_000_000_000) { setOrderError("Enter a description and a valid whole-number amount in minor currency units."); return; }
+    const payload = { conversationId: id, status: "draft", currency: orderCurrency, items: [{ name: orderName.trim(), quantity: 1, unitPriceCents: cents }] };
+    const fingerprint = JSON.stringify(payload);
+    if (orderRequest.current?.fingerprint !== fingerprint) orderRequest.current = { fingerprint, key: crypto.randomUUID() };
+    setBusy(true); setOrderError(null);
+    try {
+      await api("/orders", { method: "POST", headers: { "idempotency-key": orderRequest.current.key }, body: fingerprint });
+      orderRequest.current = null; setOrderName(""); setOrderPrice("");
+      await loadOrders(id);
+      setNotice("Draft order recorded. No payment, booking, or customer message was created.");
+    } catch { setOrderError("Could not record the order. Check inventory manage permission and retry; the same request is safe to retry."); }
+    finally { setBusy(false); }
+  };
+  const updateStaffOrder = async (id: string, status: string) => {
+    if (!selected || busy || !window.confirm(`Record order as ${status}? This records a staff-reported outcome, not a payment or booking.`)) return;
+    setBusy(true); setOrderError(null);
+    try { await api(`/orders/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }); await loadOrders(selected); }
+    catch { setOrderError("Could not update order. Check permissions, stock, and allowed status transition."); }
+    finally { setBusy(false); }
+  };
 
-  const load = async () => {
+  const load = useCallback(async () => {
+    const requestedOrg = organizationId;
     setLoading(true); setErr(null);
     try {
       const params = new URLSearchParams({ limit: "50" });
       if (statusFilter) params.set("status", statusFilter);
       if (channelFilter) params.set("channel", channelFilter);
-      const res = await api(`/conversations?${params.toString()}`);
-      setConversations(res.conversations || res.items || []);
+      const res = await api<ConversationsResponse>(`/conversations?${params.toString()}`);
+      if (organizationRef.current === requestedOrg) setConversations(res.conversations || res.items || []);
     }
-    catch (e: any) { setErr(e.message); } finally { setLoading(false); }
-  };
+    catch (e: unknown) { if (organizationRef.current === requestedOrg) setErr(getErrorMessage(e)); } finally { if (organizationRef.current === requestedOrg) setLoading(false); }
+  }, [channelFilter, organizationId, statusFilter]);
 
   const openConv = async (id: string) => {
+    const requestedOrg = organizationId;
     const switched = selectedRef.current !== id;
+    if (switched) { setOrders([]); setOrderName(""); setOrderPrice(""); setOrderError(null); orderRequest.current = null; }
     selectedRef.current = id;
     if (switched) setText('');
     setSelected(id); setAssist(null); setDetail(null); setSelectedSuggestion(null); setAssistRated(null); setNotice(null); setErr(null); setComposeMode("reply");
-    try { const res = await api(`/conversations/${id}?limit=50`); if (selectedRef.current === id) setDetail(res); }
-    catch (e: any) { setErr(e.message); }
+    void loadOrders(id);
+    try { const res = await api<ConversationDetail>(`/conversations/${id}?limit=50`); if (organizationRef.current === requestedOrg && selectedRef.current === id) setDetail(res); }
+    catch (e: unknown) { if (organizationRef.current === requestedOrg && selectedRef.current === id) setErr(getErrorMessage(e)); }
   };
 
   const getAssist = async () => {
     if (!selected) return; setBusy(true); setErr(null); setNotice(null);
     const requestedId = selected;
     try {
-      const res = await api(`/conversations/${selected}/assist`);
+      const res = await api<AssistResponse>(`/conversations/${selected}/assist`);
       if (selectedRef.current !== requestedId) return;
       const result = res.assist || res;
       setAssist(result);
@@ -70,11 +151,11 @@ export default function InboxPage() {
         setNotice('Your typed reply was kept. Select an AI suggestion below if you want to replace it.');
       }
       setAssistRated(null);
-    } catch (e: any) { setErr(e.message); }
+    } catch (e: unknown) { setErr(getErrorMessage(e)); }
     finally { setBusy(false); }
   };
 
-  const captureFeedback = async (payload: any, silent = false) => {
+  const captureFeedback = async (payload: Record<string, unknown>, silent = false) => {
     if (!selected) return;
     try {
       await api("/learning/feedback", { method: "POST", body: JSON.stringify({ conversationId: selected, ...payload }) });
@@ -101,7 +182,7 @@ export default function InboxPage() {
     const submittedText = text;
     const submittedSuggestion = selectedSuggestion;
     // A saved draft must not immediately refill the composer after Send.
-    messages.filter((m: any) => m.status === 'draft').forEach((m: any) => usedDrafts.current.add(m.id));
+    messages.filter((m) => m.status === 'draft').forEach((m) => { if (m.id) usedDrafts.current.add(m.id); });
     setText(''); setSelectedSuggestion(null);
     setBusy(true); setErr(null); setNotice(null);
     try {
@@ -120,10 +201,10 @@ export default function InboxPage() {
       }
       await openConv(selected);
       await load();
-    } catch (e: any) {
+    } catch (e: unknown) {
       setText(current => current.trim() ? current : submittedText);
       if (!textRef.current.trim()) setSelectedSuggestion(submittedSuggestion);
-      setErr(e?.data?.error || e.message || "Failed to send");
+      setErr(getErrorMessage(e, "Failed to send"));
     }
     finally { setBusy(false); }
   };
@@ -136,11 +217,11 @@ export default function InboxPage() {
     setBusy(true); setErr(null); setNotice(null);
     try {
       await api(`/conversations/${selected}/template`, { method: "POST", body: JSON.stringify({ name, languageCode: lang }) });
-      setNotice(`Template "${name}" queued/sent request submitted. Delivery status will update in the thread.`);
+      setNotice(`Template "${name}" queued. This does not confirm delivery.`);
       setTplName("");
       await openConv(selected);
       await load();
-    } catch (e: any) { setErr(e?.data?.error || e.message || "Failed to send template"); }
+    } catch (e: unknown) { setErr(getErrorMessage(e, "Failed to send template")); }
     finally { setBusy(false); }
   };
 
@@ -155,7 +236,7 @@ export default function InboxPage() {
       await logOutcome("handoff", "Handed off to human");
       setNotice("Conversation handed off to a human (outcome captured).");
       await openConv(selected); await load();
-    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+    } catch (e: unknown) { setErr(getErrorMessage(e)); } finally { setBusy(false); }
   };
 
   const closeConversation = async () => {
@@ -165,7 +246,7 @@ export default function InboxPage() {
       await logOutcome("resolved", "Closed/resolved");
       setNotice("Conversation closed and outcome captured.");
       await openConv(selected); await load();
-    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+    } catch (e: unknown) { setErr(getErrorMessage(e)); } finally { setBusy(false); }
   };
 
   const resume = async () => {
@@ -174,10 +255,18 @@ export default function InboxPage() {
       await api(`/conversations/${selected}/resume`, { method: "POST", body: JSON.stringify({}) });
       setNotice("AI automation resumed for this conversation.");
       await openConv(selected); await load();
-    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+    } catch (e: unknown) { setErr(getErrorMessage(e)); } finally { setBusy(false); }
   };
 
-  useEffect(() => { load(); }, [statusFilter, channelFilter]);
+  useEffect(() => {
+    selectedRef.current = null;
+    setConversations([]); setSelected(null); setDetail(null); setAssist(null); setOrders([]); setText("");
+    const target = conversationIdFromSearch(window.location.search);
+    if (organizationId && target) void openConv(target);
+    // Review links only fetch a tenant-authorized conversation; they never send or resume.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [organizationId]);
+  useEffect(() => { if (organizationId) void load(); }, [organizationId, load]);
   useEffect(() => {
     if (!selected) return;
     let cancelled = false;
@@ -186,7 +275,7 @@ export default function InboxPage() {
       if (running || document.hidden) return;
       running = true;
       try {
-        const res = await api(`/conversations/${selected}?limit=50`);
+        const res = await api<ConversationDetail>(`/conversations/${selected}?limit=50`);
         if (!cancelled && selectedRef.current === selected) { setDetail(res); setSyncError(null); }
       } catch {
         if (!cancelled) setSyncError('Live status refresh failed. Check the API connection; queued does not mean delivered.');
@@ -197,20 +286,19 @@ export default function InboxPage() {
   }, [selected]);
   useEffect(() => {
     (async () => {
-      try { const r = await api("/whatsapp/templates?limit=100"); setSavedTemplates(r.items || []); }
+      try { const r = await api<TemplatesResponse>("/whatsapp/templates?limit=100"); setSavedTemplates(r.items || []); }
       catch { /* permission/config may not allow; manual entry still works */ }
-      finally { setTemplatesLoaded(true); }
     })();
   }, []);
-  const messages = useMemo(() => detail?.messages || detail?.conversation?.messages || [], [detail]);
-  const conv = detail?.conversation || (detail?.id ? detail : conversations.find(c => c.id === selected));
+  const messages = useMemo<Message[]>(() => detail?.messages || detail?.conversation?.messages || [], [detail]);
+  const conv = (detail?.conversation || (detail?.id ? (detail as unknown as Conversation) : conversations.find(c => c.id === selected))) as Conversation | undefined;
 
   useEffect(() => {
     if (!selected || busy || text.trim()) return;
-    const draft = currentAiDraft<any>(messages);
+    const draft = currentAiDraft(messages as unknown as Parameters<typeof currentAiDraft>[0]);
     if (!draft || usedDrafts.current.has(draft.id)) return;
     usedDrafts.current.add(draft.id);
-    setText(draft.body); setComposeMode('reply'); setSelectedSuggestion(null);
+    setText(draft.body ?? ""); setComposeMode('reply'); setSelectedSuggestion(null);
     setNotice('AI draft placed in your reply field—not sent. Edit it, then click Send.');
   }, [messages, selected, text, busy]);
 
@@ -244,7 +332,7 @@ export default function InboxPage() {
         <div className="flex-1 overflow-auto space-y-1">
           {loading && <div className="p-3 text-sm text-slate-500">Loading conversations...</div>}
           {!loading && conversations.length === 0 && <div className="p-3 text-sm text-slate-500">No conversations yet. Connect WhatsApp in Settings and inbound customer messages will appear here.</div>}
-          {conversations.map((c: any) => (
+          {conversations.map((c) => (
             <button key={c.id} disabled={busy} onClick={() => openConv(c.id)} className={`w-full text-left rounded-xl p-3 border ${selected === c.id ? 'bg-teal-50 border-teal-200' : 'bg-white hover:bg-slate-50 border-transparent'}`}>
               <div className="flex items-center justify-between gap-2"><div className="font-medium text-sm truncate">{c.contactName || c.contactPhone || c.contactWaId || 'Contact'}</div><span className="text-[11px] text-slate-500 uppercase">{c.channel || 'whatsapp'}</span></div>
               {(c.contactPhone || c.contactWaId) && <div className="text-[11px] text-slate-500 truncate mt-0.5">{c.contactPhone || c.contactWaId}</div>}
@@ -276,10 +364,26 @@ export default function InboxPage() {
             {notice && <div className="mx-4 mt-3 rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{notice}</div>}
             {err && <div className="mx-4 mt-3 rounded-lg bg-rose-50 text-rose-700 text-sm px-3 py-2 border border-rose-100">{err}</div>}
             {syncError && <div role="alert" className="mx-4 mt-3 text-sm text-amber-800">{syncError}</div>}
+            <details className="m-4 rounded-lg border p-3">
+              <summary className="cursor-pointer font-medium text-sm">Staff orders and outcomes ({orders.length})</summary>
+              <p className="text-xs text-slate-500 mt-2">Retail products, service requests, or general work. Records only: no payment processing, appointment reservation, or automatic customer message. Contact and campaign linkage are inherited from this conversation.</p>
+              {orderError && <p role="alert" className="text-sm text-rose-700 mt-2">{orderError}</p>}
+              <form className="grid sm:grid-cols-3 gap-2 mt-3" onSubmit={e => { e.preventDefault(); void createStaffOrder(); }}>
+                <label className="text-xs">Product / service / request<input className="input" required maxLength={200} value={orderName} onChange={e => setOrderName(e.target.value)} /></label>
+                <label className="text-xs">Amount in minor units (e.g. 2500 = USD 25)<input className="input" type="number" required min={0} max={2000000000} step={1} value={orderPrice} onChange={e => setOrderPrice(e.target.value)} /></label>
+                <label className="text-xs">Currency<input className="input" required pattern="[A-Z]{3}" maxLength={3} value={orderCurrency} onChange={e => setOrderCurrency(e.target.value.toUpperCase())} /></label>
+                <button className="btn-secondary text-xs" disabled={busy} type="submit">Record draft order</button>
+              </form>
+              <ul className="mt-3 space-y-2">{orders.map(order => <li key={order.id} className="border-t pt-2 text-sm">
+                <div>{(order.items || []).map((item) => item.name).join(", ")} · {order.totalCents} {order.currency} minor units · <b>{order.status}</b></div>
+                <div className="flex flex-wrap gap-2 mt-1">{["pending", "paid", "fulfilled", "cancelled", "refunded"].filter(status => status !== order.status && (!(order.status === "paid" || order.status === "fulfilled") || status !== "pending")).map(status => <button key={status} className="btn-secondary text-xs" disabled={busy} onClick={() => updateStaffOrder(order.id, status)}>Record {status}</button>)}</div>
+              </li>)}</ul>
+              <a className="text-xs underline text-teal-700" href="/orders">Full orders and inventory-linked items</a>
+            </details>
             <div className="flex-1 overflow-auto p-4 space-y-3 bg-slate-50/40">
               {messages.length === 0 && <div className="text-sm text-slate-500">No messages loaded.</div>}
-              {[...messages].reverse().filter((m: any) => m.status !== 'draft').map((m: any) => (
-                <div key={m.id || m.createdAt + Math.random()} className={`max-w-[85%] rounded-2xl px-4 py-2 text-sm border ${m.direction === 'outbound' ? 'ml-auto bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-800'}`}>
+              {[...messages].reverse().filter((m) => m.status !== 'draft').map((m) => (
+                <div key={m.id || `${m.createdAt ?? "msg"}-${Math.random()}`} className={`max-w-[85%] rounded-2xl px-4 py-2 text-sm border ${m.direction === 'outbound' ? 'ml-auto bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-800'}`}>
                   <div className="whitespace-pre-wrap">{m.body || `[${m.type || 'message'}]`}</div>
                   <div className={`text-[11px] mt-1 flex flex-wrap gap-1 items-center ${m.direction === 'outbound' ? 'text-teal-100' : 'text-slate-400'}`}>
                     <span>{m.sender || m.direction}</span>
@@ -326,10 +430,11 @@ export default function InboxPage() {
               </div>
             )}
             <div className="p-4 border-t bg-white space-y-3">
-              {messages.some((m: any) => m.sender === 'ai' && m.status === 'draft' && m.body) && <button className="btn-secondary text-xs" disabled={busy} onClick={() => {
-                const draft = messages.find((m: any) => m.sender === 'ai' && m.status === 'draft' && m.body);
+              {messages.some((m) => m.sender === 'ai' && m.status === 'draft' && m.body) && <button className="btn-secondary text-xs" disabled={busy} onClick={() => {
+                const draft = messages.find((m) => m.sender === 'ai' && m.status === 'draft' && m.body);
+                if (!draft || !draft.body) return;
                 if (text.trim() && !window.confirm('Replace your typed reply with the latest saved AI draft?')) return;
-                setText(draft.body); usedDrafts.current.add(draft.id); setComposeMode('reply'); setSelectedSuggestion(null);
+                setText(draft.body); if (draft.id) usedDrafts.current.add(draft.id); setComposeMode('reply'); setSelectedSuggestion(null);
                 setNotice('Saved AI draft loaded—not sent. Check that it still answers the latest message.');
                 composerRef.current?.focus();
               }}>Load saved AI draft</button>}
@@ -348,9 +453,9 @@ export default function InboxPage() {
                   {savedTemplates.length > 0 && (
                     <div>
                       <label className="label">Saved templates</label>
-                      <select className="input" value="" onChange={e => { const t = savedTemplates.find((x: any) => x.id === e.target.value); if (t) { setTplName(t.name); setTplLang(t.languageCode || "en_US"); } }}>
+                      <select className="input" value="" onChange={e => { const t = savedTemplates.find((x) => x.id === e.target.value); if (t) { setTplName(t.name || ""); setTplLang(t.languageCode || "en_US"); } }}>
                         <option value="">Select a saved template...</option>
-                        {savedTemplates.map((t: any) => <option key={t.id} value={t.id}>{t.name} ({t.languageCode}){t.status && t.status !== 'unknown' ? ` · ${t.status}` : ''}</option>)}
+                        {savedTemplates.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.languageCode}){t.status && t.status !== 'unknown' ? ` · ${t.status}` : ''}</option>)}
                       </select>
                     </div>
                   )}

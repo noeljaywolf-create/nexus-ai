@@ -26,6 +26,8 @@ NEXUS connects these workflows around a shared customer record:
 | AI assistance | Reply generation, staff suggestions, qualification, handoff, approved knowledge, inventory context, and configurable model providers |
 | WhatsApp | Verified account setup, signed inbound webhooks, durable processing, outbound queue, delivery receipts, templates, media, and policy-aware follow-ups |
 | Operations | Attention queues, configurable SLA signals, inventory, orders, and tracked revenue attribution |
+| Exception workspace | Read-only conversation exceptions with evidence, priority, owner filters, safe next steps, and direct Inbox review links; existing lead/campaign attention remains available |
+| Guided onboarding | Retail, service-business, and general guides; workspace-derived readiness checks and clearly labelled static walkthroughs without enabling live actions |
 | Governance | Approval workflows, audit events, scoped API keys, and authenticated MCP tools |
 | Google Analytics | OAuth connection, property discovery, processed GA4 metrics, page paths/titles, events, acquisition breakdowns, period selection, and cache-bypassing refresh |
 | Search Console | OAuth connection, site discovery/selection, and read-only search performance; requires the Search Console API enabled in the operator's Google project |
@@ -126,7 +128,7 @@ The role setup script uses a **development placeholder password**. Change it loc
 npm run migrate
 ```
 
-Migrations are versioned through `0033_marketing_provider_expansion` and recorded in `schema_migrations`. Do not point migrations at a different database or grant schema-changing permissions to the runtime role.
+Migrations are versioned through `0034_email_change` and recorded in `schema_migrations`. Do not point migrations at a different database or grant schema-changing permissions to the runtime role.
 
 ### 3. Start both services
 
@@ -148,6 +150,8 @@ npm --prefix web run dev -- --port 3001
 
 Register a workspace in the web app. A deterministic AI fallback is available without external model credentials. Log mode prevents live WhatsApp/email delivery, but explicit provider connection and verification actions can still make read-only network calls.
 
+Open **Guided setup** (`/onboarding`) to explore retail, service, or general workflows. Profile selection is visit-only; progress is derived from saved workspace records, and the walkthrough is a static sample—not a provider or AI test. Staff can create linked draft orders and record outcomes from Inbox; recording a payment status does not charge a customer.
+
 ## Connect providers
 
 The **operator configures the platform app once**; workspace admins sign in, approve access, and choose assets. Provider reviews and business/account restrictions are separate from NEXUS configuration and cannot be bypassed in code.
@@ -167,7 +171,7 @@ npm --prefix web run typecheck
 npm --prefix web run lint
 ```
 
-**Validation scope:** the backend build and isolated tests are covered by CI, together with the frontend typecheck. Full frontend lint currently reports legacy explicit-`any` and unused-variable errors; lint rules are not disabled to conceal that debt. A clean production frontend build is not claimed.
+**Validation scope:** CI covers the backend build, isolated tests, frontend typecheck, and three workflow HTTP/PostgreSQL E2E suites on disposable databases. Frontend lint and production build also pass locally; run the database suites against a disposable database before deploying.
 
 `test:unit` uses mocked provider responses and does not require a running database. Configure the required environment variables first, even for tests that import the application configuration.
 

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, formatMoney } from "@/lib/api";
 
 type Item = {
@@ -7,16 +7,30 @@ type Item = {
   unitPriceCents: number | null; currency: string; stockQuantity: number; trackStock: boolean; status: string;
   attributes: Record<string, unknown>; createdAt: string; updatedAt: string;
 };
+type InventoryResponse = { items?: Item[]; total?: number };
+type InventoryForm = {
+  name: string; sku: string; description: string; category: string; price: string; currency: string;
+  stockQuantity: string; trackStock: boolean; status: "active" | "inactive" | "archived";
+};
 
-const emptyForm = () => ({
+const emptyForm = (): InventoryForm => ({
   name: "", sku: "", description: "", category: "", price: "", currency: "USD",
-  stockQuantity: "0", trackStock: true, status: "active" as "active" | "inactive" | "archived",
+  stockQuantity: "0", trackStock: true, status: "active",
 });
 
-function csvEscape(v: any): string {
+function csvEscape(v: unknown): string {
   const s = v == null ? "" : String(v);
   if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
   return s;
+}
+
+function getErrorMessage(e: unknown, fallback: string) {
+  if (e && typeof e === "object") {
+    const obj = e as { message?: unknown; data?: { error?: unknown } };
+    if (typeof obj.data?.error === "string") return obj.data.error;
+    if (typeof obj.message === "string") return obj.message;
+  }
+  return fallback;
 }
 
 function toCsv(rows: Item[]): string {
@@ -67,31 +81,32 @@ export default function InventoryPage() {
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<Item | null>(null);
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState<any>(emptyForm());
+  const [form, setForm] = useState<InventoryForm>(emptyForm());
   const [importing, setImporting] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true); setErr(null);
     try {
       const params = new URLSearchParams({ limit: "100" });
       if (q.trim()) params.set("search", q.trim());
       if (status) params.set("status", status);
-      const res = await api(`/inventory?${params.toString()}`);
+      const res = await api<InventoryResponse>(`/inventory?${params.toString()}`);
       setItems(res.items || []);
       setTotal(res.total ?? 0);
-    } catch (e: any) { setErr(e.message || "Failed to load inventory"); }
+    } catch (e: unknown) { setErr(getErrorMessage(e, "Failed to load inventory")); }
     finally { setLoading(false); }
-  };
-  useEffect(() => { load(); }, []);
+  }, [q, status]);
+  useEffect(() => { void load(); }, [load]);
 
   const startCreate = () => { setEditing(null); setForm(emptyForm()); setShowForm(true); setMsg(null); setErr(null); };
   const startEdit = (it: Item) => {
+    const statusValue: InventoryForm["status"] = it.status === "inactive" || it.status === "archived" ? it.status : "active";
     setEditing(it);
     setForm({
       name: it.name || "", sku: it.sku || "", description: it.description || "", category: it.category || "",
       price: it.unitPriceCents == null ? "" : (it.unitPriceCents / 100).toFixed(2),
-      currency: it.currency || "USD", stockQuantity: String(it.stockQuantity ?? 0), trackStock: !!it.trackStock, status: it.status || "active",
+      currency: it.currency || "USD", stockQuantity: String(it.stockQuantity ?? 0), trackStock: !!it.trackStock, status: statusValue,
     });
     setShowForm(true); setMsg(null); setErr(null);
   };
@@ -108,7 +123,7 @@ export default function InventoryPage() {
     const currency = String(form.currency || "USD").trim().toUpperCase().slice(0, 3) || "USD";
     const stockQuantity = Number(form.stockQuantity);
     if (!Number.isFinite(stockQuantity)) { setErr("Stock quantity must be a number."); return; }
-    const payload: any = {
+    const payload = {
       name: form.name.trim(), sku: form.sku.trim() || null, description: form.description.trim() || null,
       category: form.category.trim() || null, unitPriceCents, currency, stockQuantity: Math.trunc(stockQuantity),
       trackStock: !!form.trackStock, status: form.status || "active",
@@ -124,7 +139,7 @@ export default function InventoryPage() {
       }
       setShowForm(false); setEditing(null); setForm(emptyForm());
       await load();
-    } catch (e: any) { setErr(e?.data?.error || e.message || "Failed to save item"); }
+    } catch (e: unknown) { setErr(getErrorMessage(e, "Failed to save item")); }
     finally { setBusy(false); }
   };
 
@@ -132,7 +147,7 @@ export default function InventoryPage() {
     if (!confirm("Delete this inventory item?")) return;
     setBusy(true); setErr(null); setMsg(null);
     try { await api(`/inventory/${id}`, { method: "DELETE" }); setMsg("Item deleted."); await load(); }
-    catch (e: any) { setErr(e?.data?.error || e.message || "Failed to delete"); }
+    catch (e: unknown) { setErr(getErrorMessage(e, "Failed to delete")); }
     finally { setBusy(false); }
   };
 
@@ -140,11 +155,11 @@ export default function InventoryPage() {
     setErr(null); setMsg(null);
     try {
       // fetch up to 500 for export (simple client-side export)
-      const res = await api(`/inventory?limit=100`);
+      const res = await api<InventoryResponse>(`/inventory?limit=100`);
       let all: Item[] = res.items || [];
       const totalCount = res.total ?? all.length;
       if (totalCount > all.length) {
-        const res2 = await api(`/inventory?limit=100&offset=100`);
+        const res2 = await api<InventoryResponse>(`/inventory?limit=100&offset=100`);
         all = all.concat(res2.items || []);
       }
       if (all.length === 0) { setMsg("No items to export."); return; }
@@ -155,7 +170,7 @@ export default function InventoryPage() {
       a.href = url; a.download = "nexus-inventory.csv"; a.click();
       URL.revokeObjectURL(url);
       setMsg(`Exported ${all.length} item(s) to CSV.`);
-    } catch (e: any) { setErr(e.message || "Export failed"); }
+    } catch (e: unknown) { setErr(getErrorMessage(e, "Export failed")); }
   };
 
   const onImportFile = async (file: File) => {
@@ -184,18 +199,18 @@ export default function InventoryPage() {
         const trackStr = get(trackI).toLowerCase();
         const trackStock = trackStr ? !(trackStr === "false" || trackStr === "0" || trackStr === "no") : true;
         const st = (get(statusI) || "active").toLowerCase();
-        const stVal = st === "inactive" ? "inactive" : st === "archived" ? "archived" : "active";
-        const payload: any = {
+        const stVal: InventoryForm["status"] = st === "inactive" ? "inactive" : st === "archived" ? "archived" : "active";
+        const payload = {
           name, sku: get(skuI) || null, description: get(descI) || null, category: get(catI) || null,
           unitPriceCents, currency, stockQuantity, trackStock, status: stVal,
         };
         try { await api(`/inventory`, { method: "POST", body: JSON.stringify(payload) }); created++; }
-        catch (e: any) { failed++; if (errors.length < 3) errors.push(`${name}: ${e?.data?.error || e.message}`); }
+        catch (e: unknown) { failed++; if (errors.length < 3) errors.push(`${name}: ${getErrorMessage(e, "Failed")}`); }
       }
       setMsg(`Import complete: ${created} added${failed ? `, ${failed} failed` : ""}. ${created ? "Active items are available to the assistant for accurate availability/pricing context." : ""}`);
       if (errors.length) setErr(`Some rows failed: ${errors.join(" | ")}`);
       await load();
-    } catch (e: any) { setErr(e.message || "Import failed"); }
+    } catch (e: unknown) { setErr(getErrorMessage(e, "Import failed")); }
     finally { setImporting(false); if (fileRef.current) fileRef.current.value = ""; }
   };
 
@@ -241,7 +256,7 @@ export default function InventoryPage() {
             <div><label className="label">Price (amount)</label><input className="input" type="number" min="0" step="0.01" value={form.price} onChange={e => setForm({ ...form, price: e.target.value })} placeholder="e.g. 19.99 (blank if varies)" /></div>
             <div><label className="label">Currency</label><input className="input" value={form.currency} onChange={e => setForm({ ...form, currency: e.target.value.toUpperCase() })} placeholder="USD" maxLength={3} /></div>
             <div className="lg:col-span-3"><label className="label">Description</label><textarea className="input min-h-[80px]" value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} placeholder="Details the assistant can use (features, variants, terms). Do not include secrets." /></div>
-            <div><label className="label">Status</label><select className="input" value={form.status} onChange={e => setForm({ ...form, status: e.target.value })}><option value="active">Active</option><option value="inactive">Inactive</option><option value="archived">Archived</option></select></div>
+            <div><label className="label">Status</label><select className="input" value={form.status} onChange={e => setForm({ ...form, status: e.target.value as InventoryForm["status"] })}><option value="active">Active</option><option value="inactive">Inactive</option><option value="archived">Archived</option></select></div>
             <label className="flex items-center gap-2 mt-6"><input type="checkbox" checked={!!form.trackStock} onChange={e => setForm({ ...form, trackStock: e.target.checked })} /><span className="text-sm">Track stock quantity</span></label>
             <div><label className="label">Stock quantity</label><input className="input" type="number" value={form.stockQuantity} onChange={e => setForm({ ...form, stockQuantity: e.target.value })} disabled={!form.trackStock} /></div>
           </div>

@@ -1,4 +1,5 @@
 import type pg from "pg";
+import { createHash } from "node:crypto";
 import { withTenantTransaction } from "../../db.js";
 import { badRequest, conflict, notFound } from "../../errors.js";
 import { recordAudit } from "../audit/audit.service.js";
@@ -48,6 +49,7 @@ function toItemDto(row: Record<string, unknown>): OrderItemDto {
 }
 
 function toOrderDto(row: Record<string, unknown>, items: OrderItemDto[]): OrderDto {
+  const { _coreJourney: _internal, ...publicMetadata } = (row.metadata as Record<string, unknown> | null) ?? {};
   return {
     id: row.id as string,
     contactId: (row.contact_id as string | null) ?? null,
@@ -60,7 +62,7 @@ function toOrderDto(row: Record<string, unknown>, items: OrderItemDto[]): OrderD
     totalCents: Number(row.total_cents),
     externalId: (row.external_id as string | null) ?? null,
     notes: (row.notes as string | null) ?? null,
-    metadata: (row.metadata as Record<string, unknown> | null) ?? {},
+    metadata: publicMetadata,
     placedAt: row.placed_at ? (row.placed_at as Date).toISOString() : null,
     createdAt: (row.created_at as Date).toISOString(),
     updatedAt: (row.updated_at as Date).toISOString(),
@@ -73,49 +75,62 @@ async function loadItems(client: pg.PoolClient, orderId: string): Promise<OrderI
   return rows.map(toItemDto);
 }
 
-async function resolveAttribution(client: pg.PoolClient, input: CreateOrderInput) {
+async function resolveAttribution(client: pg.PoolClient, organizationId: string, input: CreateOrderInput) {
   let contactId = input.contactId ?? null;
   let campaignId = input.campaignId ?? null;
   let conversationId = input.conversationId ?? null;
   let leadId = input.leadId ?? null;
-  if (conversationId) {
-    const { rows } = await client.query("SELECT contact_id, campaign_id FROM conversations WHERE id = $1", [conversationId]);
-    if (!rows[0]) throw notFound("Conversation not found");
-    contactId = contactId ?? (rows[0].contact_id as string);
-    campaignId = campaignId ?? (rows[0].campaign_id as string | null);
-  }
   if (leadId) {
-    const { rows } = await client.query("SELECT contact_id, campaign_id, conversation_id FROM campaign_leads WHERE id = $1", [leadId]);
+    const { rows } = await client.query("SELECT contact_id, campaign_id, conversation_id FROM campaign_leads WHERE id = $1 AND organization_id = $2", [leadId, organizationId]);
     if (!rows[0]) throw notFound("Lead not found");
+    if ((contactId && contactId !== rows[0].contact_id) || (campaignId && campaignId !== rows[0].campaign_id) || (conversationId && rows[0].conversation_id && conversationId !== rows[0].conversation_id)) throw badRequest("Order relationships do not match");
     contactId = contactId ?? (rows[0].contact_id as string);
     campaignId = campaignId ?? (rows[0].campaign_id as string);
     conversationId = conversationId ?? (rows[0].conversation_id as string | null);
   }
+  if (conversationId) {
+    const { rows } = await client.query("SELECT contact_id, campaign_id FROM conversations WHERE id = $1 AND organization_id = $2", [conversationId, organizationId]);
+    if (!rows[0]) throw notFound("Conversation not found");
+    if ((contactId && contactId !== rows[0].contact_id) || (campaignId && campaignId !== rows[0].campaign_id)) throw badRequest("Order relationships do not match");
+    contactId = rows[0].contact_id as string;
+    campaignId = rows[0].campaign_id as string | null;
+  }
   if (contactId) {
-    const { rows } = await client.query("SELECT id FROM contacts WHERE id = $1", [contactId]);
+    const { rows } = await client.query("SELECT id FROM contacts WHERE id = $1 AND organization_id = $2", [contactId, organizationId]);
     if (!rows[0]) throw notFound("Contact not found");
   }
   if (campaignId) {
-    const { rows } = await client.query("SELECT id FROM campaigns WHERE id = $1", [campaignId]);
+    const { rows } = await client.query("SELECT id FROM campaigns WHERE id = $1 AND organization_id = $2", [campaignId, organizationId]);
     if (!rows[0]) throw notFound("Campaign not found");
   }
   return { contactId, campaignId, conversationId, leadId };
 }
 
-async function applyInventoryDelta(client: pg.PoolClient, items: Array<{ inventoryItemId: string | null; quantity: number }>, sign: -1 | 1) {
-  for (const item of items) {
+type InventoryDebit = { inventoryItemId: string | null; quantity: number };
+interface OrderPolicy {
+  adjustInventory?: boolean;
+  inventoryDebits?: InventoryDebit[];
+  requestId?: string | null;
+  fingerprint?: string;
+}
+
+async function applyInventoryDelta(client: pg.PoolClient, items: InventoryDebit[], sign: -1 | 1, restoreRecorded = false): Promise<InventoryDebit[]> {
+  const applied: InventoryDebit[] = [];
+  for (const item of [...items].sort((a, b) => (a.inventoryItemId ?? "").localeCompare(b.inventoryItemId ?? ""))) {
     if (!item.inventoryItemId) continue;
     const { rows } = await client.query(
       `UPDATE inventory_items
        SET stock_quantity = stock_quantity + $2, updated_at = now()
-       WHERE id = $1 AND track_stock = true
+       WHERE id = $1 AND (track_stock = true OR $3::boolean)
        RETURNING id, stock_quantity`,
-      [item.inventoryItemId, sign * item.quantity],
+      [item.inventoryItemId, sign * item.quantity, restoreRecorded],
     );
     if (rows[0] && Number(rows[0].stock_quantity) < 0) {
       throw badRequest("Insufficient tracked inventory for this order", "INVENTORY_INSUFFICIENT");
     }
+    if (rows[0]) applied.push(item);
   }
+  return applied;
 }
 
 async function attributeRevenue(client: pg.PoolClient, organizationId: string, orderId: string, campaignId: string | null, contactId: string | null, leadId: string | null, totalCents: number, externalId: string | null) {
@@ -157,16 +172,29 @@ async function reverseRevenueAttribution(client: pg.PoolClient, organizationId: 
 
 function isRevenueStatus(status: string): boolean { return status === "paid" || status === "fulfilled"; }
 
-export async function createOrder(organizationId: string, userId: string | null, input: CreateOrderInput): Promise<OrderDto> {
+export async function createOrder(organizationId: string, userId: string | null, input: CreateOrderInput, idempotencyKey?: string): Promise<OrderDto> {
   return withTenantTransaction(organizationId, userId, async (client) => {
-    const attr = await resolveAttribution(client, input);
+    if (input.metadata && "_coreJourney" in input.metadata) throw badRequest("Reserved order metadata field");
+    const key = idempotencyKey?.trim();
+    if (key && key.length > 200) throw badRequest("Invalid idempotency key");
+    const fingerprint = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+    const requestId = key ? createHash("sha256").update(`${userId ?? "system"}:${key}`).digest("hex") : null;
+    if (requestId) {
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`order:${organizationId}:${requestId}`]);
+      const existing = await client.query("SELECT * FROM orders WHERE organization_id=$1 AND metadata->'_coreJourney'->>'requestId'=$2", [organizationId, requestId]);
+      if (existing.rows[0]) {
+        if (existing.rows[0].metadata._coreJourney.fingerprint !== fingerprint) throw conflict("Idempotency key has already been used for a different request");
+        return toOrderDto(existing.rows[0], await loadItems(client, existing.rows[0].id));
+      }
+    }
+    const attr = await resolveAttribution(client, organizationId, input);
     const items: Array<{ inventoryItemId: string | null; name: string; sku: string | null; quantity: number; unitPriceCents: number; lineTotalCents: number; metadata: Record<string, unknown> }> = [];
     for (const item of input.items) {
       let name = item.name;
       let sku = item.sku ?? null;
       let unitPriceCents = item.unitPriceCents;
       if (item.inventoryItemId) {
-        const { rows } = await client.query("SELECT name, sku, unit_price_cents FROM inventory_items WHERE id = $1", [item.inventoryItemId]);
+        const { rows } = await client.query("SELECT name, sku, unit_price_cents FROM inventory_items WHERE id = $1 AND organization_id = $2", [item.inventoryItemId, organizationId]);
         if (!rows[0]) throw notFound("Inventory item not found");
         name = name ?? (rows[0].name as string);
         sku = sku ?? (rows[0].sku as string | null);
@@ -176,12 +204,13 @@ export async function createOrder(organizationId: string, userId: string | null,
       items.push({ inventoryItemId: item.inventoryItemId ?? null, name, sku, quantity: item.quantity, unitPriceCents, lineTotalCents: unitPriceCents * item.quantity, metadata: item.metadata ?? {} });
     }
     const subtotalCents = items.reduce((s, i) => s + i.lineTotalCents, 0);
+    if (!Number.isSafeInteger(subtotalCents) || subtotalCents > 2_000_000_000) throw badRequest("Order total exceeds the supported amount");
     const placedAt = isRevenueStatus(input.status) ? new Date() : null;
     try {
       const { rows } = await client.query(
         `INSERT INTO orders (organization_id, contact_id, campaign_id, conversation_id, lead_id, status, currency, subtotal_cents, total_cents, external_id, notes, metadata, placed_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8,$9,$10,$11,$12) RETURNING *`,
-        [organizationId, attr.contactId, attr.campaignId, attr.conversationId, attr.leadId, input.status, input.currency, subtotalCents, input.externalId ?? null, input.notes ?? null, JSON.stringify(input.metadata ?? {}), placedAt],
+        [organizationId, attr.contactId, attr.campaignId, attr.conversationId, attr.leadId, input.status, input.currency, subtotalCents, input.externalId ?? null, input.notes ?? null, JSON.stringify({ ...input.metadata, _coreJourney: { adjustInventory: input.adjustInventory, inventoryDebits: [], requestId, fingerprint } }), placedAt],
       );
       const order = rows[0] as Record<string, unknown>;
       for (const item of items) {
@@ -191,7 +220,12 @@ export async function createOrder(organizationId: string, userId: string | null,
           [organizationId, order.id, item.inventoryItemId, item.name, item.sku, item.quantity, item.unitPriceCents, item.lineTotalCents, JSON.stringify(item.metadata)],
         );
       }
-      if (input.adjustInventory && isRevenueStatus(input.status)) await applyInventoryDelta(client, items, -1);
+      if (input.adjustInventory && isRevenueStatus(input.status)) {
+        const debits = await applyInventoryDelta(client, items, -1);
+        const metadata = order.metadata as Record<string, unknown>;
+        (metadata._coreJourney as OrderPolicy).inventoryDebits = debits;
+        await client.query("UPDATE orders SET metadata=$2 WHERE id=$1", [order.id, JSON.stringify(metadata)]);
+      }
       if (isRevenueStatus(input.status)) await attributeRevenue(client, organizationId, order.id as string, attr.campaignId, attr.contactId, attr.leadId, subtotalCents, input.externalId ?? null);
       await recordAudit({ organizationId, actorUserId: userId, action: "order.created", resourceType: "order", resourceId: order.id as string, metadata: { status: input.status, totalCents: subtotalCents } }, client);
       return toOrderDto(order, await loadItems(client, order.id as string));
@@ -235,11 +269,21 @@ export async function updateOrder(organizationId: string, userId: string | null,
     if (!current) throw notFound("Order not found");
     const items = (await client.query("SELECT inventory_item_id, quantity FROM order_items WHERE order_id = $1", [id])).rows.map((r) => ({ inventoryItemId: r.inventory_item_id as string | null, quantity: Number(r.quantity) }));
     const nextStatus = input.status ?? (current.status as string);
+    if (input.metadata && "_coreJourney" in input.metadata) throw badRequest("Reserved order metadata field");
     const wasRevenue = isRevenueStatus(current.status as string);
     const willRevenue = isRevenueStatus(nextStatus);
-    const adjustInventory = input.adjustInventory ?? true;
-    if (adjustInventory && !wasRevenue && willRevenue) await applyInventoryDelta(client, items, -1);
-    if (adjustInventory && wasRevenue && !willRevenue && (nextStatus === "cancelled" || nextStatus === "refunded")) await applyInventoryDelta(client, items, 1);
+    if (wasRevenue && !willRevenue && nextStatus !== "cancelled" && nextStatus !== "refunded") throw badRequest("A revenue order must be cancelled or refunded before reopening");
+    const savedMetadata = (current.metadata ?? {}) as Record<string, unknown>;
+    const policy = savedMetadata._coreJourney as OrderPolicy | undefined;
+    const adjustInventory = policy?.adjustInventory ?? true;
+    if (input.adjustInventory !== undefined && input.adjustInventory !== adjustInventory) throw badRequest("Inventory adjustment policy cannot change after order creation");
+    const nextPolicy: OrderPolicy = { ...policy, adjustInventory };
+    if (adjustInventory && !wasRevenue && willRevenue) nextPolicy.inventoryDebits = await applyInventoryDelta(client, items, -1);
+    if (adjustInventory && wasRevenue && !willRevenue && (nextStatus === "cancelled" || nextStatus === "refunded")) {
+      // Restore only quantities actually deducted, even if stock tracking changed later.
+      await applyInventoryDelta(client, policy?.inventoryDebits ?? items, 1, policy?.inventoryDebits !== undefined);
+      nextPolicy.inventoryDebits = [];
+    }
     if (!wasRevenue && willRevenue) {
       await attributeRevenue(client, organizationId, id, current.campaign_id as string | null, current.contact_id as string | null, current.lead_id as string | null, Number(current.total_cents), current.external_id as string | null);
     }
@@ -249,7 +293,7 @@ export async function updateOrder(organizationId: string, userId: string | null,
     const sets = ["status = $2", "updated_at = now()"];
     const params: unknown[] = [id, nextStatus];
     if (input.notes !== undefined) { params.push(input.notes); sets.push(`notes = $${params.length}`); }
-    if (input.metadata !== undefined) { params.push(JSON.stringify(input.metadata)); sets.push(`metadata = $${params.length}`); }
+    params.push(JSON.stringify({ ...(input.metadata ?? savedMetadata), _coreJourney: nextPolicy })); sets.push(`metadata = $${params.length}`);
     if (!wasRevenue && willRevenue) sets.push("placed_at = COALESCE(placed_at, now())");
     const updated = await client.query(`UPDATE orders SET ${sets.join(", ")} WHERE id = $1 RETURNING *`, params);
     await recordAudit({ organizationId, actorUserId: userId, action: "order.updated", resourceType: "order", resourceId: id, metadata: { from: current.status, to: nextStatus } }, client);

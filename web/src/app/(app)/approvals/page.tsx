@@ -2,7 +2,41 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 
-function explain(r: any) {
+type ApprovalPreview = {
+  recipientCount?: number | null;
+  skippedCount?: number | null;
+  channel?: string | null;
+  template?: { name?: string; languageCode?: string } | null;
+  notes?: string[];
+};
+type ApprovalRequest = {
+  id: string;
+  title?: string | null;
+  status?: string | null;
+  actionType?: string | null;
+  riskLevel?: string | null;
+  risk_level?: string | null;
+  reason?: string | null;
+  requestedBySource?: string | null;
+  resourceType?: string | null;
+  resourceId?: string | null;
+  createdAt?: string | null;
+  decidedAt?: string | null;
+  decisionReason?: string | null;
+  executedAt?: string | null;
+  result?: unknown;
+  payload?: { preview?: ApprovalPreview; channel?: string | null; [k: string]: unknown } | null;
+};
+type ApprovalsResponse = { requests?: ApprovalRequest[]; items?: ApprovalRequest[] };
+
+function getErrorMessage(e: unknown, fallback = "Request failed") {
+  if (e && typeof e === "object" && "message" in e && typeof (e as { message?: unknown }).message === "string") {
+    return (e as { message: string }).message;
+  }
+  return fallback;
+}
+
+function explain(r: ApprovalRequest) {
   const risk = r.riskLevel || r.risk_level || "medium";
   const src = r.requestedBySource || "ai";
   const preview = r.payload?.preview;
@@ -30,7 +64,7 @@ function explain(r: any) {
 }
 
 export default function ApprovalsPage() {
-  const [items, setItems] = useState<any[]>([]);
+  const [items, setItems] = useState<ApprovalRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState<string|null>(null);
   const [err, setErr] = useState<string|null>(null);
@@ -38,19 +72,19 @@ export default function ApprovalsPage() {
 
   const load = async () => {
     setLoading(true); setErr(null);
-    try { const res = await api("/approvals?limit=100"); setItems(res.requests || res.items || []); }
-    catch(e:any){ setErr(e.message); } finally { setLoading(false); }
+    try { const res = await api<ApprovalsResponse>("/approvals?limit=100"); setItems(res.requests || res.items || []); }
+    catch(e: unknown){ setErr(getErrorMessage(e)); } finally { setLoading(false); }
   };
-  useEffect(()=>{ load(); }, []);
+  useEffect(()=>{ void load(); }, []);
 
   const act = async (id:string, kind:"approve"|"reject") => {
     setMsg(null); setErr(null);
     try { await api(`/approvals/${id}/${kind}`, { method:"POST", body: JSON.stringify({}) }); setMsg(`Request ${kind}d${kind==='approve' ? ' and executed (if applicable)' : ''}.`); await load(); }
-    catch(e:any){ setErr(e.message); }
+    catch(e: unknown){ setErr(getErrorMessage(e)); }
   };
 
-  const shown = useMemo(() => filter === "all" ? items : items.filter((r:any)=> (filter === "pending" ? r.status === "pending" : r.status !== "pending")), [items, filter]);
-  const pendingCount = items.filter((r:any)=>r.status === "pending").length;
+  const shown = useMemo(() => filter === "all" ? items : items.filter((r)=> (filter === "pending" ? r.status === "pending" : r.status !== "pending")), [items, filter]);
+  const pendingCount = items.filter((r)=>r.status === "pending").length;
 
   return (
     <div className="space-y-5">
@@ -67,7 +101,7 @@ export default function ApprovalsPage() {
 
       <div className="grid sm:grid-cols-3 gap-3">
         <div className="card p-4 bg-amber-50"><div className="text-sm text-slate-600">Pending decisions</div><div className="text-2xl font-semibold">{pendingCount}</div><div className="text-xs text-slate-500 mt-1">Awaiting human mandate</div></div>
-        <div className="card p-4 bg-emerald-50"><div className="text-sm text-slate-600">Executed/approved</div><div className="text-2xl font-semibold">{items.filter((r:any)=>r.status==='executed'||r.status==='approved').length}</div><div className="text-xs text-slate-500 mt-1">Authorized actions</div></div>
+        <div className="card p-4 bg-emerald-50"><div className="text-sm text-slate-600">Executed/approved</div><div className="text-2xl font-semibold">{items.filter((r)=>r.status==='executed'||r.status==='approved').length}</div><div className="text-xs text-slate-500 mt-1">Authorized actions</div></div>
         <div className="card p-4 bg-slate-50"><div className="text-sm text-slate-600">Trust trail</div><div className="text-2xl font-semibold">{items.length}</div><div className="text-xs text-slate-500 mt-1">Auditable requests (recent)</div></div>
       </div>
 
@@ -77,7 +111,7 @@ export default function ApprovalsPage() {
       <div className="grid gap-4">
         {loading && <div className="card p-6 text-slate-500">Loading approvals…</div>}
         {!loading && shown.length===0 && <div className="card p-8 text-center"><div className="font-medium">No approval requests</div><div className="text-sm text-slate-500 mt-1">When the AI or an operator proposes an important action (broadcasts, publishing, ads/spend), it appears here with preview, impact, and rationale.</div></div>}
-        {shown.map((r:any)=> {
+        {shown.map((r)=> {
           const x = explain(r);
           const preview = r.payload?.preview;
           return (
@@ -114,7 +148,7 @@ export default function ApprovalsPage() {
                     <div className="font-medium text-slate-800 mb-1">Simulation / preview</div>
                     <div className="text-slate-600">Recipients: <b>{preview.recipientCount ?? '—'}</b> · Skipped: <b>{preview.skippedCount ?? 0}</b> · Channel: {preview.channel || r.payload?.channel || '—'}</div>
                     {preview.template && <div className="text-slate-600">Template: {preview.template.name} ({preview.template.languageCode})</div>}
-                    {Array.isArray(preview.notes) && <ul className="mt-2 list-disc pl-5 text-xs text-slate-500 space-y-1">{preview.notes.map((n:string,i:number)=><li key={i}>{n}</li>)}</ul>}
+                    {Array.isArray(preview.notes) && <ul className="mt-2 list-disc pl-5 text-xs text-slate-500 space-y-1">{preview.notes.map((n,i)=><li key={i}>{n}</li>)}</ul>}
                   </div>
                 )}
 
@@ -126,7 +160,7 @@ export default function ApprovalsPage() {
                     <div><span className="font-medium text-slate-700">Decided:</span> {r.decidedAt ? new Date(r.decidedAt).toLocaleString() : '—'} {r.decisionReason ? `· ${r.decisionReason}`:''}</div>
                     <div><span className="font-medium text-slate-700">Executed:</span> {r.executedAt ? new Date(r.executedAt).toLocaleString() : '—'}</div>
                   </div>
-                  {r.result && <pre className="mt-2 bg-slate-950 text-slate-100 rounded-xl p-3 overflow-auto max-h-48">{JSON.stringify(r.result, null, 2)}</pre>}
+                  {r.result != null && <pre className="mt-2 bg-slate-950 text-slate-100 rounded-xl p-3 overflow-auto max-h-48">{JSON.stringify(r.result, null, 2)}</pre>}
                   {r.payload && <pre className="mt-2 bg-slate-100 text-slate-800 rounded-xl p-3 overflow-auto max-h-48">{JSON.stringify(r.payload, null, 2)}</pre>}
                 </details>
               </div>

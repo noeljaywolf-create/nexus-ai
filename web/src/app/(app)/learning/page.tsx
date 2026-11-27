@@ -2,11 +2,24 @@
 import { useEffect, useState } from "react";
 import { api, formatDate } from "@/lib/api";
 
-type KnowledgeItem = { id: string; itemType: string; title: string; content: string; status: string; source: string; approvalRequestId?: string | null; appliedAt?: string | null; rejectedReason?: string | null; createdAt: string; updatedAt: string; metadata?: any };
+type KnowledgeItem = { id: string; itemType: string; title: string; content: string; status: string; source: string; approvalRequestId?: string | null; appliedAt?: string | null; rejectedReason?: string | null; createdAt: string; updatedAt: string; metadata?: Record<string, unknown> };
+type FeedbackItem = { id: string; kind?: string; signal?: string | null; outcome?: string | null; originalText?: string | null; finalText?: string | null; createdAt?: string | null };
+type KnowledgeResponse = { items?: KnowledgeItem[] };
+type FeedbackResponse = { items?: FeedbackItem[] };
+type SaveKnowledgeResponse = { approval?: unknown; executed?: boolean };
+
+function getErrorMessage(e: unknown, fallback: string) {
+  if (e && typeof e === "object") {
+    const obj = e as { message?: unknown; data?: { error?: unknown } };
+    if (typeof obj.data?.error === "string") return obj.data.error;
+    if (typeof obj.message === "string") return obj.message;
+  }
+  return fallback;
+}
 
 export default function LearningPage() {
   const [items, setItems] = useState<KnowledgeItem[]>([]);
-  const [feedback, setFeedback] = useState<any[]>([]);
+  const [feedback, setFeedback] = useState<FeedbackItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -17,12 +30,12 @@ export default function LearningPage() {
     setLoading(true); setErr(null);
     try {
       const [k, f] = await Promise.all([
-        api("/learning/knowledge?limit=100").catch(() => ({ items: [] })),
-        api("/learning/feedback?limit=30").catch(() => ({ items: [] })),
+        api<KnowledgeResponse>("/learning/knowledge?limit=100").catch(() => ({ items: [] as KnowledgeItem[] })),
+        api<FeedbackResponse>("/learning/feedback?limit=30").catch(() => ({ items: [] as FeedbackItem[] })),
       ]);
       setItems(k.items || []);
       setFeedback(f.items || []);
-    } catch (e: any) { setErr(e.message || "Failed to load learning data"); }
+    } catch (e: unknown) { setErr(getErrorMessage(e, "Failed to load learning data")); }
     finally { setLoading(false); }
   };
   useEffect(() => { load(); }, []);
@@ -31,32 +44,32 @@ export default function LearningPage() {
     if (!form.title.trim() || !form.content.trim()) { setErr("Title and content are required."); return; }
     setBusy(true); setErr(null); setMsg(null);
     try {
-      const res = await api("/learning/knowledge", { method: "POST", body: JSON.stringify({ itemType: form.itemType, title: form.title.trim(), content: form.content.trim(), source: "manual", requestApproval: form.requestApproval }) });
+      const res = await api<SaveKnowledgeResponse>("/learning/knowledge", { method: "POST", body: JSON.stringify({ itemType: form.itemType, title: form.title.trim(), content: form.content.trim(), source: "manual", requestApproval: form.requestApproval }) });
       if (res.approval) setMsg("Learning proposed and approval requested. Review it in Approvals before it can influence AI behavior.");
       else if (res.executed) setMsg("Learning applied (policy allowed). It is now active and can inform future AI responses.");
       else setMsg("Learning saved as a proposal. Request approval when you want it applied.");
       setForm({ itemType: "knowledge", title: "", content: "", requestApproval: true });
       await load();
-    } catch (e: any) { setErr(e?.data?.error || e.message || "Failed to save"); }
+    } catch (e: unknown) { setErr(getErrorMessage(e, "Failed to save")); }
     finally { setBusy(false); }
   };
 
   const requestApproval = async (id: string) => {
     setBusy(true); setErr(null); setMsg(null);
     try {
-      const res = await api(`/learning/knowledge/${id}/request-approval`, { method: "POST", body: JSON.stringify({}) });
+      const res = await api<SaveKnowledgeResponse>(`/learning/knowledge/${id}/request-approval`, { method: "POST", body: JSON.stringify({}) });
       if (res.approval) setMsg("Approval requested. The learning will only become active after approval (and execution).");
       else if (res.executed) setMsg("Learning applied and is now active.");
       else setMsg("Request submitted.");
       await load();
-    } catch (e: any) { setErr(e?.data?.error || e.message); }
+    } catch (e: unknown) { setErr(getErrorMessage(e, "Failed to request approval")); }
     finally { setBusy(false); }
   };
 
   const archive = async (id: string) => {
     setBusy(true); setErr(null); setMsg(null);
     try { await api(`/learning/knowledge/${id}/archive`, { method: "POST", body: JSON.stringify({}) }); setMsg("Learning archived (no longer active)."); await load(); }
-    catch (e: any) { setErr(e?.data?.error || e.message); }
+    catch (e: unknown) { setErr(getErrorMessage(e, "Failed to archive")); }
     finally { setBusy(false); }
   };
 
@@ -129,7 +142,7 @@ export default function LearningPage() {
               <div className="text-sm text-slate-500">No feedback captured yet. Rate AI assist suggestions, record corrections, and log outcomes from conversations to build a governed learning loop.</div>
             ) : (
               <div className="space-y-2">
-                {feedback.map((f: any) => (
+                {feedback.map((f) => (
                   <div key={f.id} className="border rounded-xl p-3 text-sm">
                     <div className="flex items-center justify-between gap-2"><div className="font-medium">{f.kind}{f.signal ? ` · ${f.signal}` : ""}</div><div className="text-xs text-slate-500">{formatDate(f.createdAt)}</div></div>
                     {f.outcome && <div className="text-slate-700 mt-1">Outcome: {f.outcome}</div>}

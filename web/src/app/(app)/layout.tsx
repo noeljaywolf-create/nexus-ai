@@ -7,7 +7,9 @@ import { AppIcon, type AppIconName } from "@/components/app-icon";
 
 const nav: { href: string; label: string; icon: AppIconName }[] = [
   { href: "/dashboard", label: "Dashboard", icon: "dashboard" },
+  { href: "/onboarding", label: "Guided setup", icon: "learning" },
   { href: "/inbox", label: "Inbox", icon: "inbox" },
+  { href: "/operations", label: "Operations", icon: "intelligence" },
   { href: "/approvals", label: "Approvals", icon: "approvals" },
   { href: "/campaigns", label: "Campaigns", icon: "campaigns" },
   { href: "/contacts", label: "Contacts", icon: "contacts" },
@@ -48,13 +50,13 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           </select>
         </div>
         <nav className="flex-1 p-3 space-y-1 overflow-auto">
-          {nav.map(item => {
+          {nav.filter(item => item.href !== "/onboarding" || ["owner", "admin"].includes(org?.role ?? "")).map(item => {
             const active = path === item.href || path.startsWith(item.href + "/");
             return <Link key={item.href} href={item.href} className={`group flex min-h-11 items-center gap-3 rounded-xl px-3 py-2 text-sm transition-colors ${active ? "bg-teal-50 text-teal-800 font-medium" : "text-slate-600 hover:bg-slate-50 hover:text-slate-950"}`}><span className={`grid h-8 w-8 place-items-center rounded-lg transition-colors ${active ? "bg-white text-teal-700 shadow-sm" : "text-slate-400 group-hover:text-slate-700"}`}><AppIcon name={item.icon} className="h-[18px] w-[18px]" /></span>{item.label}</Link>;
           })}
         </nav>
         <div className="p-3 border-t">
-          <div className="px-3 py-2 text-sm"><div className="font-medium truncate">{auth.user.fullName}</div><div className="text-xs text-slate-500 truncate">{auth.user.email}</div></div>
+          <div className="px-3 py-2 text-sm"><div className="font-medium truncate">{auth.user.fullName}</div><div className="text-xs text-slate-500 truncate">{auth.user.email}</div><Link href="/account" className="mt-2 inline-block text-teal-700 underline">Manage account</Link></div>
           <button className="btn-secondary w-full mt-2" onClick={async()=>{ await logout(); router.push('/login'); }}>Sign out</button>
         </div>
       </aside>
@@ -64,7 +66,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             <div className="text-sm text-slate-500">{org?.organizationName}</div>
             <div className="font-semibold capitalize">{path.split('/').filter(Boolean).slice(-1)[0] || 'Dashboard'}</div>
           </div>
-          <div className="flex items-center gap-2 text-xs"><span className="badge bg-emerald-50 text-emerald-700 border border-emerald-200">Ready to help</span><span className="badge bg-slate-100 text-slate-700">Safe mode by default</span></div>
+          <Link href="/settings" className="text-xs text-slate-600 underline">Review workspace controls</Link>
         </header>
         <div className="p-4 sm:p-8">{children}</div>
       </main>

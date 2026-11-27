@@ -1,22 +1,43 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
-import { api, API_BASE, formatDate } from "@/lib/api";
+import { api, formatDate } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 
 type Provider = "ga4" | "google_ads" | "meta_ads" | "search_console" | "bigquery";
 
+type VerificationCheck = { name: string; ok: boolean; detail: string };
+type Verification = { ok: boolean; checkedAt: string; message: string; checks: VerificationCheck[] };
+type MappingEntry = { sourceEvent: string; destination: string };
+type IntegrationConfig = Record<string, unknown> & { mappings?: MappingEntry[] };
 type Integration = {
   provider: Provider;
-  config: Record<string, any>;
+  config: IntegrationConfig;
   hasSecrets: Record<string, boolean>;
-  status: "not_configured" | "saved_unverified" | "read_access_verified" | "check_failed";
+  status: "not_configured" | "saved_unverified" | "read_access_verified" | "check_failed" | "configured_scaffold";
   verifiedAt: string | null;
   lastCheckedAt: string | null;
-  verification: { ok: boolean; checkedAt: string; message: string; checks: Array<{ name: string; ok: boolean; detail: string }> } | null;
+  verification: Verification | null;
   revision: number;
-  capabilities?: Record<string, any>;
+  capabilities?: Record<string, unknown>;
 };
+
+type AdsConfigResponse = { integrations?: Integration[]; googleConnectAvailable?: boolean; metaConnectAvailable?: boolean };
+type WaHealthResponse = { accounts?: { verified?: number; active?: number }; notes?: string[] };
+type ChannelAccount = { channel?: string };
+type ChannelAccountsResponse = { accounts?: ChannelAccount[]; items?: ChannelAccount[] };
+type OAuthStartResponse = { url?: string };
+type VerifyResponse = { integration: Integration };
+type Ga4Property = { propertyId: string; measurementId?: string; displayName?: string; propertyType?: string };
+type Ga4Account = { accountId?: string; displayName?: string; properties?: Ga4Property[] };
+type Ga4PropertiesResponse = { accounts?: Ga4Account[] };
+type ScSite = { siteUrl: string; permissionLevel?: string };
+type ScSitesResponse = { sites?: ScSite[] };
+type MetaAccount = { adAccountId: string; name: string; currency: string | null };
+type MetaAccountsResponse = { accounts: MetaAccount[]; nextCursor: string | null };
+type PreviewIssue = string;
+type PreviewResponse = { valid: boolean; message: string; issues?: PreviewIssue[]; remainingRequirements?: string[] };
 
 const providerMeta: Record<Provider, { title: string; short: string; outcome: string; icon: string; optional?: boolean; advanced?: boolean }> = {
   ga4: { title: "Website analytics (Google Analytics)", short: "Google Analytics", outcome: "See website visits, traffic sources, and which pages or campaigns bring results. Read access is required for GA4 dashboard metrics.", icon: "GA" },
@@ -31,48 +52,100 @@ const statusMeta: Record<string, { label: string; tone: string }> = {
   saved_unverified: { label: "Saved", tone: "bg-amber-50 text-amber-800 border-amber-200" },
   read_access_verified: { label: "Connected & checked", tone: "bg-emerald-50 text-emerald-800 border-emerald-200" },
   check_failed: { label: "Needs attention", tone: "bg-rose-50 text-rose-800 border-rose-200" },
+  configured_scaffold: { label: "Setup only · not live", tone: "bg-amber-50 text-amber-800 border-amber-200" },
 };
 
-function errorMessage(e: any) {
-  const details = e?.data?.details?.map((d: any) => `${d.field}: ${d.message}`).join("; ");
+function errorMessage(e: unknown) {
+  const err = e as { data?: { details?: Array<{ field?: string; message?: string }> }; name?: string; message?: string } | null;
+  const details = err?.data?.details?.map((d) => `${d.field}: ${d.message}`).join("; ");
   if (details) return details;
-  if (e?.name === "TimeoutError" || e?.name === "AbortError") return "This is taking too long. Check your internet connection and try again.";
-  if (e?.message === "Failed to fetch") return "Can't reach the server right now. Make sure NEXUS is running and try again.";
-  return e?.message || "Something went wrong. Please try again.";
+  if (err?.name === "TimeoutError" || err?.name === "AbortError") return "This is taking too long. Check your internet connection and try again.";
+  if (err?.message === "Failed to fetch") return "Can't reach the server right now. Make sure NEXUS is running and try again.";
+  return err?.message || "Something went wrong. Please try again.";
 }
 
 function cleanText(v: unknown) { return typeof v === "string" ? v.trim() : ""; }
 
-export default function MarketingConfigurationPage() {
+function MarketingConfigurationContent() {
+  const { auth } = useAuth();
+  const orgId = auth?.currentOrgId || auth?.memberships?.[0]?.organizationId || "";
   const [records, setRecords] = useState<Integration[]>([]);
   const [selected, setSelected] = useState<Provider | null>(null);
   const [googleConnectAvailable, setGoogleConnectAvailable] = useState<boolean | null>(null);
   const [metaConnectAvailable, setMetaConnectAvailable] = useState<boolean | null>(null);
-  const [waHealth, setWaHealth] = useState<any>(null);
-  const [channelAccounts, setChannelAccounts] = useState<any[]>([]);
+  const [waHealth, setWaHealth] = useState<WaHealthResponse | null>(null);
+  const [channelAccounts, setChannelAccounts] = useState<ChannelAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const searchParams = useSearchParams();
   const router = useRouter();
+  const loadSeq = useRef(0);
+  const loadAbort = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const prevOrgRef = useRef(orgId);
 
-  const load = async () => {
-    setLoading(true); setError("");
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadAbort.current?.abort();
+    };
+  }, []);
+
+  const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    loadAbort.current?.abort();
+    const controller = new AbortController();
+    loadAbort.current = controller;
+    const safety = setTimeout(() => controller.abort("timeout"), 15000);
+    if (mountedRef.current) { setLoading(true); setError(""); }
     try {
-      const [r, wa, ch] = await Promise.allSettled([api("/ads/configuration"), api("/whatsapp/health"), api("/channels/accounts")]);
+      const [r, wa, ch] = await Promise.allSettled([
+        api<AdsConfigResponse>("/ads/configuration", { signal: controller.signal }),
+        api<WaHealthResponse>("/whatsapp/health", { signal: controller.signal }),
+        api<ChannelAccountsResponse>("/channels/accounts", { signal: controller.signal }),
+      ]);
+      if (seq !== loadSeq.current || !mountedRef.current) return;
+      if (wa.status === "fulfilled") setWaHealth(wa.value);
+      if (ch.status === "fulfilled") setChannelAccounts(ch.value.accounts ?? ch.value.items ?? []);
       if (r.status === "fulfilled") {
-        setRecords((r.value.integrations ?? []) as Integration[]);
+        setRecords(r.value.integrations ?? []);
         setGoogleConnectAvailable(!!r.value.googleConnectAvailable);
         setMetaConnectAvailable(!!r.value.metaConnectAvailable);
       } else {
-        throw r.reason;
+        const reason = r.reason as { name?: string; message?: string } | null;
+        const timedOut = controller.signal.aborted || reason?.name === "AbortError" || reason?.name === "TimeoutError";
+        setError(timedOut ? "Loading is taking too long. Please check your connection and try again." : errorMessage(r.reason));
       }
-      if (wa.status === "fulfilled") setWaHealth(wa.value);
-      if (ch.status === "fulfilled") setChannelAccounts((ch.value as any)?.accounts || (ch.value as any)?.items || []);
-    } catch (e) { setError(errorMessage(e)); }
-    finally { setLoading(false); }
-  };
-  useEffect(() => { void load(); }, []);
+    } catch (e) {
+      if (seq !== loadSeq.current || !mountedRef.current) return;
+      const err = e as { name?: string } | null;
+      const timedOut = controller.signal.aborted || err?.name === "AbortError" || err?.name === "TimeoutError";
+      setError(timedOut ? "Loading is taking too long. Please check your connection and try again." : errorMessage(e));
+    } finally {
+      clearTimeout(safety);
+      if (seq === loadSeq.current && loadAbort.current === controller) loadAbort.current = null;
+      if (seq === loadSeq.current && mountedRef.current) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (prevOrgRef.current !== orgId) {
+      prevOrgRef.current = orgId;
+      setSelected(null);
+      setNotice("");
+      setError("");
+      setLoading(true);
+      setRecords([]);
+      setWaHealth(null);
+      setChannelAccounts([]);
+      setGoogleConnectAvailable(null);
+      setMetaConnectAvailable(null);
+    }
+  }, [orgId]);
+
+  useEffect(() => { void load(); }, [load, orgId]);
 
   useEffect(() => {
     const provider = searchParams.get("provider") as Provider | null;
@@ -92,8 +165,7 @@ export default function MarketingConfigurationPage() {
     }
     if (meta === "error") { setError(reason || "Meta sign-in could not be completed. Please try again."); setNotice(""); }
     if (provider || google || meta) router.replace("/ads/configuration", { scroll: false });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [router, searchParams]);
 
   const byProvider = useMemo(() => {
     const map = {} as Record<Provider, Integration | undefined>;
@@ -106,10 +178,13 @@ export default function MarketingConfigurationPage() {
   const connectMetaDirect = async () => {
     setError(""); setNotice("");
     try {
-      const r = await api(`/ads/oauth/meta/start?returnTo=${encodeURIComponent("/ads/configuration")}`);
-      if (r?.url) { window.location.href = r.url as string; return; }
+      const r = await api<OAuthStartResponse>(`/ads/oauth/meta/start?returnTo=${encodeURIComponent("/ads/configuration")}`);
+      if (!mountedRef.current) return;
+      if (r?.url) { window.location.href = r.url; return; }
       setError("Could not start Meta sign-in. Please try again.");
-    } catch (e) { setError(errorMessage(e)); }
+    } catch (e) {
+      if (mountedRef.current) setError(errorMessage(e));
+    }
   };
 
   return (
@@ -124,7 +199,7 @@ export default function MarketingConfigurationPage() {
       {notice && <div role="status" className="card p-4 border-emerald-200 bg-emerald-50 text-emerald-900"><p>{notice}</p></div>}
       {loading && <p role="status" className="text-slate-600">Loading connections…</p>}
 
-      {!loading && !error && !selected && (
+      {!loading && !selected && (
         <>
           <MetaHub
             metaAds={byProvider.meta_ads}
@@ -134,7 +209,7 @@ export default function MarketingConfigurationPage() {
             onConnectAds={() => setSelected("meta_ads")}
             onConnectMetaDirect={connectMetaDirect}
           />
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {(!error || records.length > 0) && <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {(Object.keys(providerMeta) as Provider[]).map((p) => {
             const rec = byProvider[p];
             const status = rec?.status ?? "not_configured";
@@ -165,7 +240,7 @@ export default function MarketingConfigurationPage() {
               </section>
             );
           })}
-        </div>
+        </div>}
         </>
       )}
 
@@ -196,13 +271,13 @@ export default function MarketingConfigurationPage() {
   );
 }
 
-function MetaHub({ metaAds, metaConnectAvailable, waHealth, channelAccounts, onConnectAds, onConnectMetaDirect }: { metaAds?: Integration; metaConnectAvailable: boolean | null; waHealth: any; channelAccounts: any[]; onConnectAds: () => void; onConnectMetaDirect: () => void }) {
+function MetaHub({ metaAds, metaConnectAvailable, waHealth, channelAccounts, onConnectAds, onConnectMetaDirect }: { metaAds?: Integration; metaConnectAvailable: boolean | null; waHealth: WaHealthResponse | null; channelAccounts: ChannelAccount[]; onConnectAds: () => void; onConnectMetaDirect: () => void }) {
   const adsStatus = metaAds?.status ?? "not_configured";
   const adsOk = adsStatus === "read_access_verified";
-  const waOk = !!waHealth && (waHealth.accounts?.verified > 0 || waHealth.accounts?.active > 0);
-  const waBlocked = (waHealth?.notes || []).some((n: string) => /131031|locked/i.test(n));
-  const messenger = channelAccounts.find((c: any) => c.channel === "messenger" || c.channel === "facebook");
-  const instagram = channelAccounts.find((c: any) => c.channel === "instagram");
+  const waOk = !!waHealth && ((waHealth.accounts?.verified ?? 0) > 0 || (waHealth.accounts?.active ?? 0) > 0);
+  const waBlocked = (waHealth?.notes ?? []).some((n) => /131031|locked/i.test(n));
+  const messenger = channelAccounts.find((c) => c.channel === "messenger" || c.channel === "facebook");
+  const instagram = channelAccounts.find((c) => c.channel === "instagram");
   const capiReady = !!(metaAds?.config?.datasetId && metaAds?.hasSecrets?.conversionsToken);
   const rows = [
     { name: "Meta Ads reporting", status: adsOk ? "Connected (read-only)" : adsStatus === "not_configured" ? "Not connected" : "Saved / needs check", tone: adsOk ? "text-emerald-700 bg-emerald-50 border-emerald-200" : "text-slate-700 bg-slate-50 border-slate-200", detail: adsOk ? "Read-only spend, clicks, impressions, campaigns visible in Analysis." : "Connect Meta to see ad performance in NEXUS. No ad publishing/budget changes." , action: !adsOk && metaConnectAvailable ? <button className="btn-secondary text-xs" onClick={onConnectMetaDirect}>Connect</button> : <button className="btn-secondary text-xs" onClick={onConnectAds}>{adsOk ? "Manage" : "Set up"}</button> },
@@ -243,9 +318,12 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
   const status = record?.status ?? "not_configured";
   const sm = statusMeta[status];
   const [config, setConfig] = useState<Record<string, string>>(() => {
-    const { mappings, ...rest } = (record?.config ?? {}) as any;
+    const source = (record?.config ?? {}) as IntegrationConfig;
     const out: Record<string, string> = {};
-    for (const [k, v] of Object.entries(rest)) if (typeof v === "string") out[k] = v;
+    for (const [k, v] of Object.entries(source)) {
+      if (k === "mappings") continue;
+      if (typeof v === "string") out[k] = v;
+    }
     return out;
   });
   const [mapping, setMapping] = useState<Record<string, string>>(() => {
@@ -256,7 +334,8 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
       search_console: {},
       bigquery: {},
     };
-    if (record?.revision) return Object.fromEntries(((record.config?.mappings ?? []) as any[]).map((m) => [m.sourceEvent, m.destination]));
+    const mappings = record?.config?.mappings;
+    if (record?.revision && Array.isArray(mappings)) return Object.fromEntries(mappings.map((m) => [m.sourceEvent, m.destination]));
     return defaults[provider];
   });
   const [secrets, setSecrets] = useState<Record<string, string>>({});
@@ -266,11 +345,11 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
   const [dirty, setDirty] = useState(false);
-  const [preview, setPreview] = useState<any>(null);
+  const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [event, setEvent] = useState({ sourceEvent: "lead_created", eventId: "test_event_001", value: "", currency: "", consentGranted: false });
-  const [ga4Props, setGa4Props] = useState<any>(null);
-  const [scSites, setScSites] = useState<any>(null);
-  const [metaAccounts, setMetaAccounts] = useState<{ accounts: { adAccountId: string; name: string; currency: string | null }[]; nextCursor: string | null } | null>(null);
+  const [ga4Props, setGa4Props] = useState<Ga4PropertiesResponse | null>(null);
+  const [scSites, setScSites] = useState<ScSitesResponse | null>(null);
+  const [metaAccounts, setMetaAccounts] = useState<MetaAccountsResponse | null>(null);
 
   const markDirty = () => { setDirty(true); setPreview(null); setMsg(""); };
   const setCfg = (k: string, v: string) => { setConfig((c) => ({ ...c, [k]: v })); markDirty(); };
@@ -286,8 +365,8 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
         secrets: Object.fromEntries(Object.entries(secrets).filter(([, v]) => cleanText(v))),
         clearSecrets,
       };
-      const r = await api(`/ads/configuration/${provider}`, { method: "PUT", signal: AbortSignal.timeout(20000), body: JSON.stringify(payload) });
-      onSaved(r.integration as Integration);
+      const r = await api<VerifyResponse>(`/ads/configuration/${provider}`, { method: "PUT", signal: AbortSignal.timeout(20000), body: JSON.stringify(payload) });
+      onSaved(r.integration);
       setSecrets({}); setClearSecrets([]); setDirty(false); setPreview(null);
       setMsg("Saved securely. You can run a connection check now, or come back later.");
     } catch (e) { setError(errorMessage(e)); }
@@ -297,8 +376,8 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
   const verify = async () => {
     setBusy("verify"); setError(""); setMsg("");
     try {
-      const r = await api(`/ads/configuration/${provider}/verify`, { method: "POST", body: "{}", signal: AbortSignal.timeout(90000) });
-      onSaved(r.integration as Integration);
+      const r = await api<VerifyResponse>(`/ads/configuration/${provider}/verify`, { method: "POST", body: "{}", signal: AbortSignal.timeout(90000) });
+      onSaved(r.integration);
       const v = r.integration?.verification;
       setMsg(v?.ok ? "Connection checked successfully." : friendlyVerifyMessage(provider, v?.message || "Connection check could not be completed.", r.integration));
     } catch (e) { setError(errorMessage(e)); }
@@ -308,8 +387,8 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
   const connectGoogle = async (p: "ga4" | "search_console" = "ga4") => {
     setBusy("connect"); setError(""); setMsg("");
     try {
-      const r = await api(`/ads/oauth/google/start?provider=${p}&returnTo=${encodeURIComponent("/ads/configuration")}`);
-      if (r?.url) { window.location.href = r.url as string; return; }
+      const r = await api<OAuthStartResponse>(`/ads/oauth/google/start?provider=${p}&returnTo=${encodeURIComponent("/ads/configuration")}`);
+      if (r?.url) { window.location.href = r.url; return; }
       setError("Could not start Google sign-in. Please try again.");
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(""); }
@@ -318,8 +397,8 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
   const connectMeta = async () => {
     setBusy("connectMeta"); setError(""); setMsg("");
     try {
-      const r = await api(`/ads/oauth/meta/start?returnTo=${encodeURIComponent("/ads/configuration")}`);
-      if (r?.url) { window.location.href = r.url as string; return; }
+      const r = await api<OAuthStartResponse>(`/ads/oauth/meta/start?returnTo=${encodeURIComponent("/ads/configuration")}`);
+      if (r?.url) { window.location.href = r.url; return; }
       setError("Could not start Meta sign-in. Please try again.");
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(""); }
@@ -328,7 +407,7 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
   const loadGa4Properties = async () => {
     setBusy("ga4props"); setError("");
     try {
-      const r = await api("/ads/google/ga4/properties?includeStreams=true");
+      const r = await api<Ga4PropertiesResponse>("/ads/google/ga4/properties?includeStreams=true");
       setGa4Props(r);
       if (!r?.accounts?.length) setMsg("No Google Analytics properties were found for this Google account. Check account access or use Advanced/manual setup.");
     } catch (e) { setError(errorMessage(e)); }
@@ -338,35 +417,38 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
   const selectGa4Property = async (propertyId: string, measurementId?: string, displayName?: string, accountDisplayName?: string) => {
     setBusy("selectga4"); setError(""); setMsg("");
     try {
-      const r = await api("/ads/google/ga4/select", { method: "POST", body: JSON.stringify({ propertyId, measurementId, displayName, accountDisplayName }) });
+      await api("/ads/google/ga4/select", { method: "POST", body: JSON.stringify({ propertyId, measurementId, displayName, accountDisplayName }) });
       setMsg("Google Analytics property saved. Run “Check read access” to confirm and load dashboard metrics.");
       setDirty(false);
       // refresh config from server
-      const cfg = await api("/ads/configuration");
-      const rec = (cfg.integrations || []).find((i: any) => i.provider === "ga4");
-      if (rec) { onSaved(rec); setConfig((c) => ({ ...c, propertyId: rec.config?.propertyId || propertyId, measurementId: rec.config?.measurementId || measurementId || "" })); }
+      const cfg = await api<AdsConfigResponse>("/ads/configuration");
+      const rec = (cfg.integrations ?? []).find((i) => i.provider === "ga4");
+      const recPropertyId = typeof rec?.config?.propertyId === "string" ? rec.config.propertyId : propertyId;
+      const recMeasurementId = typeof rec?.config?.measurementId === "string" ? rec.config.measurementId : (measurementId || "");
+      if (rec) { onSaved(rec); setConfig((c) => ({ ...c, propertyId: recPropertyId, measurementId: recMeasurementId })); }
       else { setConfig((c) => ({ ...c, propertyId, measurementId: measurementId || c.measurementId || "" })); }
       setGa4Props(null);
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(""); }
   };
 
-  const loadScSites = async () => {
+  const loadScSites = useCallback(async () => {
     setBusy("scsites"); setError("");
-    try { const r = await api("/ads/google/search-console/sites"); setScSites(r); if (!r?.sites?.length) setMsg("No Search Console sites were found for this Google account."); }
+    try { const r = await api<ScSitesResponse>("/ads/google/search-console/sites"); setScSites(r); if (!r?.sites?.length) setMsg("No Search Console sites were found for this Google account."); }
     catch (e) { setError(errorMessage(e)); }
     finally { setBusy(""); }
-  };
+  }, []);
 
   const selectScSite = async (siteUrl: string) => {
     setBusy("selectsc"); setError(""); setMsg("");
     try {
-      const r = await api("/ads/google/search-console/select", { method: "POST", body: JSON.stringify({ siteUrl }) });
+      await api("/ads/google/search-console/select", { method: "POST", body: JSON.stringify({ siteUrl }) });
       setMsg("Search Console site saved. Run “Check read access” to confirm.");
       setDirty(false);
-      const cfg = await api("/ads/configuration");
-      const rec = (cfg.integrations || []).find((i: any) => i.provider === "search_console");
-      if (rec) { onSaved(rec); setConfig((c) => ({ ...c, siteUrl: rec.config?.siteUrl || siteUrl })); }
+      const cfg = await api<AdsConfigResponse>("/ads/configuration");
+      const rec = (cfg.integrations ?? []).find((i) => i.provider === "search_console");
+      const recSiteUrl = typeof rec?.config?.siteUrl === "string" ? rec.config.siteUrl : siteUrl;
+      if (rec) { onSaved(rec); setConfig((c) => ({ ...c, siteUrl: recSiteUrl })); }
       setScSites(null);
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(""); }
@@ -375,34 +457,34 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
   const test = async () => {
     setBusy("preview"); setError(""); setPreview(null);
     try {
-      const body: any = { sourceEvent: event.sourceEvent, eventId: event.eventId, occurredAt: new Date().toISOString(), consentGranted: event.consentGranted };
+      const body: { sourceEvent: string; eventId: string; occurredAt: string; consentGranted: boolean; value?: number; currency?: string } = { sourceEvent: event.sourceEvent, eventId: event.eventId, occurredAt: new Date().toISOString(), consentGranted: event.consentGranted };
       if (event.value !== "") body.value = Number(event.value);
       if (cleanText(event.currency)) body.currency = cleanText(event.currency).toUpperCase();
-      const r = await api(`/ads/configuration/${provider}/conversions/preview`, { method: "POST", body: JSON.stringify(body) });
+      const r = await api<PreviewResponse>(`/ads/configuration/${provider}/conversions/preview`, { method: "POST", body: JSON.stringify(body) });
       setPreview(r);
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(""); }
   };
 
-  const loadMetaAccounts = async (after?: string) => {
+  const loadMetaAccounts = useCallback(async (after?: string) => {
     setBusy("metaAccounts"); setError("");
     try {
-      const r = await api(`/ads/meta/accounts${after ? `?after=${encodeURIComponent(after)}` : ""}`);
-      setMetaAccounts(previous => ({ accounts: after ? [...(previous?.accounts || []), ...r.accounts].filter((a, i, all) => all.findIndex(b => b.adAccountId === a.adAccountId) === i) : r.accounts, nextCursor: r.nextCursor }));
+      const r = await api<MetaAccountsResponse>(`/ads/meta/accounts${after ? `?after=${encodeURIComponent(after)}` : ""}`);
+      setMetaAccounts(previous => ({ accounts: after ? [...(previous?.accounts ?? []), ...r.accounts].filter((a, i, all) => all.findIndex(b => b.adAccountId === a.adAccountId) === i) : r.accounts, nextCursor: r.nextCursor }));
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(""); }
-  };
+  }, []);
 
   const selectMetaAccount = async (adAccountId: string) => {
     setBusy("selectMeta"); setError(""); setMsg("");
     try {
       await api("/ads/meta/select", { method: "POST", body: JSON.stringify({ adAccountId }) });
-      const cfg = await api("/ads/configuration");
-      const rec = cfg.integrations.find((i: Integration) => i.provider === "meta_ads");
+      const cfg = await api<AdsConfigResponse>("/ads/configuration");
+      const rec = (cfg.integrations ?? []).find((i) => i.provider === "meta_ads");
       if (rec) onSaved(rec);
       setConfig(c => ({ ...c, adAccountId })); setDirty(false);
       setMsg("Ad account selected. Checking read access…");
-      const result = await api("/ads/configuration/meta_ads/verify", { method: "POST", body: "{}", signal: AbortSignal.timeout(90000) });
+      const result = await api<VerifyResponse>("/ads/configuration/meta_ads/verify", { method: "POST", body: "{}", signal: AbortSignal.timeout(90000) });
       onSaved(result.integration);
       setMsg(result.integration.verification?.ok ? "Connected. Your read-only Meta Ads reporting is ready in Analysis." : "Account selected, but read access could not be confirmed. Try Check read access again.");
     } catch (e) { setMsg(""); setError(errorMessage(e)); }
@@ -412,14 +494,12 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
   useEffect(() => {
     if (provider === "meta_ads" && record?.hasSecrets?.accessToken) void loadMetaAccounts();
     // Discover accessible accounts after OAuth; no account ID copy/paste required.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [provider, record?.hasSecrets?.accessToken]);
+  }, [provider, record?.hasSecrets?.accessToken, loadMetaAccounts]);
 
   useEffect(() => {
     if (provider === "search_console" && (record?.hasSecrets?.refreshToken || record?.hasSecrets?.accessToken)) void loadScSites();
     // Discover sites after Google sign-in without requiring manual URL entry.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [provider, record?.hasSecrets?.refreshToken, record?.hasSecrets?.accessToken]);
+  }, [provider, record?.hasSecrets?.refreshToken, record?.hasSecrets?.accessToken, loadScSites]);
 
   const hasReadAccess = (provider === "ga4" || provider === "search_console" || provider === "meta_ads") && (record?.hasSecrets?.refreshToken || record?.hasSecrets?.accessToken);
   const helperNeededHint = provider === "ga4"
@@ -502,10 +582,10 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
             {ga4Props?.accounts && (
               <div className="space-y-3 border-t border-teal-200 pt-3">
                 <p className="text-sm font-medium text-slate-900">Select a Google Analytics property</p>
-                {ga4Props.accounts.map((a: any) => (
+                {ga4Props.accounts.map((a) => (
                   <div key={a.accountId || a.displayName} className="space-y-2">
                     <p className="text-xs uppercase tracking-wide text-slate-500">{a.displayName || "Google Analytics account"}</p>
-                    {a.properties?.map((p: any) => (
+                    {(a.properties ?? []).map((p) => (
                       <div key={p.propertyId} className="rounded-lg border bg-white p-3 text-sm flex flex-col md:flex-row md:items-center md:justify-between gap-2">
                         <div><div className="font-medium">{p.displayName || `Property ${p.propertyId}`}</div><div className="text-xs text-slate-500">Property {p.propertyId}{p.measurementId ? ` • ${p.measurementId}` : ""}{p.propertyType ? ` • ${p.propertyType}` : ""}</div></div>
                         <button type="button" className="btn-secondary text-xs" disabled={!!busy} onClick={() => selectGa4Property(p.propertyId, p.measurementId || undefined, p.displayName, a.displayName)}>{busy === "selectga4" ? "Saving…" : "Use this property"}</button>
@@ -536,7 +616,7 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
             {scSites?.sites && (
               <div className="space-y-2 border-t border-sky-200 pt-3">
                 <p className="text-sm font-medium text-slate-900">Select a Search Console site</p>
-                {scSites.sites.map((s: any) => (
+                {scSites.sites.map((s) => (
                   <div key={s.siteUrl} className="rounded-lg border bg-white p-3 text-sm flex flex-col md:flex-row md:items-center md:justify-between gap-2">
                     <div><div className="font-medium break-all">{s.siteUrl}</div><div className="text-xs text-slate-500">{s.permissionLevel || "Access"}</div></div>
                     <button type="button" className="btn-secondary text-xs" disabled={!!busy} onClick={() => selectScSite(s.siteUrl)}>{busy === "selectsc" ? "Saving…" : "Use this site"}</button>
@@ -589,7 +669,7 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
       {["ga4", "google_ads", "meta_ads"].includes(provider) && (
         <section className="card p-5 space-y-4">
           <StepHeader n={3} title="Choose what to track" subtitle="Tell NEXUS which results matter. We’ve suggested common choices — you can change them anytime." />
-          <MappingFields provider={provider as any} mapping={mapping} setMapping={(next) => { setMapping(next); markDirty(); }} busy={!!busy} />
+          <MappingFields provider={provider as "ga4" | "google_ads" | "meta_ads"} mapping={mapping} setMapping={(next) => { setMapping(next); markDirty(); }} busy={!!busy} />
           <p className="text-xs text-slate-500">This saves your choices only. It does not send events or change your Google/Meta setup.</p>
         </section>
       )}
@@ -649,7 +729,7 @@ function Field({ id, label, hint, value, onChange, placeholder, busy, type = "te
   );
 }
 
-function Help({ title, children }: { title: string; children: any }) {
+function Help({ title, children }: { title: string; children: ReactNode }) {
   return (
     <details className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm">
       <summary className="cursor-pointer font-medium text-teal-800">{title}</summary>
@@ -819,7 +899,7 @@ function HelperSection({ provider, config, setCfg, secrets, setSec, clearSecrets
   );
 }
 
-function MappingFields({ provider, mapping, setMapping, busy }: { provider: Provider; mapping: Record<string, string>; setMapping: (m: Record<string, string>) => void; busy: boolean }) {
+function MappingFields({ provider, mapping, setMapping, busy }: { provider: "ga4" | "google_ads" | "meta_ads"; mapping: Record<string, string>; setMapping: (m: Record<string, string>) => void; busy: boolean }) {
   const rows = [
     { key: "lead_created", label: "When someone becomes a new lead/customer", help: provider === "google_ads" ? "Enter the conversion action number from Google Ads (not AW-...)." : provider === "ga4" ? "Suggested: generate_lead" : "Choose the closest Meta result" },
     { key: "qualified", label: "When a lead becomes qualified", help: provider === "google_ads" ? "Conversion action number (optional)" : provider === "ga4" ? "Suggested: qualify_lead (optional)" : "Optional" },
@@ -874,5 +954,13 @@ function VerificationResult({ verification, friendly }: { verification: { ok: bo
         </ul>
       )}
     </section>
+  );
+}
+
+export default function MarketingConfigurationPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-slate-500">Loading…</div>}>
+      <MarketingConfigurationContent />
+    </Suspense>
   );
 }

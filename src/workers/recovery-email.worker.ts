@@ -1,5 +1,5 @@
 import { env } from "../config/env.js";
-import { drainRecoveryEmailQueue } from "../modules/auth/recovery-email.service.js";
+import { drainRecoveryEmailQueue, drainEmailChangeQueue } from "../modules/auth/recovery-email.service.js";
 
 export function startRecoveryEmailWorker(): () => Promise<void> {
   let active: Promise<void> | undefined;
@@ -10,6 +10,7 @@ export function startRecoveryEmailWorker(): () => Promise<void> {
     running = true;
     try {
       await drainRecoveryEmailQueue();
+      await drainEmailChangeQueue();
     } catch {
       console.error("[recovery-email] queue drain failed");
     } finally { running = false; }

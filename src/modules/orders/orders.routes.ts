@@ -15,7 +15,8 @@ export async function orderRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/orders", { preHandler: [requirePermission("inventory:manage")] }, async (request, reply) => {
     const input = createOrderSchema.parse(request.body);
-    const order = await service.createOrder(request.orgId!, request.authUser!.id, input);
+    const key = request.headers["idempotency-key"];
+    const order = await service.createOrder(request.orgId!, request.authUser!.id, input, typeof key === "string" ? key : undefined);
     return reply.code(201).send({ order });
   });
 

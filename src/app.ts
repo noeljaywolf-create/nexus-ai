@@ -32,10 +32,16 @@ export function buildApp(): FastifyInstance {
 
   app.log.info({ trustProxy }, "reverse-proxy trust configured");
 
+  const configuredOrigins = new Set(
+    [env.APP_PUBLIC_URL, ...env.CORS_ALLOWED_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean)]
+      .map((s) => { try { return new URL(s).origin; } catch { return ""; } })
+      .filter(Boolean),
+  );
   void app.register(cors, {
     origin: (origin, cb) => {
       if (!origin) return cb(null, true);
       if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return cb(null, true);
+      if (configuredOrigins.has(origin)) return cb(null, true);
       return cb(null, false);
     },
     credentials: true,

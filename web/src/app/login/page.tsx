@@ -1,10 +1,11 @@
 "use client";
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth";
+import { api } from "@/lib/api";
 
-export default function LoginPage() {
+function LoginForm() {
   const { login } = useAuth();
   const router = useRouter();
   const search = useSearchParams();
@@ -16,9 +17,12 @@ export default function LoginPage() {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
 
   useEffect(() => {
     if (search.get("expired") === "1") setInfo("Your session expired. Please sign in again.");
+    const oauthError = search.get("error");
+    if (oauthError) setErr(oauthError);
   }, [search]);
 
   const validate = () => {
@@ -32,6 +36,17 @@ export default function LoginPage() {
   const inputClass = (name: string, extra = "") => {
     const bad = (touched[name] || err) && fieldErrors[name];
     return `input ${bad ? "border-red-500 bg-red-50 focus:ring-red-200" : ""} ${extra}`.trim();
+  };
+
+  const continueWithGoogle = async () => {
+    setErr(null); setGoogleLoading(true);
+    try {
+      const { url } = await api<{ url: string }>("/auth/google/start", { auth: false, org: false });
+      window.location.href = url;
+    } catch (ex: unknown) {
+      setErr(ex instanceof Error ? ex.message : "Could not start Google sign-in.");
+      setGoogleLoading(false);
+    }
   };
 
   const onSubmit = async (e: React.FormEvent) => {
@@ -48,8 +63,9 @@ export default function LoginPage() {
     try {
       await login(email.trim(), password);
       router.push("/dashboard");
-    } catch (ex: any) {
-      const data = ex?.data;
+    } catch (ex: unknown) {
+      const errObj = ex as { message?: string; data?: { error?: string; details?: Array<{ field?: string; message?: string }> } };
+      const data = errObj?.data;
       const details = Array.isArray(data?.details) ? data.details : [];
       if (details.length) {
         const fe: Record<string, string> = {};
@@ -58,7 +74,7 @@ export default function LoginPage() {
         setTouched({ email: true, password: true });
         setErr(data?.error || "Please fix the highlighted fields.");
       } else {
-        setErr(ex?.message || "Unable to sign in. Check your credentials and try again.");
+        setErr(errObj?.message || "Unable to sign in. Check your credentials and try again.");
       }
     } finally {
       setLoading(false);
@@ -82,6 +98,8 @@ export default function LoginPage() {
       <div className="flex items-center justify-center p-6 sm:p-10">
         <div className="w-full max-w-md card p-8">
           <div className="mb-6"><h1 className="text-2xl font-semibold">Sign in</h1><p className="text-sm text-slate-500 mt-1">Access your NEXUS AI workspace</p></div>
+          <button type="button" className="btn-secondary w-full mb-4" onClick={continueWithGoogle} disabled={loading || googleLoading}>{googleLoading ? "Redirecting…" : "Continue with Google"}</button>
+          <div className="relative mb-4"><div className="absolute inset-0 flex items-center"><div className="w-full border-t border-slate-200" /></div><div className="relative flex justify-center text-xs uppercase"><span className="bg-white px-2 text-slate-500">Or sign in with email</span></div></div>
           <form className="space-y-4" onSubmit={onSubmit} noValidate>
             <div>
               <label className="label" htmlFor="email">Email</label>
@@ -98,7 +116,10 @@ export default function LoginPage() {
               {touched.email && fieldErrors.email && <p className="mt-1 text-sm text-red-600">{fieldErrors.email}</p>}
             </div>
             <div>
-              <label className="label" htmlFor="password">Password</label>
+              <div className="flex items-center justify-between">
+                <label className="label mb-0" htmlFor="password">Password</label>
+                <Link href="/forgot-password" className="text-sm text-teal-700 font-medium hover:underline">Forgot password?</Link>
+              </div>
               <div className="relative">
                 <input
                   id="password"
@@ -129,5 +150,13 @@ export default function LoginPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen flex items-center justify-center p-6 text-slate-500">Loading…</div>}>
+      <LoginForm />
+    </Suspense>
   );
 }

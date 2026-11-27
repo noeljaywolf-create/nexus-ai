@@ -331,7 +331,7 @@ export async function replyToConversation(
         [organizationId, actor, key],
       );
       if (existing.rows[0]) {
-        if (existing.rows[0].idempotency_fingerprint !== fingerprint) {
+        if (existing.rows[0].conversation_id !== conversationId || existing.rows[0].idempotency_fingerprint !== fingerprint) {
           throw conflict("Idempotency key has already been used for a different request");
         }
         return { message: toMessageDto(existing.rows[0] as Record<string, unknown>), replayed: true };
@@ -483,6 +483,8 @@ export async function resumeConversation(
 ): Promise<ConversationDto> {
   return withTenantTransaction(organizationId, userId, async (client) => {
     await lockConversation(client, conversationId);
+    const target = await loadTarget(client, conversationId);
+    if (target.opt_out || target.consent_status === "opted_out") throw forbidden("Contact has opted out; automation cannot resume");
     const { rows } = await client.query(
       `UPDATE conversations
        SET status = 'open', automation_paused = false, automation_revision = automation_revision + 1,
@@ -516,9 +518,11 @@ export async function closeConversation(
   conversationId: string,
 ): Promise<ConversationDto> {
   return withTenantTransaction(organizationId, userId, async (client) => {
+    await lockConversation(client, conversationId);
+    await cancelUnsent(client, { conversationId }, true, "CONVERSATION_CLOSED");
     const { rows } = await client.query(
       `UPDATE conversations
-       SET status = 'closed', updated_at = now()
+       SET status = 'closed', automation_paused = true, automation_revision = automation_revision + 1, updated_at = now()
        WHERE id = $1
        RETURNING id`,
       [conversationId],
@@ -619,6 +623,10 @@ export async function updateConversation(
   return withTenantTransaction(organizationId, userId, async (client) => {
     const existing = await client.query("SELECT id FROM conversations WHERE id = $1", [conversationId]);
     if (!existing.rows[0]) throw notFound("Conversation not found");
+    if (input.assignedUserId) {
+      const member = await client.query("SELECT user_id FROM memberships WHERE organization_id=$1 AND user_id=$2", [organizationId, input.assignedUserId]);
+      if (!member.rows[0]) throw badRequest("Assigned user must belong to this organization");
+    }
     const sets = ["updated_at = now()"]; const params: unknown[] = [conversationId];
     if (input.tags !== undefined) { params.push(input.tags); sets.push(`tags = $${params.length}::text[]`); }
     if (input.notes !== undefined) { params.push(input.notes); sets.push(`notes = $${params.length}`); }

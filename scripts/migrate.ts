@@ -48,7 +48,9 @@ async function migrate(): Promise<void> {
         continue;
       }
 
-      const sql = await readFile(path.join(dir, file), "utf8");
+      // Windows editors may prefix SQL with a UTF-8 BOM, which PostgreSQL
+      // treats as a token rather than SQL whitespace.
+      const sql = (await readFile(path.join(dir, file), "utf8")).replace(/^\uFEFF/, "");
       console.log(`apply ${id} ...`);
       try {
         await client.query("BEGIN");

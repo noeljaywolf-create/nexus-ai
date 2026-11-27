@@ -19,8 +19,8 @@ function publicRow(provider:MarketingProvider,row:any) {
   } as const;
   const cap = capabilities[provider];
   return {provider,config:row?.config??{},hasSecrets:Object.fromEntries(secretNames[provider].map(k=>[k,Boolean(secrets[k])])),
-    status:!row?'not_configured':row.verified_at?'read_access_verified':row.verification?'check_failed':'saved_unverified',
-    verifiedAt:row?.verified_at?.toISOString()??null,lastCheckedAt:row?.last_checked_at?.toISOString()??null,
+    status:!row?'not_configured':provider==='bigquery'?'configured_scaffold':row.verified_at?'read_access_verified':row.verification?'check_failed':'saved_unverified',
+    verifiedAt:provider==='bigquery'?null:row?.verified_at?.toISOString()??null,lastCheckedAt:row?.last_checked_at?.toISOString()??null,
     verification:row?.verification??null,revision:row?.revision??0,
     liveSync:cap.liveSync,liveConversions:cap.liveConversions,liveAdPublishing:cap.liveAdPublishing,
     capabilities:cap};

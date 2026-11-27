@@ -63,7 +63,7 @@ Google Ads reporting, BigQuery queries, and non-WhatsApp outbound adapters remai
 - **`tsx` and Node assertions:** executable regression scripts, with mocked provider responses for isolated integration logic.
 - **Database integration scripts:** tenancy, auth/session races, delivery recovery, human handoff, consent, and approval boundaries.
 
-The CI workflow runs the API build, frontend typecheck, and isolated mocked checks. Full frontend lint has existing typing/unused-variable debt and is not a passing CI gate yet; the rules remain enabled. CI does not prove live provider eligibility, public OAuth approval, or production delivery.
+The CI workflow runs the API build, frontend typecheck, isolated mocked checks, and three HTTP/PostgreSQL workflow suites against disposable databases with restricted runtime roles. Full frontend lint has existing typing/unused-variable debt and is not a passing CI gate yet; the rules remain enabled. CI does not prove live provider eligibility, public OAuth approval, or production delivery.
 
 ## What is intentionally not in the stack
 

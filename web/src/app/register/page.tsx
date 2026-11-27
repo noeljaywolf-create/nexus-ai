@@ -3,6 +3,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth";
+import { api } from "@/lib/api";
 
 type Form = { organizationName: string; fullName: string; email: string; password: string };
 
@@ -15,6 +16,18 @@ export default function RegisterPage() {
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<keyof Form, string>>>({});
   const [touched, setTouched] = useState<Partial<Record<keyof Form, boolean>>>({});
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
+
+  const continueWithGoogle = async () => {
+    setErr(null); setGoogleLoading(true);
+    try {
+      const { url } = await api<{ url: string }>("/auth/google/start", { auth: false, org: false });
+      window.location.href = url;
+    } catch (ex: unknown) {
+      setErr(ex instanceof Error ? ex.message : "Could not start Google sign-in.");
+      setGoogleLoading(false);
+    }
+  };
 
   const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement>) => {
     const v = e.target.value;
@@ -64,8 +77,9 @@ export default function RegisterPage() {
         password: form.password,
       });
       router.push("/dashboard");
-    } catch (ex: any) {
-      const data = ex?.data;
+    } catch (ex: unknown) {
+      const errObj = ex as { message?: string; data?: { error?: string; details?: Array<{ field?: string; message?: string }> } };
+      const data = errObj?.data;
       const details = Array.isArray(data?.details) ? data.details : [];
       if (details.length) {
         const fe: Partial<Record<keyof Form, string>> = {};
@@ -74,7 +88,7 @@ export default function RegisterPage() {
         setTouched({ organizationName: true, fullName: true, email: true, password: true });
         setErr(data?.error || "Please fix the highlighted fields.");
       } else {
-        const msg = ex?.message || "Registration failed. Please try again.";
+        const msg = errObj?.message || "Registration failed. Please try again.";
         setErr(msg);
         if (/email/i.test(msg)) setFieldErrors(fe => ({ ...fe, email: msg }));
       }
@@ -87,6 +101,8 @@ export default function RegisterPage() {
     <div className="min-h-screen flex items-center justify-center p-6 sm:p-10">
       <div className="w-full max-w-lg card p-8">
         <div className="mb-6"><div className="text-sm font-medium text-teal-700 mb-2">NEXUS AI</div><h1 className="text-2xl font-semibold">Create your workspace</h1><p className="text-sm text-slate-500 mt-1">Set up your organization and owner account</p></div>
+        <button type="button" className="btn-secondary w-full mb-4" onClick={continueWithGoogle} disabled={loading || googleLoading}>{googleLoading ? "Redirecting…" : "Continue with Google"}</button>
+        <div className="relative mb-4"><div className="absolute inset-0 flex items-center"><div className="w-full border-t border-slate-200" /></div><div className="relative flex justify-center text-xs uppercase"><span className="bg-white px-2 text-slate-500">Or create with email</span></div></div>
         <form className="grid sm:grid-cols-2 gap-4" onSubmit={onSubmit} noValidate>
           <div className="sm:col-span-2">
             <label className="label" htmlFor="organizationName">Organization name</label>

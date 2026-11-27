@@ -37,6 +37,11 @@ try {
   const accountResponse = await app.inject({ method: "POST", url: "/api/v1/whatsapp/accounts", headers,
     payload: { phoneNumberId: phone, accessToken: "outbound-test-secret" } });
   const accountId = accountResponse.json().account.id as string;
+  // This fixture tests one manually queued message. Disable default AI replies
+  // so the inbound setup message cannot add an unrelated second outbound job.
+  const aiSetup = await app.inject({ method: "PUT", url: "/api/v1/ai/config", headers,
+    payload: { enabled: false, autoReply: false, provider: "fallback" } });
+  assert.equal(aiSetup.statusCode, 200, aiSetup.body);
   await processWebhookPayload({ entry: [{ changes: [{ value: {
     metadata: { phone_number_id: phone }, messages: [{ id: `in-${stamp}`, from: "15550007777",
       type: "text", text: { body: "Hello" }, timestamp: String(Math.floor(Date.now() / 1000)) }],
