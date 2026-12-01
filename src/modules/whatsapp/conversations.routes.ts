@@ -70,10 +70,7 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
     { preHandler: [requirePermission("conversation:read"), requirePermission("inventory:read")] },
     async (request, reply) => {
       const { id } = request.params as { id: string };
-      const { listOrders } = await import("../orders/orders.service.js");
-      const { listOrdersQuerySchema } = await import("../orders/orders.schemas.js");
-      await conversationsService.getConversation(request.orgId as string, request.authUser!.id, id, { limit: 1 });
-      const result = await listOrders(request.orgId as string, request.authUser!.id, listOrdersQuerySchema.parse({ conversationId: id, limit: 50, offset: 0 }));
+      const result = await conversationsService.listConversationOrders(request.orgId as string, request.authUser!.id, id);
       return reply.send(result);
     },
   );

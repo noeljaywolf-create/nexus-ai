@@ -6,13 +6,14 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 
 export default function ConfirmEmailPage() {
-  const { clearLocalAuth } = useAuth();
+  const { logout } = useAuth();
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
     const value = new URLSearchParams(window.location.hash.slice(1)).get("token") ?? "";
+    if (!value) return;
     setToken(value);
     window.history.replaceState(null, "", "/confirm-email");
   }, []);
@@ -20,7 +21,7 @@ export default function ConfirmEmailPage() {
     setError(""); setBusy(true);
     try {
       await api("/auth/email-change/confirm", { method: "POST", auth: false, org: false, body: JSON.stringify({ token }) });
-      clearLocalAuth();
+      await logout();
       setToken("");
       setMessage("Your email has changed. All devices were signed out. Sign in with your new email address.");
     } catch (e) { setError(e instanceof Error ? e.message : "Could not confirm this link. Request a new one from Account settings."); }

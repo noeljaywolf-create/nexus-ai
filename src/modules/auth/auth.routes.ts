@@ -18,6 +18,9 @@ import {
 } from "./auth.schemas.js";
 import * as authService from "./auth.service.js";
 import * as googleAuth from "./google.service.js";
+import { browserOnly, clearBrowserSession, clearGoogleStateCookie, GOOGLE_STATE_COOKIE, readBrowserCookie, REFRESH_COOKIE, setBrowserSession, setGoogleStateCookie } from "./browser-session.js";
+import { badRequest } from "../../errors.js";
+import { verifyAccessToken } from "../../utils/jwt.js";
 
 function validationReply(
   reply: import("fastify").FastifyReply,
@@ -36,6 +39,52 @@ function validationReply(
 const authRateLimit = rateLimit({ max: 20, windowMs: 60_000 });
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
+  const browserCredentials = { preHandler: [browserOnly, authRateLimit] };
+  app.post("/auth/browser/register", browserCredentials, async (request, reply) => {
+    const result = await authService.register(registerSchema.parse(request.body), auditContext(request));
+    setBrowserSession(reply, result);
+    return reply.code(201).send({ user: result.user, memberships: result.memberships });
+  });
+
+  app.post("/auth/browser/login", browserCredentials, async (request, reply) => {
+    const result = await authService.login(loginSchema.parse(request.body), auditContext(request));
+    setBrowserSession(reply, result);
+    return reply.send({ user: result.user, memberships: result.memberships });
+  });
+
+  app.post("/auth/browser/google/exchange", browserCredentials, async (request, reply) => {
+    const { code } = z.object({ code: z.string().min(10).max(20000) }).parse(request.body ?? {});
+    const result = await googleAuth.exchangeGoogleHandoff(code, "browser");
+    setBrowserSession(reply, result);
+    return reply.send({ user: result.user, memberships: result.memberships });
+  });
+
+  app.post("/auth/browser/refresh", browserCredentials, async (request, reply) => {
+    if (request.body && Object.keys(request.body).length) throw badRequest("Browser refresh accepts cookies only");
+    const token = readBrowserCookie(request, REFRESH_COOKIE);
+    if (!token) return reply.code(401).send({ error: "Missing refresh cookie" });
+    const result = await authService.refresh({ refreshToken: token });
+    const me = await authService.getMe(verifyAccessToken(result.accessToken).id);
+    setBrowserSession(reply, result);
+    return reply.send({ user: { id: me.id, fullName: me.fullName, email: me.email }, memberships: me.memberships });
+  });
+
+  app.post("/auth/browser/logout", browserCredentials, async (request, reply) => {
+    if (request.body && Object.keys(request.body).length) throw badRequest("Browser logout accepts cookies only");
+    const token = readBrowserCookie(request, REFRESH_COOKIE);
+    if (token) await authService.logout({ refreshToken: token }, auditContext(request));
+    clearBrowserSession(reply);
+    return reply.send({ ok: true });
+  });
+
+  app.get("/auth/browser/me", { preHandler: [
+    (request, reply, done) => { reply.header("Cache-Control", "no-store"); done(); },
+    requireAuth,
+  ] }, async (request, reply) => {
+    const me = await authService.getMe(request.authUser!.id);
+    return reply.send({ user: { id: me.id, fullName: me.fullName, email: me.email }, memberships: me.memberships });
+  });
+
   app.post(
     "/auth/register",
     { preHandler: [authRateLimit] },
@@ -136,6 +185,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     "/auth/me",
     { preHandler: [requireAuth] },
     async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
       const user = request.authUser;
       if (!user) return reply.code(401).send({ error: "Unauthorized" });
       const me = await authService.getMe(user.id);
@@ -160,20 +210,32 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/auth/google/start", { preHandler: [authRateLimit] }, async (request, reply) => {
-    const query = z.object({ returnTo: z.string().optional() }).parse(request.query ?? {});
+    const query = z.object({ returnTo: z.string().optional(), transport: z.enum(["browser", "api"]).optional() }).parse(request.query ?? {});
     const redirectUri = googleAuth.googleAuthRedirectUri(request.headers.host, request.protocol);
-    const url = googleAuth.buildGoogleLoginUrl({ redirectUri, ...(query.returnTo ? { returnTo: query.returnTo } : {}) });
+    if (query.transport !== "api") googleAuth.assertGoogleBrowserCallbackOrigin(redirectUri);
+    const { url, browserNonce } = googleAuth.buildGoogleLoginUrl({ redirectUri, ...(query.returnTo ? { returnTo: query.returnTo } : {}), transport: query.transport ?? "browser" });
+    if (browserNonce) setGoogleStateCookie(reply, browserNonce);
+    reply.header("Cache-Control", "no-store");
     return reply.send({ url });
   });
 
   app.get("/auth/google/callback", async (request, reply) => {
     const query = z.object({ code: z.string().optional(), state: z.string().optional(), error: z.string().optional() }).parse(request.query ?? {});
     const appBase = env.APP_PUBLIC_URL.replace(/\/$/, "");
+    reply.header("Cache-Control", "no-store");
+    let browserNonce: string | undefined;
+    try { browserNonce = readBrowserCookie(request, GOOGLE_STATE_COOKIE); }
+    catch { /* malformed or duplicate nonce cookies must fail validation */ }
+    if (request.headers.cookie?.split(";").some((part) => part.trim().startsWith(`${GOOGLE_STATE_COOKIE}=`))) {
+      clearGoogleStateCookie(reply);
+    }
     if (query.error || !query.code || !query.state) {
       return reply.redirect(`${appBase}/login?error=${encodeURIComponent("Google sign-in was cancelled or failed. Please try again.")}`);
     }
     try {
+      const transport = googleAuth.validateGoogleCallbackState(query.state, browserNonce);
       const redirectUri = googleAuth.googleAuthRedirectUri(request.headers.host, request.protocol);
+      if (transport === "browser") googleAuth.assertGoogleBrowserCallbackOrigin(redirectUri);
       const { handoff, returnTo } = await googleAuth.completeGoogleLogin({ code: query.code, state: query.state, redirectUri }, auditContext(request));
       return reply.redirect(`${appBase}/auth/google/callback#handoff=${encodeURIComponent(handoff)}&returnTo=${encodeURIComponent(returnTo)}`);
     } catch (error) {
@@ -185,6 +247,6 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   app.post("/auth/google/exchange", { preHandler: [authRateLimit] }, async (request, reply) => {
     const { code } = z.object({ code: z.string().min(10).max(20000) }).parse(request.body ?? {});
     reply.header("Cache-Control", "no-store");
-    return reply.send(googleAuth.exchangeGoogleHandoff(code));
+    return reply.send(await googleAuth.exchangeGoogleHandoff(code, "api"));
   });
 }

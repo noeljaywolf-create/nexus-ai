@@ -13,6 +13,7 @@ import { generateAssist, type AgentAssist } from "../ai/assist.js";
 import { getInventoryPromptContext } from "../inventory/inventory.service.js";
 import { getActiveLearnedKnowledgeContext } from "../learning/learning.service.js";
 import { whatsappDeliveryFailure, whatsappSendFailure } from './whatsapp.delivery-errors.js';
+import { agentIdForConversationAccess, assertConversationAccess } from "./conversation-authorization.js";
 
 export interface ConversationDto {
   id: string;
@@ -152,6 +153,11 @@ export async function listConversations(
   return withTenantTransaction(organizationId, userId, async (client) => {
     const params: unknown[] = [];
     const conditions: string[] = [];
+    const agentId = await agentIdForConversationAccess(client, organizationId, userId);
+    if (agentId) {
+      params.push(agentId);
+      conditions.push(`c.assigned_user_id = $${params.length}`);
+    }
     if (query.status) {
       params.push(query.status);
       conditions.push(`c.status = $${params.length}`);
@@ -191,6 +197,7 @@ export async function getConversation(
 ): Promise<ConversationDetail> {
   const options = typeof query === "number" ? { limit: Math.min(Math.max(query, 1), 500), cursor: undefined } : query;
   return withTenantTransaction(organizationId, userId, async (client) => {
+    await assertConversationAccess(client, organizationId, userId, conversationId);
     const { rows } = await client.query(
       `${CONVERSATION_SELECT} WHERE c.id = $1`,
       [conversationId],
@@ -287,6 +294,7 @@ export async function replyToConversation(
   const key = idempotencyKey?.trim() || undefined;
   return withTenantTransaction(organizationId, userId, async (client) => {
     await lockConversation(client, conversationId);
+    await assertConversationAccess(client, organizationId, userId, conversationId);
     const target = await loadTarget(client, conversationId);
     if (!target.wa_id) {
       throw badRequest("Contact has no WhatsApp id; cannot send a reply");
@@ -412,6 +420,7 @@ export async function getConversationMedia(
   mediaId: string,
 ): Promise<{ storagePath: string; mimeType: string | null }> {
   return withTenantTransaction(organizationId, userId, async (client) => {
+    await assertConversationAccess(client, organizationId, userId, conversationId);
     const { rows } = await client.query(
       `SELECT mm.storage_path, mm.mime_type FROM message_media mm
        JOIN messages m ON m.id = mm.message_id
@@ -419,6 +428,17 @@ export async function getConversationMedia(
     );
     if (!rows[0]?.storage_path) throw notFound("Media file is not available");
     return { storagePath: rows[0].storage_path as string, mimeType: rows[0].mime_type as string | null };
+  });
+}
+
+/** Keep the assignment share lock while the orders service runs its own tenant transaction. */
+export async function listConversationOrders(
+  organizationId: string, userId: string, conversationId: string,
+) {
+  return withTenantTransaction(organizationId, userId, async (client) => {
+    await assertConversationAccess(client, organizationId, userId, conversationId);
+    const { listOrders } = await import("../orders/orders.service.js");
+    return listOrders(organizationId, userId, { conversationId, limit: 50, offset: 0 });
   });
 }
 
@@ -430,6 +450,7 @@ export async function handoffConversation(
 ): Promise<ConversationDto> {
   return withTenantTransaction(organizationId, userId, async (client) => {
     await lockConversation(client, conversationId);
+    await assertConversationAccess(client, organizationId, userId, conversationId);
     await cancelUnsent(client, { conversationId }, true, "AI_PAUSED");
     const { rows } = await client.query(
       `UPDATE conversations
@@ -483,6 +504,7 @@ export async function resumeConversation(
 ): Promise<ConversationDto> {
   return withTenantTransaction(organizationId, userId, async (client) => {
     await lockConversation(client, conversationId);
+    await assertConversationAccess(client, organizationId, userId, conversationId);
     const target = await loadTarget(client, conversationId);
     if (target.opt_out || target.consent_status === "opted_out") throw forbidden("Contact has opted out; automation cannot resume");
     const { rows } = await client.query(
@@ -519,6 +541,7 @@ export async function closeConversation(
 ): Promise<ConversationDto> {
   return withTenantTransaction(organizationId, userId, async (client) => {
     await lockConversation(client, conversationId);
+    await assertConversationAccess(client, organizationId, userId, conversationId);
     await cancelUnsent(client, { conversationId }, true, "CONVERSATION_CLOSED");
     const { rows } = await client.query(
       `UPDATE conversations
@@ -555,6 +578,7 @@ export async function getConversationAssist(
   conversationId: string,
 ): Promise<{ assist: AgentAssist; conversation: ConversationDto }> {
   return withTenantTransaction(organizationId, userId, async (client) => {
+    await assertConversationAccess(client, organizationId, userId, conversationId);
     const { rows } = await client.query(
       `${CONVERSATION_SELECT} WHERE c.id = $1`,
       [conversationId],
@@ -621,8 +645,11 @@ export async function updateConversation(
   input: { tags?: string[] | undefined; notes?: string | null | undefined; assignedUserId?: string | null | undefined },
 ): Promise<ConversationDto> {
   return withTenantTransaction(organizationId, userId, async (client) => {
-    const existing = await client.query("SELECT id FROM conversations WHERE id = $1", [conversationId]);
-    if (!existing.rows[0]) throw notFound("Conversation not found");
+    await lockConversation(client, conversationId);
+    await assertConversationAccess(client, organizationId, userId, conversationId);
+    if (input.assignedUserId !== undefined && await agentIdForConversationAccess(client, organizationId, userId)) {
+      throw forbidden("Only managers and administrators can change conversation assignments");
+    }
     if (input.assignedUserId) {
       const member = await client.query("SELECT user_id FROM memberships WHERE organization_id=$1 AND user_id=$2", [organizationId, input.assignedUserId]);
       if (!member.rows[0]) throw badRequest("Assigned user must belong to this organization");
@@ -650,11 +677,12 @@ export async function sendAssistReply(
   // Safeguards: reuse normal reply pipeline (consent, service window, idempotency, account checks, queueing).
   const result = await replyToConversation(organizationId, userId, conversationId, text, undefined, idempotencyKey);
   await withTenantTransaction(organizationId, userId, async (client) => {
+    await assertConversationAccess(client, organizationId, userId, conversationId);
     if (snapshotId) {
       await client.query(
         `UPDATE conversation_assist_snapshots SET payload = payload || $3::jsonb
-         WHERE id = $1 AND organization_id = $2`,
-        [snapshotId, organizationId, JSON.stringify({ lastUsedAt: new Date().toISOString(), usedSuggestionIndex: suggestionIndex ?? null, usedMessageId: result.message.id })],
+          WHERE id = $1 AND organization_id = $2 AND conversation_id = $4 AND actor_user_id = $5`,
+        [snapshotId, organizationId, JSON.stringify({ lastUsedAt: new Date().toISOString(), usedSuggestionIndex: suggestionIndex ?? null, usedMessageId: result.message.id }), conversationId, userId],
       );
     }
     await recordAudit({ organizationId, actorUserId: userId, action: "conversation.assist_reply_queued", resourceType: "conversation", resourceId: conversationId, metadata: { messageId: result.message.id, suggestionIndex: suggestionIndex ?? null, snapshotId: snapshotId ?? null } }, client);
@@ -683,9 +711,7 @@ export async function listConversationAssistHistory(
   limit = 20,
 ): Promise<{ snapshots: AssistSnapshotDto[] }> {
   return withTenantTransaction(organizationId, userId, async (client) => {
-    // ensure conversation exists in tenant
-    const conv = await client.query("SELECT id FROM conversations WHERE id = $1", [conversationId]);
-    if (!conv.rows[0]) throw notFound("Conversation not found");
+    await assertConversationAccess(client, organizationId, userId, conversationId);
     const { rows } = await client.query(
       `SELECT id, conversation_id, provider, fallback, intent, confidence, summary, next_best_action, suggested_replies, payload, created_at
        FROM conversation_assist_snapshots WHERE conversation_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2`,

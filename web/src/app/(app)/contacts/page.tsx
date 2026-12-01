@@ -63,16 +63,16 @@ export default function ContactsPage() {
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
         <div><h1 className="text-2xl font-semibold">Contacts</h1><p className="text-sm text-slate-500 mt-1">Unified customer records across channels, consent, and journey.</p></div>
-        <div className="flex flex-wrap gap-2">
-          <input className="input w-64" placeholder="Search name, phone, email, WhatsApp..." value={q} onChange={e=>setQ(e.target.value)} />
+        <div className="flex min-w-0 flex-wrap gap-2">
+          <input aria-label="Search contacts" className="input w-full sm:w-64" placeholder="Search name, phone, email, WhatsApp..." value={q} onChange={e=>setQ(e.target.value)} />
           <button className="btn-secondary" onClick={load}>Search</button>
           <button className="btn-secondary" onClick={exportCsv} disabled={exporting}>{exporting ? "Exporting..." : "Export CSV"}</button>
         </div>
       </div>
       {msg && <div className="text-sm text-slate-600">{msg}</div>}
       <div className="card p-0 overflow-auto">
-        <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Name</th><th>Phone / WhatsApp</th><th>Email</th><th>Consent</th><th>Tags</th></tr></thead><tbody>
-          {(data.contacts||[]).map((c)=>(<tr key={c.id} className="border-t"><td className="p-3 font-medium">{c.name||"-"}</td><td>{c.phone||c.waId||"-"}</td><td>{c.email||"-"}</td><td><span className={`badge ${c.optOut||c.consentStatus==='opted_out'?'bg-rose-100 text-rose-700':c.consentStatus==='opted_in'?'bg-emerald-100 text-emerald-700':'bg-slate-100 text-slate-700'}`}>{c.consentStatus||'unknown'}</span></td><td className="text-slate-500">{(c.tags||[]).join(', ')||"-"}</td></tr>))}
+        <table className="mobile-records w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Name</th><th>Phone / WhatsApp</th><th>Email</th><th>Consent</th><th>Tags</th></tr></thead><tbody>
+          {(data.contacts||[]).map((c)=>(<tr key={c.id} className="border-t"><td className="p-3 font-medium">{c.name||"-"}</td><td data-label="Phone / WhatsApp">{c.phone||c.waId||"-"}</td><td data-label="Email">{c.email||"-"}</td><td data-label="Consent"><span className={`badge ${c.optOut||c.consentStatus==='opted_out'?'bg-rose-100 text-rose-700':c.consentStatus==='opted_in'?'bg-emerald-100 text-emerald-700':'bg-slate-100 text-slate-700'}`}>{c.consentStatus||'unknown'}</span></td><td data-label="Tags" className="text-slate-500">{(c.tags||[]).join(', ')||"-"}</td></tr>))}
           {(data.contacts||[]).length===0 && <tr><td colSpan={5} className="p-6 text-slate-500">No contacts found.</td></tr>}
         </tbody></table>
       </div>

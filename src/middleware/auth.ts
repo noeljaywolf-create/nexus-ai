@@ -2,6 +2,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { forbidden, unauthorized } from "../errors.js";
 import { verifyAccessToken } from "../utils/jwt.js";
 import { pool } from "../db.js";
+import { ACCESS_COOKIE, assertBrowserOrigin, readBrowserCookie } from "../modules/auth/browser-session.js";
 
 export interface AuthUser {
   id: string;
@@ -18,16 +19,20 @@ declare module "fastify" {
   }
 }
 
-/** Validates the Bearer JWT and attaches req.authUser. */
+/** Validates either a Bearer JWT or browser access cookie, never both. */
 export async function requireAuth(
   request: FastifyRequest,
   _reply: FastifyReply,
 ): Promise<void> {
   const header = request.headers.authorization;
-  if (!header || !header.startsWith("Bearer ")) {
-    throw unauthorized("Missing Bearer token");
+  const browserToken = readBrowserCookie(request, ACCESS_COOKIE);
+  if (header && browserToken) throw unauthorized("Conflicting credentials");
+  if (header && !header.startsWith("Bearer ")) throw unauthorized("Invalid Authorization header");
+  const token = header ? header.slice("Bearer ".length) : browserToken;
+  if (!token) throw unauthorized("Missing authentication token");
+  if (browserToken && !["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+    assertBrowserOrigin(request);
   }
-  const token = header.slice("Bearer ".length);
   let user: AuthUser;
   try {
     user = verifyAccessToken(token);

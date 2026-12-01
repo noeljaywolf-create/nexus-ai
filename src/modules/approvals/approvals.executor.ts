@@ -59,6 +59,12 @@ async function dispatchExecution(organizationId: string, userId: string, req: an
     return { kind: "learning", ...res };
   }
 
+  if (actionType === "quote.send" && resourceId) {
+    const { executeApprovedQuoteSend } = await import("../sales/quotes.service.js");
+    const res = await executeApprovedQuoteSend(organizationId, userId, resourceId, payload ?? {}, req.id);
+    return { kind: "quote", ...res };
+  }
+
   await withTenantTransaction(organizationId, userId, async (client) => {
     await recordAudit({ organizationId, actorUserId: userId, action: "approval.executed_noop", resourceType: "approval_request", resourceId: req.id, metadata: { actionType } }, client);
   });

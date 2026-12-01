@@ -217,7 +217,7 @@ export default function AdsPage() {
               <input className="input" value={headline} onChange={e => setHeadline(e.target.value)} placeholder="Headline (optional, for new adds)" />
               <input className="input" value={primaryText} onChange={e => setPrimaryText(e.target.value)} placeholder="Primary text (optional, for new adds)" />
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <input className="input flex-1" value={linkUrl} onChange={e => setLinkUrl(e.target.value)} placeholder="Add creative by link (https://...)" />
               <button type="button" className="btn-secondary" onClick={addLinkCreative}>Add link</button>
             </div>

@@ -32,6 +32,8 @@ export const ROLE_PERMISSIONS = {
     "contact:consent",
     "inventory:read",
     "inventory:manage",
+    "sales:read",
+    "sales:manage",
   ],
   manager: [
     "customer:create",
@@ -49,6 +51,8 @@ export const ROLE_PERMISSIONS = {
     "contact:consent",
     "inventory:read",
     "inventory:manage",
+    "sales:read",
+    "sales:manage",
   ],
   agent: [
     "contact:read",
@@ -59,8 +63,9 @@ export const ROLE_PERMISSIONS = {
     "conversation:read",
     "conversation:write",
     "inventory:read",
+    "sales:read",
   ],
-  viewer: ["customer:read", "campaign:read", "conversation:read", "contact:read", "inventory:read"],
+  viewer: ["customer:read", "campaign:read", "conversation:read", "contact:read", "inventory:read", "sales:read"],
 } as const;
 
 export type Role = keyof typeof ROLE_PERMISSIONS;

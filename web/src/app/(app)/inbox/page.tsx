@@ -126,6 +126,7 @@ export default function InboxPage() {
     selectedRef.current = id;
     if (switched) setText('');
     setSelected(id); setAssist(null); setDetail(null); setSelectedSuggestion(null); setAssistRated(null); setNotice(null); setErr(null); setComposeMode("reply");
+    if (switched && window.matchMedia("(max-width: 1279px)").matches) window.scrollTo({ top: 0, behavior: "auto" });
     void loadOrders(id);
     try { const res = await api<ConversationDetail>(`/conversations/${id}?limit=50`); if (organizationRef.current === requestedOrg && selectedRef.current === id) setDetail(res); }
     catch (e: unknown) { if (organizationRef.current === requestedOrg && selectedRef.current === id) setErr(getErrorMessage(e)); }
@@ -310,10 +311,21 @@ export default function InboxPage() {
   }, [conv?.lastInboundAt]);
 
   const statusBadge = (s: string) => s === "queued" ? "bg-slate-100 text-slate-700" : s === "sent" ? "bg-blue-100 text-blue-700" : s === "delivered" ? "bg-emerald-100 text-emerald-700" : s === "read" ? "bg-teal-100 text-teal-700" : s === "failed" ? "bg-rose-100 text-rose-700" : s === "received" ? "bg-slate-100 text-slate-700" : "bg-slate-100 text-slate-600";
+  const showList = () => {
+    selectedRef.current = null;
+    setSelected(null); setDetail(null); setAssist(null); setErr(null); setSyncError(null);
+    window.scrollTo({ top: 0, behavior: "auto" });
+  };
+  const conversationActions = () => <div className="flex flex-wrap gap-2">
+    <button className="btn-secondary text-xs" onClick={getAssist} disabled={busy}>{busy ? 'Working...' : 'Draft reply with AI'}</button>
+    <button className="btn-secondary text-xs" onClick={handoff} disabled={busy}>Handoff</button>
+    {conv?.automationPaused && <button className="btn-secondary text-xs" onClick={resume} disabled={busy}>Resume AI</button>}
+    <button className="btn-secondary text-xs" onClick={closeConversation} disabled={busy}>Close/Resolved</button>
+  </div>;
 
   return (
-    <div className="grid xl:grid-cols-[360px_1fr] gap-6 min-h-[70vh]">
-      <section className="card p-3 flex flex-col">
+    <div className="grid min-w-0 gap-4 xl:min-h-[70vh] xl:grid-cols-[360px_minmax(0,1fr)] xl:gap-6">
+      <section className={`card min-w-0 flex-col p-3 ${selected ? 'hidden xl:flex' : 'flex'}`} aria-label="Conversations">
         <div className="flex items-center justify-between p-2"><h1 className="font-semibold">Inbox (WhatsApp)</h1><button className="text-sm text-teal-700 hover:underline" onClick={load}>Refresh</button></div>
         <p className="text-xs text-slate-500 px-2 pb-2">See and respond to customer conversations from your connected channels (WhatsApp shown by default). Replies follow consent, service-window, and safety rules.</p>
         <div className="px-2 pb-2 grid grid-cols-2 gap-2">
@@ -329,11 +341,11 @@ export default function InboxPage() {
             <option value="closed">Closed</option>
           </select>
         </div>
-        <div className="flex-1 overflow-auto space-y-1">
+        <div className="max-h-[calc(100dvh-19rem)] min-h-52 flex-1 space-y-1 overflow-y-auto overscroll-contain xl:max-h-none">
           {loading && <div className="p-3 text-sm text-slate-500">Loading conversations...</div>}
           {!loading && conversations.length === 0 && <div className="p-3 text-sm text-slate-500">No conversations yet. Connect WhatsApp in Settings and inbound customer messages will appear here.</div>}
           {conversations.map((c) => (
-            <button key={c.id} disabled={busy} onClick={() => openConv(c.id)} className={`w-full text-left rounded-xl p-3 border ${selected === c.id ? 'bg-teal-50 border-teal-200' : 'bg-white hover:bg-slate-50 border-transparent'}`}>
+            <button key={c.id} disabled={busy} onClick={() => openConv(c.id)} className={`min-h-16 w-full rounded-xl border p-3 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700 ${selected === c.id ? 'bg-teal-50 border-teal-200' : 'bg-white hover:bg-slate-50 border-transparent'}`}>
               <div className="flex items-center justify-between gap-2"><div className="font-medium text-sm truncate">{c.contactName || c.contactPhone || c.contactWaId || 'Contact'}</div><span className="text-[11px] text-slate-500 uppercase">{c.channel || 'whatsapp'}</span></div>
               {(c.contactPhone || c.contactWaId) && <div className="text-[11px] text-slate-500 truncate mt-0.5">{c.contactPhone || c.contactWaId}</div>}
               <div className="text-xs text-slate-600 truncate mt-1">{c.lastMessagePreview || 'No messages yet'}</div>
@@ -343,24 +355,21 @@ export default function InboxPage() {
         </div>
       </section>
 
-      <section className="card p-0 flex flex-col min-h-[70vh]">
+      <section className={`card min-w-0 flex-col overflow-hidden p-0 ${selected ? 'flex' : 'hidden xl:flex'} xl:min-h-[70vh]`} aria-label="Conversation detail">
         {!selected ? (
           <div className="flex-1 flex items-center justify-center text-slate-500 p-8 text-center"><div><div className="font-medium text-slate-800">Select a conversation</div><div className="text-sm mt-1 max-w-md">View your WhatsApp/customer messages here, reply safely (or send approved templates outside the 24h window), use AI assist, hand off when needed, and capture feedback/outcomes for governed improvement.</div></div></div>
         ) : (
           <>
-            <div className="p-4 border-b flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div>
-                <div className="font-semibold">{conv?.contactName || conv?.contactPhone || conv?.contactWaId || 'Conversation'}</div>
-                <div className="text-xs text-slate-500">{(conv?.channel || 'whatsapp').toUpperCase()} · {conv?.status || 'open'}{conv?.automationPaused ? ' · AI paused' : ''}{conv?.contactPhone || conv?.contactWaId ? ` · ${conv.contactPhone || conv.contactWaId}` : ''}</div>
+            <div className="flex flex-col gap-3 border-b p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <button type="button" onClick={showList} className="mb-3 inline-flex min-h-10 items-center gap-2 text-sm font-medium text-teal-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700 xl:hidden" aria-label="Back to conversations"><span aria-hidden="true">←</span> All conversations</button>
+                <div className="truncate font-semibold">{conv?.contactName || conv?.contactPhone || conv?.contactWaId || 'Conversation'}</div>
+                <div className="break-words text-xs text-slate-600">{(conv?.channel || 'whatsapp').toUpperCase()} · {conv?.status || 'open'}{conv?.automationPaused ? ' · AI paused' : ''}{conv?.contactPhone || conv?.contactWaId ? ` · ${conv.contactPhone || conv.contactWaId}` : ''}</div>
                 <div className={`text-xs mt-1 ${windowInfo.open ? 'text-emerald-700' : 'text-amber-700'}`}>{windowInfo.text}</div>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <button className="btn-secondary text-xs" onClick={getAssist} disabled={busy}>{busy ? 'Working...' : 'Draft reply with AI'}</button>
-                <button className="btn-secondary text-xs" onClick={handoff} disabled={busy}>Handoff</button>
-                {conv?.automationPaused && <button className="btn-secondary text-xs" onClick={resume} disabled={busy}>Resume AI</button>}
-                <button className="btn-secondary text-xs" onClick={closeConversation} disabled={busy}>Close/Resolved</button>
-              </div>
+              <div className="hidden xl:block">{conversationActions()}</div>
             </div>
+            <details className="border-b px-4 py-3 xl:hidden"><summary className="min-h-10 cursor-pointer py-2 text-sm font-semibold text-teal-800">Conversation actions</summary><div className="pb-2 pt-1">{conversationActions()}</div></details>
             {notice && <div className="mx-4 mt-3 rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{notice}</div>}
             {err && <div className="mx-4 mt-3 rounded-lg bg-rose-50 text-rose-700 text-sm px-3 py-2 border border-rose-100">{err}</div>}
             {syncError && <div role="alert" className="mx-4 mt-3 text-sm text-amber-800">{syncError}</div>}
@@ -383,8 +392,8 @@ export default function InboxPage() {
             <div className="flex-1 overflow-auto p-4 space-y-3 bg-slate-50/40">
               {messages.length === 0 && <div className="text-sm text-slate-500">No messages loaded.</div>}
               {[...messages].reverse().filter((m) => m.status !== 'draft').map((m) => (
-                <div key={m.id || `${m.createdAt ?? "msg"}-${Math.random()}`} className={`max-w-[85%] rounded-2xl px-4 py-2 text-sm border ${m.direction === 'outbound' ? 'ml-auto bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-800'}`}>
-                  <div className="whitespace-pre-wrap">{m.body || `[${m.type || 'message'}]`}</div>
+                 <div key={m.id || `${m.createdAt ?? "msg"}-${Math.random()}`} className={`max-w-[90%] min-w-0 rounded-2xl border px-3 py-2 text-sm sm:max-w-[85%] sm:px-4 ${m.direction === 'outbound' ? 'ml-auto bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-800'}`}>
+                   <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{m.body || `[${m.type || 'message'}]`}</div>
                   <div className={`text-[11px] mt-1 flex flex-wrap gap-1 items-center ${m.direction === 'outbound' ? 'text-teal-100' : 'text-slate-400'}`}>
                     <span>{m.sender || m.direction}</span>
                     {m.status && <span className={`px-1.5 py-0.5 rounded ${m.direction === 'outbound' ? 'bg-teal-800/60 text-teal-50' : statusBadge(m.status)}`}>{m.direction === 'outbound' && (m.metadata?.mode === 'log' || m.providerMessageId?.startsWith('log_')) ? 'Simulated—not delivered' : m.status === 'sent' && m.direction === 'outbound' ? 'Sent to Meta—not yet confirmed delivered' : m.status}</span>}
@@ -438,14 +447,14 @@ export default function InboxPage() {
                 setNotice('Saved AI draft loaded—not sent. Check that it still answers the latest message.');
                 composerRef.current?.focus();
               }}>Load saved AI draft</button>}
-              <div className="flex items-center gap-2 text-sm">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
                 <button className={`px-3 py-1.5 rounded-lg border ${composeMode==='reply'?'bg-teal-50 border-teal-300 text-teal-800':'bg-white hover:bg-slate-50'}`} onClick={() => setComposeMode('reply')}>Reply</button>
                 <button className={`px-3 py-1.5 rounded-lg border ${composeMode==='template'?'bg-teal-50 border-teal-300 text-teal-800':'bg-white hover:bg-slate-50'}`} onClick={() => setComposeMode('template')}>Send template</button>
                 <span className="text-xs text-slate-500">Use an approved template outside the 24h service window.</span>
               </div>
               {composeMode === 'reply' ? (
                 <>
-                  <div className="flex gap-2"><textarea ref={composerRef} aria-label="Reply—review and edit before sending" className="input min-h-[80px]" placeholder="Type a reply, or click AI assist to draft here. Nothing is sent until you click Send." value={text} onChange={e => setText(e.target.value)} /><button className="btn-primary" onClick={send} disabled={busy || !text.trim()}>Send</button></div>
+                  <div className="flex min-w-0 flex-col gap-2 sm:flex-row"><textarea ref={composerRef} aria-label="Reply—review and edit before sending" className="input min-h-[80px] min-w-0" placeholder="Type a reply, or click AI assist to draft here. Nothing is sent until you click Send." value={text} onChange={e => setText(e.target.value)} /><button className="btn-primary shrink-0" onClick={send} disabled={busy || !text.trim()}>Send</button></div>
                   <div className="text-xs text-slate-500">Replies respect consent, 24-hour service window, and account rules. Delivery states reflect tracked status: <b>queued</b> (pending send), <b>sent</b>, <b>delivered</b>, <b>read</b>, or <b>failed</b> — <b>queued is not delivered</b>.</div>
                 </>
               ) : (
@@ -463,7 +472,7 @@ export default function InboxPage() {
                     <div><label className="label">Template name <span className="text-red-500">*</span></label><input className="input" value={tplName} onChange={e => setTplName(e.target.value)} placeholder="e.g. order_update (approved in Meta)" /></div>
                     <div><label className="label">Language code</label><input className="input" value={tplLang} onChange={e => setTplLang(e.target.value)} placeholder="e.g. en_US" /></div>
                   </div>
-                  <div className="flex gap-2 items-center"><button className="btn-primary" onClick={sendTemplate} disabled={busy || !tplName.trim()}>Send template</button><span className="text-xs text-slate-500">Requires an approved WhatsApp template and valid account/webhook configuration. Templates can be used outside the 24h window (subject to consent/policy).</span></div>
+                  <div className="flex flex-wrap items-center gap-2"><button className="btn-primary" onClick={sendTemplate} disabled={busy || !tplName.trim()}>Send template</button><span className="text-xs text-slate-500">Requires an approved WhatsApp template and valid account/webhook configuration. Templates can be used outside the 24h window (subject to consent/policy).</span></div>
                   <div className="text-xs text-slate-500">Tip: save/manage templates in <a href="/settings" className="text-teal-700 underline">Settings → WhatsApp</a>. Template name must match an approved template in your WhatsApp Business account. Templates with variables/components may require additional component parameters when sending.</div>
                 </>
               )}

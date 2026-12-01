@@ -7,6 +7,7 @@ export type AppIconName =
   | "campaigns"
   | "contacts"
   | "orders"
+  | "sales"
   | "inventory"
   | "content"
   | "ads"
@@ -22,6 +23,7 @@ const shapes: Record<AppIconName, ReactNode> = {
   campaigns: <><path d="M3 11v2a2 2 0 0 0 2 2h2l9 4V5l-9 4H5a2 2 0 0 0-2 2Z" /><path d="M7 15.2 9 21h4l-2.2-4.8M16 9l4-2v10l-4-2" /></>,
   contacts: <><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20v-1.5A4.5 4.5 0 0 1 7 14h4a4.5 4.5 0 0 1 4.5 4.5V20" /><path d="M16 4.8a3.5 3.5 0 0 1 0 6.5M18 14.3a4.5 4.5 0 0 1 3.5 4.4V20" /></>,
   orders: <><path d="M6 3h12v18l-3-1.8L12 21l-3-1.8L6 21V3Z" /><path d="M9 8h6M9 12h6M9 16h3" /></>,
+  sales: <><path d="M3 17l6-6 4 4 7-7" /><path d="M14 4h6v6" /><path d="M21 21H3" /></>,
   inventory: <><path d="M21 8.5 12 3 3 8.5 12 14l9-5.5Z" /><path d="M3 8.5v7L12 21l9-5.5v-7" /><path d="M12 14v7" /><path d="M7.5 5.75 16.5 11.25" /></>,
   content: <><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h7" /><path d="M13 3v6h6" /><path d="M13 3 19 9" /><path d="m14 17 4.8-4.8a1.8 1.8 0 0 1 2.5 2.5L16.5 20.5 13 21l.5-3.5Z" /></>,
   ads: <><path d="M3 3v18h18" /><path d="m7 14 4-4 3 3 6-7" /><path d="M16 6h4v4" /></>,

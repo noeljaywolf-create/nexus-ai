@@ -2,9 +2,11 @@
 
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
-import { api, setStoredAuth } from "@/lib/api";
+import { api } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 
 export default function ResetPasswordPage() {
+  const { logout } = useAuth();
   const [token, setToken] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -15,6 +17,9 @@ export default function ResetPasswordPage() {
 
   useEffect(() => {
     const value = new URLSearchParams(window.location.hash.slice(1)).get("token") ?? "";
+    // Strict Mode reruns effects in development. The second pass sees the
+    // fragment already removed; do not erase the token captured by the first.
+    if (!value) return;
     setToken(value);
     window.history.replaceState(null, "", "/reset-password");
   }, []);
@@ -29,7 +34,8 @@ export default function ResetPasswordPage() {
       await api("/auth/reset-password", {
         method: "POST", auth: false, org: false, body: JSON.stringify({ resetToken: token, newPassword }),
       });
-      setStoredAuth(null);
+      // Reset revokes sessions server-side; also expire this browser's cookie.
+      await logout();
       setToken(""); setNewPassword(""); setConfirm("");
       setMessage("Your password has been reset. Sign in with your new password.");
     } catch (e) {

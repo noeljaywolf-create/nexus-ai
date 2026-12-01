@@ -1,5 +1,6 @@
 import { withTenantTransaction } from "../../db.js";
 import type { AttentionQuery } from "./attention.schemas.js";
+import { agentIdForConversationAccess } from "../whatsapp/conversation-authorization.js";
 
 export interface AttentionItem {
   id: string;
@@ -37,6 +38,7 @@ function slaFor(updatedAt: string | null, overdueMins: number, dueSoonMins: numb
 
 export async function getAttentionQueue(organizationId: string, userId: string | null, query: AttentionQuery): Promise<AttentionQueue> {
   return withTenantTransaction(organizationId, userId, async (client) => {
+    const agentId = await agentIdForConversationAccess(client, organizationId, userId);
     const cfg = await client.query(`SELECT sla_reply_due_minutes, sla_reply_overdue_minutes, sla_handoff_overdue_minutes FROM ai_configs WHERE organization_id = $1`, [organizationId]);
     const replyDue = Number(cfg.rows[0]?.sla_reply_due_minutes ?? 30);
     const replyOverdue = Number(cfg.rows[0]?.sla_reply_overdue_minutes ?? 120);
@@ -49,8 +51,10 @@ export async function getAttentionQueue(organizationId: string, userId: string |
        JOIN contacts ct ON ct.id = c.contact_id
        LEFT JOIN campaigns cp ON cp.id = c.campaign_id
        LEFT JOIN users u ON u.id = c.assigned_user_id
-       WHERE c.status = 'handoff' AND c.automation_paused = true
-       ORDER BY c.updated_at DESC LIMIT 25`,
+        WHERE c.status = 'handoff' AND c.automation_paused = true
+          AND ($1::uuid IS NULL OR c.assigned_user_id = $1::uuid)
+        ORDER BY c.updated_at DESC LIMIT 25`,
+      [agentId],
     );
     for (const row of handoffs.rows) {
       const updatedAt = (row.updated_at as Date).toISOString();
@@ -81,8 +85,10 @@ export async function getAttentionQueue(organizationId: string, userId: string |
        LEFT JOIN LATERAL (
          SELECT direction, body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1
        ) lm ON true
-       WHERE c.status IN ('open','pending') AND lm.direction = 'inbound'
-       ORDER BY c.last_message_at DESC NULLS LAST LIMIT 25`,
+        WHERE c.status IN ('open','pending') AND lm.direction = 'inbound'
+          AND ($1::uuid IS NULL OR c.assigned_user_id = $1::uuid)
+        ORDER BY c.last_message_at DESC NULLS LAST LIMIT 25`,
+      [agentId],
     );
     for (const row of needsReply.rows) {
       const updatedAt = (row.last_message_at as Date ?? row.updated_at as Date).toISOString();
@@ -110,8 +116,12 @@ export async function getAttentionQueue(organizationId: string, userId: string |
        FROM campaign_leads l
        JOIN contacts ct ON ct.id = l.contact_id
        JOIN campaigns c ON c.id = l.campaign_id
-       WHERE l.status IN ('qualified','contacted','new') AND l.score >= 70
-       ORDER BY l.score DESC, l.updated_at DESC LIMIT 25`,
+        WHERE l.status IN ('qualified','contacted','new') AND l.score >= 70
+          AND ($1::uuid IS NULL OR l.conversation_id IS NULL OR EXISTS (
+            SELECT 1 FROM conversations cv WHERE cv.id = l.conversation_id
+              AND cv.organization_id = l.organization_id AND cv.assigned_user_id = $1::uuid))
+        ORDER BY l.score DESC, l.updated_at DESC LIMIT 25`,
+      [agentId],
     );
     for (const row of hotLeads.rows) {
       items.push({
@@ -133,8 +143,10 @@ export async function getAttentionQueue(organizationId: string, userId: string |
        FROM conversations c
        JOIN contacts ct ON ct.id = c.contact_id
        LEFT JOIN users u ON u.id = c.assigned_user_id
-       WHERE c.status = 'open' AND c.last_message_at < now() - interval '24 hours'
-       ORDER BY c.last_message_at ASC NULLS LAST LIMIT 20`,
+        WHERE c.status = 'open' AND c.last_message_at < now() - interval '24 hours'
+          AND ($1::uuid IS NULL OR c.assigned_user_id = $1::uuid)
+        ORDER BY c.last_message_at ASC NULLS LAST LIMIT 20`,
+      [agentId],
     );
     for (const row of stale.rows) {
       const updatedAt = (row.last_message_at as Date ?? row.updated_at as Date).toISOString();

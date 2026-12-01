@@ -1,6 +1,6 @@
 "use client";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { api, getStoredAuth, setStoredAuth, type AuthState, type Membership } from "./api";
+import { api, applyAuthResult, clearLegacyAuth, getStoredAuth, setStoredAuth, subscribeAuth, type AuthResult, type AuthState, type Membership } from "./api";
 
 type AuthCtx = {
   auth: AuthState | null;
@@ -14,36 +14,49 @@ type AuthCtx = {
 };
 
 const Ctx = createContext<AuthCtx | null>(null);
+type MeResult = AuthState["user"] & { memberships: Membership[] };
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [auth, setAuth] = useState<AuthState | null>(null);
+  const [auth, setAuth] = useState<AuthState | null>(getStoredAuth);
   const [ready, setReady] = useState(false);
 
-  useEffect(() => { setAuth(getStoredAuth()); setReady(true); }, []);
-
-  const persist = useCallback((a: AuthState | null) => { setAuth(a); setStoredAuth(a); }, []);
-
-  const applyResult = useCallback((res: Partial<AuthState> & Pick<AuthState, "accessToken" | "refreshToken" | "refreshExpiresAt" | "user" | "memberships">) => {
-    const a: AuthState = { ...res, currentOrgId: res.memberships?.[0]?.organizationId } as AuthState;
-    persist(a);
-    return a;
-  }, [persist]);
+  useEffect(() => {
+    clearLegacyAuth();
+    let active = true;
+    const unsubscribe = subscribeAuth(next => { if (active) { setAuth(next); if (next) setReady(true); } });
+    void api<MeResult>("/auth/me", { org: false }).then(result => {
+      if (active && !getStoredAuth()) {
+        const { memberships, id, fullName, email } = result;
+        applyAuthResult({ user: { id, fullName, email }, memberships });
+      }
+    }).catch(() => { /* No existing session, or unavailable server. */ }).finally(() => {
+      if (active) setReady(true);
+    });
+    return () => { active = false; unsubscribe(); };
+  }, []);
 
   const login = useCallback(async (email: string, password: string) => {
-    const res = await api<Partial<AuthState> & Pick<AuthState, "accessToken" | "refreshToken" | "refreshExpiresAt" | "user" | "memberships">>("/auth/login", { method: "POST", body: JSON.stringify({ email, password }), auth: false, org: false });
-    applyResult(res);
-  }, [applyResult]);
+    const result = await api<AuthResult>("/auth/browser/login", { method: "POST", body: JSON.stringify({ email, password }), auth: false, org: false });
+    applyAuthResult(result);
+  }, []);
   const register = useCallback(async (payload: { organizationName: string; fullName: string; email: string; password: string }) => {
-    const res = await api<Partial<AuthState> & Pick<AuthState, "accessToken" | "refreshToken" | "refreshExpiresAt" | "user" | "memberships">>("/auth/register", { method: "POST", body: JSON.stringify(payload), auth: false, org: false });
-    applyResult(res);
-  }, [applyResult]);
+    const result = await api<AuthResult>("/auth/browser/register", { method: "POST", body: JSON.stringify(payload), auth: false, org: false });
+    applyAuthResult(result);
+  }, []);
   const logout = useCallback(async () => {
-    try { if (auth?.refreshToken) await api("/auth/logout", { method: "POST", body: JSON.stringify({ refreshToken: auth.refreshToken }), org: false }); } catch {}
-    persist(null);
-  }, [auth, persist]);
-  const setOrg = useCallback((orgId: string) => { if (!auth) return; persist({ ...auth, currentOrgId: orgId }); }, [auth, persist]);
-  const updateUser = useCallback((user: AuthState["user"]) => { if (!auth || auth.user.id !== user.id) return; persist({ ...auth, user }); }, [auth, persist]);
-  const clearLocalAuth = useCallback(() => persist(null), [persist]);
+    try { await api("/auth/browser/logout", { method: "POST", org: false, auth: false }); }
+    catch { /* Clear local UI even when the server is unavailable. */ }
+    finally { setStoredAuth(null); }
+  }, []);
+  const setOrg = useCallback((orgId: string) => {
+    const current = getStoredAuth();
+    if (current?.memberships.some(m => m.organizationId === orgId)) setStoredAuth({ ...current, currentOrgId: orgId });
+  }, []);
+  const updateUser = useCallback((user: AuthState["user"]) => {
+    const current = getStoredAuth();
+    if (current?.user.id === user.id) setStoredAuth({ ...current, user });
+  }, []);
+  const clearLocalAuth = useCallback(() => setStoredAuth(null), []);
 
   const value = useMemo(() => ({ auth, ready, login, register, logout, setOrg, updateUser, clearLocalAuth }), [auth, ready, login, register, logout, setOrg, updateUser, clearLocalAuth]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

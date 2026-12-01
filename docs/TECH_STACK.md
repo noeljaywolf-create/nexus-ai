@@ -4,7 +4,7 @@ This document describes the stack implemented in the repository, not a proposed 
 
 ## Web application
 
-**Next.js 14, React 18, TypeScript, Tailwind CSS 3.** The App Router organizes workspace pages; client components provide the interactive inbox, configuration, and reporting flows. The frontend calls the Fastify API directly through a shared REST client. It is not a backend-for-frontend architecture today.
+**Next.js 14, React 18, TypeScript, Tailwind CSS 3.** The App Router organizes workspace pages; client components provide the interactive inbox, configuration, and reporting flows. Browser requests use a same-origin `/api/v1` rewrite to Fastify and HttpOnly session cookies; bearer-token routes remain for explicitly authorized API clients. The rewrite is not a separate backend-for-frontend service.
 
 Tailwind keeps styling close to the components without adding a large component framework. Locally bundled Geist fonts avoid a runtime font-service dependency. Frontend and API packages have separate lockfiles and TypeScript versions; install and validate both.
 
@@ -31,7 +31,7 @@ Jobs use PostgreSQL tables, `FOR UPDATE SKIP LOCKED`, leases, retries, and durab
 
 ## Identity and authorization
 
-**Session-backed JWTs, RBAC, scoped REST API keys, PostgreSQL RLS.** JWT requests check the session's owner, expiry, and revocation. Membership and permissions authorize workspace access; transaction-local database context supplies an additional tenant boundary.
+**Session-backed JWTs, rotating HttpOnly browser refresh cookies, RBAC, scoped REST API keys, PostgreSQL RLS.** JWT requests check the session's owner, expiry, and revocation. Cookie-authenticated mutations require an exact configured Origin. Browser Google sign-in uses a short-lived initiating-browser nonce and a one-time opaque handoff (migration `0035`). Membership and permissions authorize workspace access; agents are restricted to their assigned conversations and conversation-linked order/operations records. The web app retains only a selected workspace ID locally, never session tokens.
 
 Provider credentials use authenticated encryption through Node's crypto APIs. Passwords and recovery tokens use the dedicated password/token utilities. Keys belong in operator-controlled secret storage, not frontend variables or Git.
 
@@ -63,7 +63,7 @@ Google Ads reporting, BigQuery queries, and non-WhatsApp outbound adapters remai
 - **`tsx` and Node assertions:** executable regression scripts, with mocked provider responses for isolated integration logic.
 - **Database integration scripts:** tenancy, auth/session races, delivery recovery, human handoff, consent, and approval boundaries.
 
-The CI workflow runs the API build, frontend typecheck, isolated mocked checks, and three HTTP/PostgreSQL workflow suites against disposable databases with restricted runtime roles. Full frontend lint has existing typing/unused-variable debt and is not a passing CI gate yet; the rules remain enabled. CI does not prove live provider eligibility, public OAuth approval, or production delivery.
+The CI workflow runs the API build, frontend typecheck, isolated mocked/security checks, and three HTTP/PostgreSQL workflow suites against disposable databases with restricted runtime roles. Full frontend lint and the production web build passed locally during the mobile pass, but are not CI gates yet. CI does not prove live provider eligibility, public OAuth approval, browser usability, or production delivery.
 
 ## What is intentionally not in the stack
 

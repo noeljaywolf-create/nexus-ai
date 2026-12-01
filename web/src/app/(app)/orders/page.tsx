@@ -66,8 +66,8 @@ export default function OrdersPage() {
       </div>
       {msg && <div className="text-sm text-slate-600">{msg}</div>}
       <div className="card p-0 overflow-auto">
-        <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Order</th><th>Status</th><th>Total</th><th>Items</th><th>Created</th></tr></thead><tbody>
-          {(data.orders||[]).map((o)=>(<tr key={o.id} className="border-t"><td className="p-3 font-medium">{o.id.slice(0,8)} {o.externalId?`· ${o.externalId}`:''}</td><td><span className="badge bg-slate-100 text-slate-700">{o.status}</span></td><td>{formatMoney(o.totalCents, o.currency||'USD')}</td><td>{(o.items||[]).length}</td><td>{formatDate(o.createdAt)}</td></tr>))}
+        <table className="mobile-records w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Order</th><th>Status</th><th>Total</th><th>Items</th><th>Created</th></tr></thead><tbody>
+          {(data.orders||[]).map((o)=>(<tr key={o.id} className="border-t"><td className="p-3 font-medium">{o.id.slice(0,8)} {o.externalId?`· ${o.externalId}`:''}</td><td data-label="Status"><span className="badge bg-slate-100 text-slate-700">{o.status}</span></td><td data-label="Total">{formatMoney(o.totalCents, o.currency||'USD')}</td><td data-label="Items">{(o.items||[]).length}</td><td data-label="Created">{formatDate(o.createdAt)}</td></tr>))}
           {(data.orders||[]).length===0 && <tr><td colSpan={5} className="p-6 text-slate-500">No orders yet.</td></tr>}
         </tbody></table>
       </div>

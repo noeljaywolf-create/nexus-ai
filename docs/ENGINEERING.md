@@ -79,11 +79,11 @@ Page titles and paths come from the connected GA4 report. The UI identifies proc
 
 ## Remaining engineering work
 
-- Resolve legacy frontend typing/lint debt and validate the production web build.
+- Gate the current browser-session changes with a production web build and authenticated browser E2E tests in a separate staging environment (the existing public preview still runs the previous build).
 - Durable single-use OAuth state and callback authorization revalidation.
 - Distributed caching, quotas, and rate limiting for multiple API instances.
 - Managed encryption-key lifecycle, payload retention, and tested backup/restore.
-- Secure-cookie session design and stronger browser XSS defences.
+- Browser sessions now use HttpOnly cookies, exact-Origin mutation checks, and one-time Google handoffs. Complete staging validation, stronger browser XSS defences, and session/integration review before release.
 - Complete channel-specific outbound adapters and public onboarding review.
 - Persisted CAPI consent/deduplication/outbox before automatic conversion delivery.
 - Provider contract tests, staged live verification, and measured load testing.

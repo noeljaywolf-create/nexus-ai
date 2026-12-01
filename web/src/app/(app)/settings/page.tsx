@@ -523,7 +523,7 @@ export default function SettingsPage() {
               <button key={s} type="button" className="text-xs px-2.5 py-1 rounded-full border bg-white hover:bg-slate-50 text-slate-700" onClick={() => setTestText(s)}>{s}</button>
             ))}
           </div>
-          <div className="flex gap-2"><input className="input" value={testText} onChange={e => setTestText(e.target.value)} placeholder="Type a sample customer question..." /><button className="btn-secondary" onClick={runTest} disabled={testing || !testText.trim()}>{testing ? "Testing..." : "Run test"}</button></div>
+          <div className="flex flex-col gap-2 sm:flex-row"><input className="input" value={testText} onChange={e => setTestText(e.target.value)} placeholder="Type a sample customer question..." /><button className="btn-secondary shrink-0" onClick={runTest} disabled={testing || !testText.trim()}>{testing ? "Testing..." : "Run test"}</button></div>
           {testResult && (
             <div className="mt-1 rounded-xl border bg-white p-4 space-y-3 text-sm">
               <div className="flex flex-wrap gap-2">

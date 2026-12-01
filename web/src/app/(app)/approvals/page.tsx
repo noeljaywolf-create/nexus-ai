@@ -93,8 +93,8 @@ export default function ApprovalsPage() {
           <h1 className="text-2xl font-semibold">Governed approvals</h1>
           <p className="text-sm text-slate-500 mt-1">Autonomous where safe, accountable where it matters. Important actions are previewed, explainable, and fully audited — you approve, reject, or let policy decide.</p>
         </div>
-        <div className="flex gap-2 items-center">
-          <select className="input w-40" value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All</option><option value="pending">Pending</option><option value="decided">Decided</option></select>
+        <div className="flex flex-wrap gap-2 items-center">
+          <select aria-label="Filter approvals" className="input w-40" value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All</option><option value="pending">Pending</option><option value="decided">Decided</option></select>
           <button className="btn-secondary" onClick={load}>Refresh</button>
         </div>
       </div>
@@ -165,7 +165,7 @@ export default function ApprovalsPage() {
                 </details>
               </div>
 
-              <div className="flex xl:flex-col gap-2 shrink-0">
+               <div className="flex flex-wrap gap-2 xl:shrink-0 xl:flex-col">
                 {r.status === 'pending' ? (<>
                   <button className="btn-primary" onClick={()=>act(r.id,'approve')}>Approve & execute</button>
                   <button className="btn-secondary" onClick={()=>act(r.id,'reject')}>Reject</button>

@@ -4,6 +4,7 @@ import { withTenantTransaction } from "../../db.js";
 import { badRequest, conflict, notFound } from "../../errors.js";
 import { recordAudit } from "../audit/audit.service.js";
 import type { CreateOrderInput, ListOrdersQuery, UpdateOrderInput } from "./orders.schemas.js";
+import { agentIdForConversationAccess } from "../whatsapp/conversation-authorization.js";
 
 export interface OrderItemDto {
   id: string;
@@ -238,16 +239,24 @@ export async function createOrder(organizationId: string, userId: string | null,
 
 export async function listOrders(organizationId: string, userId: string | null, query: ListOrdersQuery): Promise<{ orders: OrderDto[]; total: number }> {
   return withTenantTransaction(organizationId, userId, async (client) => {
+    const agentId = await agentIdForConversationAccess(client, organizationId, userId);
     const params: unknown[] = [];
     const conditions: string[] = [];
-    if (query.status) { params.push(query.status); conditions.push(`status = $${params.length}`); }
-    if (query.contactId) { params.push(query.contactId); conditions.push(`contact_id = $${params.length}`); }
-    if (query.campaignId) { params.push(query.campaignId); conditions.push(`campaign_id = $${params.length}`); }
-    if (query.conversationId) { params.push(query.conversationId); conditions.push(`conversation_id = $${params.length}`); }
+    if (agentId) {
+      params.push(agentId);
+      // Standalone orders remain visible; linked orders require an assigned conversation.
+      conditions.push(`(o.conversation_id IS NULL OR EXISTS (
+        SELECT 1 FROM conversations c WHERE c.id = o.conversation_id
+          AND c.organization_id = o.organization_id AND c.assigned_user_id = $${params.length}))`);
+    }
+    if (query.status) { params.push(query.status); conditions.push(`o.status = $${params.length}`); }
+    if (query.contactId) { params.push(query.contactId); conditions.push(`o.contact_id = $${params.length}`); }
+    if (query.campaignId) { params.push(query.campaignId); conditions.push(`o.campaign_id = $${params.length}`); }
+    if (query.conversationId) { params.push(query.conversationId); conditions.push(`o.conversation_id = $${params.length}`); }
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
-    const count = await client.query(`SELECT count(*)::int AS total FROM orders ${where}`, params);
+    const count = await client.query(`SELECT count(*)::int AS total FROM orders o ${where}`, params);
     params.push(query.limit, query.offset);
-    const { rows } = await client.query(`SELECT * FROM orders ${where} ORDER BY created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
+    const { rows } = await client.query(`SELECT o.* FROM orders o ${where} ORDER BY o.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
     const orders = [];
     for (const row of rows) orders.push(toOrderDto(row as Record<string, unknown>, await loadItems(client, row.id as string)));
     return { orders, total: count.rows[0].total as number };
@@ -256,7 +265,13 @@ export async function listOrders(organizationId: string, userId: string | null, 
 
 export async function getOrder(organizationId: string, userId: string | null, id: string): Promise<OrderDto> {
   return withTenantTransaction(organizationId, userId, async (client) => {
-    const { rows } = await client.query("SELECT * FROM orders WHERE id = $1", [id]);
+    const agentId = await agentIdForConversationAccess(client, organizationId, userId);
+    const { rows } = await client.query(
+      `SELECT o.* FROM orders o WHERE o.id = $1 ${agentId ? `AND (o.conversation_id IS NULL OR EXISTS (
+        SELECT 1 FROM conversations c WHERE c.id = o.conversation_id
+          AND c.organization_id = o.organization_id AND c.assigned_user_id = $2))` : ""}`,
+      agentId ? [id, agentId] : [id],
+    );
     if (!rows[0]) throw notFound("Order not found");
     return toOrderDto(rows[0] as Record<string, unknown>, await loadItems(client, id));
   });

@@ -113,7 +113,7 @@ export default function DashboardPage() {
           <h1 className="text-2xl font-semibold">Governed command center</h1>
           <p className="text-slate-500 text-sm mt-1">An autonomous operator within your rules: act where safe, preview & explain impact, and ask approval for important decisions — with a full trust trail.</p>
         </div>
-        <div className="flex gap-2"><Link href="/inbox" className="btn-secondary">Open inbox</Link><Link href="/approvals" className="btn-primary">Review approvals</Link></div>
+        <div className="flex flex-wrap gap-2"><Link href="/inbox" className="btn-secondary">Open inbox</Link><Link href="/approvals" className="btn-primary">Review approvals</Link></div>
       </div>
       {err && <div className="card p-4 text-sm text-amber-700 bg-amber-50 border-amber-200">Some data could not load: {err}</div>}
 
@@ -125,7 +125,7 @@ export default function DashboardPage() {
             <p className="text-sm text-slate-300 mt-1 max-w-2xl">NEXUS can run conversations, marketing, and ops actions — but important decisions (publishing, broadcasts, ads/spend, high-risk) are previewed, explainable, and approval-gated by your policy. Every decision is auditable.</p>
             <div className="flex flex-wrap gap-2 mt-3">{governed.map((g,i)=><span key={i} className="badge bg-white/10 text-white border border-white/20">{g}</span>)}<span className="badge bg-white/10 text-white border border-white/20">spend threshold: {policy?.approvalSpendThresholdCents ?? 0}c</span></div>
           </div>
-          <div className="grid grid-cols-2 gap-3 text-sm min-w-[260px]">
+          <div className="grid min-w-0 grid-cols-2 gap-3 text-sm sm:min-w-[260px]">
             <div className="rounded-xl bg-white/10 p-3"><div className="text-slate-300">Pending mandates</div><div className="text-2xl font-semibold">{pending.length}</div></div>
             <div className="rounded-xl bg-white/10 p-3"><div className="text-slate-300">Trust trail</div><div className="text-2xl font-semibold">{trail.length}</div><div className="text-xs text-slate-400">recent audited actions</div></div>
           </div>
@@ -179,7 +179,7 @@ export default function DashboardPage() {
             <h2 className="font-semibold">Google Analytics (GA4) metrics</h2>
             <p className="text-sm text-slate-500 mt-1">GA4 report data for the connected property. Read access is required to show GA4 metrics in the dashboard.</p>
           </div>
-          <div className="flex gap-2"><Link href="/analysis" className="btn-secondary text-sm">Full GA4 report</Link><Link href="/ads/configuration" className="btn-secondary text-sm">GA4 setup</Link></div>
+          <div className="flex flex-wrap gap-2"><Link href="/analysis" className="btn-secondary text-sm">Full GA4 report</Link><Link href="/ads/configuration" className="btn-secondary text-sm">GA4 setup</Link></div>
         </div>
         {(() => {
           const ga4 = opt?.ga4;
@@ -204,7 +204,7 @@ export default function DashboardPage() {
             <h2 className="font-semibold">Google Search Console (optional)</h2>
             <p className="text-sm text-slate-500 mt-1">Search query performance from Google Search Console. Read-only, optional, and may be delayed; different from GA4 sessions.</p>
           </div>
-          <div className="flex gap-2"><Link href="/analysis" className="btn-secondary text-sm">Full report</Link><Link href="/ads/configuration" className="btn-secondary text-sm">Connect</Link></div>
+          <div className="flex flex-wrap gap-2"><Link href="/analysis" className="btn-secondary text-sm">Full report</Link><Link href="/ads/configuration" className="btn-secondary text-sm">Connect</Link></div>
         </div>
         {(() => {
           const sc = opt?.searchConsole;

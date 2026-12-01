@@ -22,6 +22,18 @@ import type {
 
 const RESET_TOKEN_TTL_MS = 15 * 60 * 1000; // 15 minutes
 
+// Never expose identity-verification tokens through an internet-facing preview.
+// Tests and strictly local development can still exercise the one-time flows.
+function canReturnDevIdentityToken(): boolean {
+  if (env.NODE_ENV === "production") return false;
+  try {
+    const host = new URL(env.APP_PUBLIC_URL).hostname;
+    return host === "localhost" || host === "127.0.0.1";
+  } catch {
+    return false;
+  }
+}
+
 export interface MembershipSummary {
   organizationId: string;
   organizationName: string;
@@ -288,7 +300,7 @@ export async function forgotPassword(
       ...audit,
     }, client);
 
-    if (env.NODE_ENV !== "production") {
+    if (canReturnDevIdentityToken()) {
       return { ok: true, devResetToken: resetToken };
     }
     return { ok: true };
@@ -401,7 +413,7 @@ export async function requestEmailChange(
     );
     await enqueueEmailChange(client, userId, inserted[0].id, newEmail, token);
     await recordAudit({ organizationId: null, actorUserId: userId, action: "auth.email_change_requested", metadata: {}, ...audit }, client);
-    return env.NODE_ENV === "production" ? { ok: true } : { ok: true, devConfirmToken: token };
+    return canReturnDevIdentityToken() ? { ok: true, devConfirmToken: token } : { ok: true };
   });
 }
 

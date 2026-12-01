@@ -65,7 +65,7 @@ npm --prefix web run build
 
 A passing compile or mock suite is not proof of working live permissions, approved Meta onboarding, SMTP inbox delivery, or production scalability.
 
-Full frontend lint currently fails on legacy explicit-`any` and unused-variable findings across workspace pages. CI gates the API build, isolated checks, frontend typecheck, and the three workflow HTTP/database suites; it does not claim a clean production frontend build. Resolve that debt before treating the web package as a release-ready artefact.
+Frontend lint, typecheck, and a production build passed locally during the mobile pass. The browser-session changes have passed lint/typecheck but have **not** been rebuilt or deployed to the existing public preview: deploy the matching API/web release only after migration `0035` and staging verification. CI gates the API build, isolated and offline security checks, frontend typecheck, and three HTTP/database workflow suites; it does not yet gate a browser E2E run or live provider delivery.
 
 ## Deployment boundaries
 
@@ -75,7 +75,8 @@ Full frontend lint currently fails on legacy explicit-`any` and unused-variable 
 - Keep platform secrets server-side. Workspace credentials remain encrypted database records.
 - `TRUST_PROXY` must name trusted proxy peers/CIDRs. Numeric hop counts are rejected. Do not broadly trust forwarding headers on a directly reachable API.
 - Production startup validates restricted-role privileges, required RLS policies/helper ownership, encryption/auth configuration, SMTP, and live WhatsApp setup. The present guard requires live WhatsApp; this is not a provider-independent production deployment profile.
-- The default recovery frontend is **not implemented**. Before offering password recovery, implement a page that consumes/removes the URL token fragment and calls the reset endpoint; verify the full staging flow.
+- Recovery pages now consume and remove URL token fragments; verify the full email/reset journey in staging before offering it to customers.
+- Browser auth now requires the same-origin `/api/v1` rewrite, exact configured `APP_PUBLIC_URL` Origin on cookie-authenticated mutations, and migration `0035` for one-time Google handoffs. Google browser callbacks must share the web origin so the HttpOnly state cookie reaches the callback. Do not rebuild the live preview without applying the migration and deploying the matching API/web release together.
 - Process-local caches and rate limiting are not coordinated between instances. Local media storage requires a shared-storage strategy or deliberate routing.
 - Review API/browser origin policy for the deployed web origin. MCP also has an explicit origin allowlist.
 

@@ -265,22 +265,22 @@ export default function InventoryPage() {
       )}
 
       <div className="flex flex-col sm:flex-row gap-2 sm:items-end">
-        <div className="flex-1 flex gap-2"><input className="input w-full sm:w-80" placeholder="Search name, SKU, description..." value={q} onChange={e => setQ(e.target.value)} /><button className="btn-secondary" onClick={load}>Search</button></div>
-        <div><label className="label">Status</label><select className="input w-40" value={status} onChange={e => setStatus(e.target.value)}><option value="">All</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="archived">Archived</option></select></div>
+        <div className="flex min-w-0 flex-1 gap-2"><input aria-label="Search inventory" className="input w-full sm:w-80" placeholder="Search name, SKU, description..." value={q} onChange={e => setQ(e.target.value)} /><button className="btn-secondary shrink-0" onClick={load}>Search</button></div>
+        <div><label className="label">Status</label><select className="input w-full sm:w-40" value={status} onChange={e => setStatus(e.target.value)}><option value="">All</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="archived">Archived</option></select></div>
       </div>
 
       <div className="card p-0 overflow-auto">
-        <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Item</th><th>SKU</th><th>Category</th><th>Price</th><th>Stock</th><th>Status</th><th></th></tr></thead><tbody>
+        <table className="mobile-records w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Item</th><th>SKU</th><th>Category</th><th>Price</th><th>Stock</th><th>Status</th><th>Actions</th></tr></thead><tbody>
           {loading && <tr><td colSpan={7} className="p-6 text-slate-500">Loading inventory...</td></tr>}
           {!loading && items.map((it) => (
             <tr key={it.id} className="border-t align-top">
               <td className="p-3"><div className="font-medium">{it.name}</div>{it.description && <div className="text-xs text-slate-500 mt-0.5 line-clamp-2">{it.description}</div>}</td>
-              <td className="font-mono text-xs text-slate-600">{it.sku || "-"}</td>
-              <td className="text-slate-600">{it.category || "-"}</td>
-              <td>{priceLabel(it)}</td>
-              <td><span className={`${it.trackStock && it.stockQuantity <= 0 ? "text-amber-700" : "text-slate-700"}`}>{stockLabel(it)}</span></td>
-              <td><span className={`badge ${it.status === 'active' ? 'bg-emerald-100 text-emerald-700' : it.status === 'inactive' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-700'}`}>{it.status}</span></td>
-              <td className="whitespace-nowrap"><button className="text-xs text-teal-700 hover:underline mr-3" onClick={() => startEdit(it)}>Edit</button><button className="text-xs text-red-600 hover:underline" onClick={() => remove(it.id)}>Delete</button></td>
+               <td data-label="SKU" className="font-mono text-xs text-slate-600">{it.sku || "-"}</td>
+               <td data-label="Category" className="text-slate-600">{it.category || "-"}</td>
+               <td data-label="Price">{priceLabel(it)}</td>
+               <td data-label="Stock"><span className={`${it.trackStock && it.stockQuantity <= 0 ? "text-amber-700" : "text-slate-700"}`}>{stockLabel(it)}</span></td>
+               <td data-label="Status"><span className={`badge ${it.status === 'active' ? 'bg-emerald-100 text-emerald-700' : it.status === 'inactive' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-700'}`}>{it.status}</span></td>
+               <td data-label="Actions" className="whitespace-nowrap"><div className="flex flex-wrap gap-2"><button className="btn-secondary text-xs text-teal-700" onClick={() => startEdit(it)}>Edit</button><button className="btn-secondary text-xs text-red-700" onClick={() => remove(it.id)}>Delete</button></div></td>
             </tr>
           ))}
           {!loading && items.length === 0 && <tr><td colSpan={7} className="p-6 text-slate-500">No inventory items yet. Add products/services so the assistant can share accurate availability and pricing (international, multi-currency). You can also import a CSV.</td></tr>}

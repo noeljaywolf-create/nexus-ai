@@ -1,93 +1,101 @@
-export const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:3002/api/v1";
+// The browser only talks to the same-origin API proxy; cookies never cross a JS-visible boundary.
+export const API_BASE = "/api/v1";
 
 export type Membership = { organizationId: string; organizationName: string; role: string };
 export type AuthState = {
-  accessToken: string;
-  refreshToken: string;
-  refreshExpiresAt: string;
   user: { id: string; fullName: string; email: string };
   memberships: Membership[];
   currentOrgId?: string;
 };
+export type AuthResult = Pick<AuthState, "user" | "memberships">;
 
-const KEY = "nexus_auth";
-let refreshPromise: Promise<AuthState | null> | null = null;
+const ORG_KEY = "nexus_org_id";
+let currentAuth: AuthState | null = null;
+let refreshPromise: Promise<boolean> | null = null;
+const listeners = new Set<(auth: AuthState | null) => void>();
 
-export function getStoredAuth(): AuthState | null {
-  if (typeof window === "undefined") return null;
-  try { const raw = localStorage.getItem(KEY); return raw ? JSON.parse(raw) : null; } catch { return null; }
+export function clearLegacyAuth() {
+  if (typeof window !== "undefined") {
+    try { localStorage.removeItem("nexus_auth"); } catch { /* Storage may be disabled. */ }
+  }
+}
+export function getStoredAuth(): AuthState | null { return currentAuth; }
+export function subscribeAuth(listener: (auth: AuthState | null) => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
 }
 export function setStoredAuth(auth: AuthState | null) {
-  if (typeof window === "undefined") return;
-  if (!auth) localStorage.removeItem(KEY); else localStorage.setItem(KEY, JSON.stringify(auth));
+  currentAuth = auth;
+  if (typeof window !== "undefined") {
+    try {
+      // Purge credentials left behind by older browser versions.
+      clearLegacyAuth();
+      if (auth?.currentOrgId) localStorage.setItem(ORG_KEY, auth.currentOrgId);
+      else localStorage.removeItem(ORG_KEY);
+    } catch { /* In-memory state still works when storage is disabled. */ }
+  }
+  listeners.forEach(listener => listener(auth));
 }
-
-function isExpired(expiresAt?: string) {
-  if (!expiresAt) return true;
-  const t = new Date(expiresAt).getTime();
-  return !Number.isFinite(t) || t <= Date.now();
+export function applyAuthResult(result: AuthResult): AuthState {
+  let preferred: string | null = null;
+  if (typeof window !== "undefined") {
+    try {
+      clearLegacyAuth();
+      preferred = localStorage.getItem(ORG_KEY);
+    } catch { /* Storage may be disabled. */ }
+  }
+  const currentOrgId = result.memberships.find(m => m.organizationId === preferred)?.organizationId
+    ?? result.memberships[0]?.organizationId;
+  const next = { user: result.user, memberships: result.memberships, currentOrgId };
+  setStoredAuth(next);
+  return next;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" ? value as Record<string, unknown> : null;
 }
 
-async function doRefresh(current: AuthState): Promise<AuthState | null> {
-  if (!current.refreshToken || isExpired(current.refreshExpiresAt)) return null;
-  try {
-    const res = await fetch(`${API_BASE}/auth/refresh`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refreshToken: current.refreshToken }),
-    });
-    const text = await res.text();
-    let data: unknown = null; try { data = text ? JSON.parse(text) : null; } catch { data = null; }
-    const record = asRecord(data);
-    if (!res.ok || typeof record?.accessToken !== "string") return null;
-    const next: AuthState = { ...current, ...(record as Partial<AuthState>), currentOrgId: current.currentOrgId || (Array.isArray(record.memberships) ? (record.memberships[0] as Membership | undefined)?.organizationId : undefined) };
-    setStoredAuth(next);
-    return next;
-  } catch {
-    return null;
-  }
-}
-
-async function ensureFreshAuth(): Promise<AuthState | null> {
-  const current = getStoredAuth();
-  if (!current?.refreshToken) return current;
-  // if access token likely still fine, don't refresh preemptively; rely on 401 handling
+async function refreshSession(): Promise<boolean> {
   if (!refreshPromise) {
-    refreshPromise = doRefresh(current).finally(() => { refreshPromise = null; });
+    refreshPromise = (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/auth/browser/refresh`, { method: "POST", credentials: "include" });
+        if (!res.ok) return false;
+        // The browser refresh contract returns user and memberships, not tokens.
+        const result = await res.json() as AuthResult;
+        if (!result?.user || !Array.isArray(result.memberships)) return false;
+        applyAuthResult(result);
+        return true;
+      } catch { return false; }
+    })().finally(() => { refreshPromise = null; });
   }
   return refreshPromise;
 }
 
 function handleSessionExpired() {
   setStoredAuth(null);
-  if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login") && !window.location.pathname.startsWith("/register")) {
+  if (typeof window !== "undefined" && !["/login", "/register"].some(path => window.location.pathname.startsWith(path))) {
     window.location.href = "/login?expired=1";
   }
 }
 
 export async function api<T = unknown>(path: string, opts: RequestInit & { auth?: boolean; org?: boolean; _retried?: boolean } = {}): Promise<T> {
-  const auth = getStoredAuth();
-  const headers: Record<string, string> = { ...(opts.headers as Record<string, string> | undefined ?? {}) };
-  if (!(opts.body instanceof FormData) && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
-  if (opts.auth !== false && auth?.accessToken) headers["Authorization"] = `Bearer ${auth.accessToken}`;
-  const orgId = auth?.currentOrgId || auth?.memberships?.[0]?.organizationId;
-  if (opts.org !== false && orgId) headers["x-org-id"] = orgId;
-  const res = await fetch(`${API_BASE}${path}`, { ...opts, headers });
+  const { auth: needsAuth = true, org = true, _retried, ...request } = opts;
+  const headers = new Headers(request.headers);
+  if (!(request.body instanceof FormData) && request.body != null && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  const orgId = currentAuth?.currentOrgId ?? currentAuth?.memberships[0]?.organizationId;
+  if (org && orgId) headers.set("x-org-id", orgId);
+  const res = await fetch(`${API_BASE}${path}`, { ...request, credentials: "include", headers });
   const text = await res.text();
   let data: unknown = null; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
 
-  if (res.status === 401 && opts.auth !== false && !opts._retried && path !== "/auth/login" && path !== "/auth/register" && path !== "/auth/refresh") {
-    if (opts.signal?.aborted) throw opts.signal.reason ?? new DOMException("Aborted", "AbortError");
-    const refreshed = await ensureFreshAuth();
-    if (opts.signal?.aborted) throw opts.signal.reason ?? new DOMException("Aborted", "AbortError");
-    if (refreshed?.accessToken) {
-      return api<T>(path, { ...opts, _retried: true });
-    }
-    handleSessionExpired();
+  if (res.status === 401 && needsAuth && !_retried && !path.startsWith("/auth/browser/")) {
+    if (request.signal?.aborted) throw request.signal.reason ?? new DOMException("Aborted", "AbortError");
+    const refreshed = await refreshSession();
+    if (request.signal?.aborted) throw request.signal.reason ?? new DOMException("Aborted", "AbortError");
+    if (refreshed) return api<T>(path, { ...opts, _retried: true });
+    // /me is also used to discover whether an anonymous browser has a session.
+    if (path !== "/auth/me") handleSessionExpired();
     throw Object.assign(new Error("Your session expired. Please sign in again."), { status: 401, data, code: "SESSION_EXPIRED" });
   }
 

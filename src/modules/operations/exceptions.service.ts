@@ -1,6 +1,7 @@
 import { withTenantTransaction } from "../../db.js";
 import type { ExceptionsQuery } from "./exceptions.schemas.js";
 import { buildExceptionQueue, type ExceptionFact } from "./exceptions.model.js";
+import { agentIdForConversationAccess } from "../whatsapp/conversation-authorization.js";
 export type { ExceptionItem, ExceptionQueue } from "./exceptions.model.js";
 
 // Explicit tenant predicates supplement RLS, including every lateral lookup and join.
@@ -43,7 +44,8 @@ WITH facts AS MATERIALIZED (
    ORDER BY m.created_at DESC, m.id DESC LIMIT 1
  ) o ON true
  LEFT JOIN outbound_jobs j ON j.message_id = o.id AND j.organization_id = $1
- WHERE c.organization_id = $1 AND c.status IN ('open','pending','handoff')
+  WHERE c.organization_id = $1 AND c.status IN ('open','pending','handoff')
+    AND ($2::uuid IS NULL OR c.assigned_user_id = $2::uuid)
 ), candidates AS (
  (SELECT * FROM facts WHERE status = 'handoff' OR automation_paused
   ORDER BY updated_at ASC, id LIMIT 101)
@@ -61,8 +63,9 @@ SELECT * FROM candidates LIMIT 404`;
 export async function getExceptionQueue(organizationId: string, userId: string | null, query: ExceptionsQuery) {
   return withTenantTransaction(organizationId, userId, async (client) => {
     await client.query("SET LOCAL statement_timeout = '5000ms'");
+    const agentId = await agentIdForConversationAccess(client, organizationId, userId);
     const cfg = await client.query(`SELECT sla_reply_due_minutes, sla_reply_overdue_minutes FROM ai_configs WHERE organization_id = $1 LIMIT 1`, [organizationId]);
-    const result = await client.query<ExceptionFact>(exceptionFactsSql, [organizationId]);
+    const result = await client.query<ExceptionFact>(exceptionFactsSql, [organizationId, agentId]);
     return buildExceptionQueue(result.rows, query, {
       replyDueMinutes: Number(cfg.rows[0]?.sla_reply_due_minutes ?? 30),
       replyOverdueMinutes: Number(cfg.rows[0]?.sla_reply_overdue_minutes ?? 120),

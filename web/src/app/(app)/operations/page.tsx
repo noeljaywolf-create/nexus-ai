@@ -33,12 +33,12 @@ export default function OperationsPage() {
     return () => controller.abort();
   }, [signal, owner, priority, refresh]);
 
-  return <div className="mx-auto max-w-6xl space-y-6 text-slate-900">
+  return <div className="mx-auto min-w-0 max-w-6xl space-y-6 text-slate-900">
     <header className="flex flex-wrap items-start justify-between gap-4">
       <div><p className="text-xs font-semibold uppercase tracking-widest text-teal-800">Staff workspace · review only</p>
-        <h1 className="mt-2 text-3xl font-semibold">Put exceptions first.</h1>
+        <h1 className="mt-2 text-2xl font-semibold sm:text-3xl">Put exceptions first.</h1>
         <p className="mt-2 max-w-2xl text-sm text-slate-600">See who needs a person, why the work surfaced, and what is safe to do next. Opening this workspace never sends a message or resumes AI.</p></div>
-      <div className="flex gap-2"><Link href="/inbox" className="btn-secondary focus-visible:ring-2 focus-visible:ring-teal-600">Open inbox</Link>
+      <div className="flex w-full flex-wrap gap-2 sm:w-auto"><Link href="/inbox" className="btn-secondary focus-visible:ring-2 focus-visible:ring-teal-600">Open inbox</Link>
         <button type="button" disabled={loading} onClick={() => setRefresh(value => value + 1)} className="btn-primary cursor-pointer disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-teal-600">{loading ? "Refreshing…" : "Refresh evidence"}</button></div>
     </header>
 
@@ -46,13 +46,13 @@ export default function OperationsPage() {
       <strong>Uncertain is not failed.</strong> An unknown send may already have reached the customer. Reconcile delivery before considering another send. Human handoffs stay under human control; there are no resend or resume shortcuts here.
     </section>
 
-    <section aria-label="Filter exceptions" className="card flex flex-wrap items-end gap-4 p-4">
-      <label className="flex min-w-48 flex-1 flex-col gap-1 text-sm font-medium">What needs attention
+    <section aria-label="Filter exceptions" className="card flex flex-col gap-4 p-4 sm:flex-row sm:flex-wrap sm:items-end">
+      <label className="flex min-w-0 flex-1 flex-col gap-1 text-sm font-medium sm:min-w-48">What needs attention
         <select value={signal} onChange={event => setSignal(event.target.value)} className={control}><option value="">All exceptions</option>
           {Object.entries(signalNames).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-      <label className="flex min-w-40 flex-1 flex-col gap-1 text-sm font-medium">Owner
+      <label className="flex min-w-0 flex-1 flex-col gap-1 text-sm font-medium sm:min-w-40">Owner
         <select value={owner} onChange={event => setOwner(event.target.value)} className={control}><option value="all">Anyone</option><option value="mine">Assigned to me</option><option value="unassigned">Unassigned</option></select></label>
-      <label className="flex min-w-40 flex-1 flex-col gap-1 text-sm font-medium">Priority
+      <label className="flex min-w-0 flex-1 flex-col gap-1 text-sm font-medium sm:min-w-40">Priority
         <select value={priority} onChange={event => setPriority(event.target.value)} className={control}><option value="">All priorities</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select></label>
     </section>
 
