@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, formatDate } from "@/lib/api";
+import { Alert, EmptyState, LoadingState } from "@/components/ui";
 import { currentAiDraft } from '@/lib/inbox-drafts';
 import { currentOrg, useAuth } from '@/lib/auth';
 import { conversationIdFromSearch } from '@/lib/inbox-deep-link';
@@ -161,8 +162,9 @@ export default function InboxPage() {
     try {
       await api("/learning/feedback", { method: "POST", body: JSON.stringify({ conversationId: selected, ...payload }) });
       if (!silent) setNotice("Feedback captured for governed learning.");
-    } catch {
-      // best-effort: feedback should never block the operator
+    } catch (e: unknown) {
+      // best-effort: never block the operator, but do not hide failures
+      if (!silent) setErr(getErrorMessage(e, "Feedback could not be saved. Your operator action was not blocked."));
     }
   };
 
@@ -288,7 +290,7 @@ export default function InboxPage() {
   useEffect(() => {
     (async () => {
       try { const r = await api<TemplatesResponse>("/whatsapp/templates?limit=100"); setSavedTemplates(r.items || []); }
-      catch { /* permission/config may not allow; manual entry still works */ }
+      catch (e: unknown) { setErr(getErrorMessage(e, "Could not load saved WhatsApp templates. You can still enter a template name manually.")); }
     })();
   }, []);
   const messages = useMemo<Message[]>(() => detail?.messages || detail?.conversation?.messages || [], [detail]);
@@ -329,11 +331,11 @@ export default function InboxPage() {
         <div className="flex items-center justify-between p-2"><h1 className="font-semibold">Inbox (WhatsApp)</h1><button className="text-sm text-teal-700 hover:underline" onClick={load}>Refresh</button></div>
         <p className="text-xs text-slate-500 px-2 pb-2">See and respond to customer conversations from your connected channels (WhatsApp shown by default). Replies follow consent, service-window, and safety rules.</p>
         <div className="px-2 pb-2 grid grid-cols-2 gap-2">
-          <select className="input text-sm py-1.5" value={channelFilter} onChange={e => setChannelFilter(e.target.value)}>
+          <select className="input text-sm py-1.5" value={channelFilter} onChange={e => setChannelFilter(e.target.value)} aria-label="Filter by channel">
             <option value="whatsapp">WhatsApp</option>
             <option value="">All channels</option>
           </select>
-          <select className="input text-sm py-1.5" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
+          <select className="input text-sm py-1.5" value={statusFilter} onChange={e => setStatusFilter(e.target.value)} aria-label="Filter by status">
             <option value="">All statuses</option>
             <option value="open">Open</option>
             <option value="pending">Pending</option>
@@ -341,9 +343,25 @@ export default function InboxPage() {
             <option value="closed">Closed</option>
           </select>
         </div>
+        {err && !selected ? <Alert variant="error" className="mx-2 mb-2" dismissible onDismiss={() => setErr(null)}>{err}</Alert> : null}
         <div className="max-h-[calc(100dvh-19rem)] min-h-52 flex-1 space-y-1 overflow-y-auto overscroll-contain xl:max-h-none">
-          {loading && <div className="p-3 text-sm text-slate-500">Loading conversations...</div>}
-          {!loading && conversations.length === 0 && <div className="p-3 text-sm text-slate-500">No conversations yet. Connect WhatsApp in Settings and inbound customer messages will appear here.</div>}
+          {loading && <LoadingState label="Loading conversations..." className="py-8" />}
+          {!loading && conversations.length === 0 && !err && (
+            <EmptyState
+              className="py-8"
+              title="No conversations yet"
+              description="Connect WhatsApp in Settings and inbound customer messages will appear here."
+              action={<a href="/settings" className="text-sm font-medium text-teal-700 underline">Open settings</a>}
+            />
+          )}
+          {!loading && conversations.length === 0 && err && (
+            <EmptyState
+              className="py-8"
+              title="Could not load conversations"
+              description="Check your connection or permissions, then try Refresh."
+              action={<button type="button" className="btn-secondary text-xs" onClick={load}>Retry</button>}
+            />
+          )}
           {conversations.map((c) => (
             <button key={c.id} disabled={busy} onClick={() => openConv(c.id)} className={`min-h-16 w-full rounded-xl border p-3 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700 ${selected === c.id ? 'bg-teal-50 border-teal-200' : 'bg-white hover:bg-slate-50 border-transparent'}`}>
               <div className="flex items-center justify-between gap-2"><div className="font-medium text-sm truncate">{c.contactName || c.contactPhone || c.contactWaId || 'Contact'}</div><span className="text-[11px] text-slate-500 uppercase">{c.channel || 'whatsapp'}</span></div>
@@ -370,13 +388,13 @@ export default function InboxPage() {
               <div className="hidden xl:block">{conversationActions()}</div>
             </div>
             <details className="border-b px-4 py-3 xl:hidden"><summary className="min-h-10 cursor-pointer py-2 text-sm font-semibold text-teal-800">Conversation actions</summary><div className="pb-2 pt-1">{conversationActions()}</div></details>
-            {notice && <div className="mx-4 mt-3 rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{notice}</div>}
-            {err && <div className="mx-4 mt-3 rounded-lg bg-rose-50 text-rose-700 text-sm px-3 py-2 border border-rose-100">{err}</div>}
-            {syncError && <div role="alert" className="mx-4 mt-3 text-sm text-amber-800">{syncError}</div>}
+            {notice && <Alert variant="success" className="mx-4 mt-3" dismissible onDismiss={() => setNotice(null)}>{notice}</Alert>}
+            {err && <Alert variant="error" className="mx-4 mt-3" dismissible onDismiss={() => setErr(null)}>{err}</Alert>}
+            {syncError && <Alert variant="warning" className="mx-4 mt-3" dismissible onDismiss={() => setSyncError(null)}>{syncError}</Alert>}
             <details className="m-4 rounded-lg border p-3">
               <summary className="cursor-pointer font-medium text-sm">Staff orders and outcomes ({orders.length})</summary>
               <p className="text-xs text-slate-500 mt-2">Retail products, service requests, or general work. Records only: no payment processing, appointment reservation, or automatic customer message. Contact and campaign linkage are inherited from this conversation.</p>
-              {orderError && <p role="alert" className="text-sm text-rose-700 mt-2">{orderError}</p>}
+              {orderError && <Alert variant="error" className="mt-2" dismissible onDismiss={() => setOrderError(null)}>{orderError}</Alert>}
               <form className="grid sm:grid-cols-3 gap-2 mt-3" onSubmit={e => { e.preventDefault(); void createStaffOrder(); }}>
                 <label className="text-xs">Product / service / request<input className="input" required maxLength={200} value={orderName} onChange={e => setOrderName(e.target.value)} /></label>
                 <label className="text-xs">Amount in minor units (e.g. 2500 = USD 25)<input className="input" type="number" required min={0} max={2000000000} step={1} value={orderPrice} onChange={e => setOrderPrice(e.target.value)} /></label>
@@ -390,7 +408,8 @@ export default function InboxPage() {
               <a className="text-xs underline text-teal-700" href="/orders">Full orders and inventory-linked items</a>
             </details>
             <div className="flex-1 overflow-auto p-4 space-y-3 bg-slate-50/40">
-              {messages.length === 0 && <div className="text-sm text-slate-500">No messages loaded.</div>}
+              {selected && !detail && !err ? <LoadingState label="Loading messages..." /> : null}
+              {detail && messages.length === 0 ? <EmptyState title="No messages yet" description="Messages for this conversation will appear here." className="py-8" /> : null}
               {[...messages].reverse().filter((m) => m.status !== 'draft').map((m) => (
                  <div key={m.id || `${m.createdAt ?? "msg"}-${Math.random()}`} className={`max-w-[90%] min-w-0 rounded-2xl border px-3 py-2 text-sm sm:max-w-[85%] sm:px-4 ${m.direction === 'outbound' ? 'ml-auto bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-800'}`}>
                    <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{m.body || `[${m.type || 'message'}]`}</div>
@@ -399,7 +418,7 @@ export default function InboxPage() {
                     {m.status && <span className={`px-1.5 py-0.5 rounded ${m.direction === 'outbound' ? 'bg-teal-800/60 text-teal-50' : statusBadge(m.status)}`}>{m.direction === 'outbound' && (m.metadata?.mode === 'log' || m.providerMessageId?.startsWith('log_')) ? 'Simulated—not delivered' : m.status === 'sent' && m.direction === 'outbound' ? 'Sent to Meta—not yet confirmed delivered' : m.status}</span>}
                     <span>{formatDate(m.createdAt)}</span>
                   </div>
-                  {m.deliveryFailure && <div role="alert" className="mt-2 rounded bg-white p-2 text-rose-800"><b>Delivery error {m.deliveryFailure.code}</b><p>{m.deliveryFailure.message}</p></div>}
+                  {m.deliveryFailure && <Alert variant="error" className="mt-2" title={`Delivery error ${m.deliveryFailure.code}`}>{m.deliveryFailure.message}</Alert>}
                 </div>
               ))}
             </div>

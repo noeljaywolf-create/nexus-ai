@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { Alert, LoadingState } from "@/components/ui";
 
 function getErrorMessage(e: unknown, fallback: string): string {
   if (e instanceof TypeError && e.message === "Failed to fetch") return "Cannot reach the NEXUS API. Check the server connection and try again.";
@@ -105,7 +106,7 @@ export default function SettingsPage() {
   const [waEsBusy, setWaEsBusy] = useState(false);
   const [waControls, setWaControls] = useState<{sendMode: 'log' | 'live'; receiveEnabled: boolean} | null>(null);
   const [waControlsBusy, setWaControlsBusy] = useState(false);
-  const [waControlsFeedback, setWaControlsFeedback] = useState('');
+  const [waControlsFeedback, setWaControlsFeedback] = useState<{ message: string; variant: "success" | "error" } | null>(null);
   const [waAppId, setWaAppId] = useState("");
   const [waAppSecret, setWaAppSecret] = useState("");
   const [waSetupBusy, setWaSetupBusy] = useState(false);
@@ -131,6 +132,9 @@ export default function SettingsPage() {
   const [waTplErr, setWaTplErr] = useState<string | null>(null);
   const [newTpl, setNewTpl] = useState({ name: "", languageCode: "en_US", status: "unknown", category: "", bodyPreview: "", notes: "" });
   const [savingTpl, setSavingTpl] = useState(false);
+  const [loadWarnings, setLoadWarnings] = useState<string[]>([]);
+  const [loadFailures, setLoadFailures] = useState<Record<string, string>>({});
+  const [waEsConfigError, setWaEsConfigError] = useState<string | null>(null);
 
   const loadWaSetup = async () => {
     setWaSetupLoading(true); setWaSetupError(null);
@@ -145,20 +149,27 @@ export default function SettingsPage() {
 
   const loadWaControls = async () => {
     try { const r = await api<JsonRecord>('/whatsapp/controls'); setWaControls(r.controls as {sendMode:'log'|'live';receiveEnabled:boolean} | null); }
-    catch (e: unknown) { setWaControlsFeedback(getErrorMessage(e, 'Could not load sending/receiving controls')); }
+    catch (e: unknown) { setWaControlsFeedback({ message: getErrorMessage(e, 'Could not load sending/receiving controls'), variant: "error" }); }
   };
   useEffect(() => { void loadWaControls(); }, []);
   const changeWaControls = async (next: {sendMode: 'log' | 'live'; receiveEnabled: boolean}) => {
     if (next.sendMode === 'live' && waControls?.sendMode !== 'live' && !window.confirm('Enable real WhatsApp sending for this workspace? New manual replies and enabled AI auto-replies will be sent to Meta. Meta limits and charges may apply. Old simulated replies will not be replayed.')) return;
-    setWaControlsBusy(true); setWaControlsFeedback('');
+    setWaControlsBusy(true); setWaControlsFeedback(null);
     try {
       const r = await api<JsonRecord>('/whatsapp/controls', {method:'PUT', body:JSON.stringify(next), signal:AbortSignal.timeout(15000)});
-      setWaControls(r.controls as {sendMode:'log'|'live';receiveEnabled:boolean} | null); setWaControlsFeedback('WhatsApp controls saved.'); setWaTraces({});
-    } catch (e: unknown) { setWaControlsFeedback(getErrorMessage(e, 'Could not save controls')); }
+      setWaControls(r.controls as {sendMode:'log'|'live';receiveEnabled:boolean} | null); setWaControlsFeedback({ message: 'WhatsApp controls saved.', variant: "success" }); setWaTraces({});
+    } catch (e: unknown) { setWaControlsFeedback({ message: getErrorMessage(e, 'Could not save controls'), variant: "error" }); }
     finally { setWaControlsBusy(false); }
   };
 
   const load = async () => {
+    const warnings: string[] = [];
+    const failures: Record<string, string> = {};
+    const warn = (key: string, label: string, e: unknown) => {
+      const message = getErrorMessage(e, `Failed to load ${label}`);
+      warnings.push(`${label}: ${message}`);
+      failures[key] = message;
+    };
     try { const r = await api<JsonRecord>("/automation/policy"); setPolicy(asRec(r.policy) && Object.keys(asRec(r.policy)).length ? asRec(r.policy) : r); } catch (e: unknown) { setErr(getErrorMessage(e, "An error occurred")); setPolicy({}); }
     try {
       const r = await api<JsonRecord>("/ai/config"); const cfg = (asRec(r.config) && Object.keys(asRec(r.config)).length ? asRec(r.config) : r); setAi(cfg);
@@ -167,15 +178,24 @@ export default function SettingsPage() {
       for (const c of asArr(cfg.capabilities)) edits[asStr(c.capability)] = { provider: asStr(c.provider), model: asStr(c.model), baseUrl: asStr(c.baseUrl), enabled: c.enabled !== false, apiKey: "", clearApiKey: false, hasApiKey: !!c.hasApiKey, source: c.source };
       setCapEdits(edits);
     } catch (e: unknown) { setAiErr(getErrorMessage(e, "Could not load AI config (check permissions).")); setAi({}); }
-    try { const r = await api<JsonRecord>("/channels/accounts"); { const a = asArr(r.accounts); const i = asArr(r.items); setChannels(a.length ? a : i); } } catch { setChannels([]); }
-    try { const r = await api<JsonRecord>("/whatsapp/accounts"); setWaAccounts(asArr(r.accounts)); } catch { setWaAccounts([]); }
-    try { const r = await api<JsonRecord>("/whatsapp/health"); setWaHealth(r); } catch { setWaHealth(null); }
-    try { const r = await api<JsonRecord>("/whatsapp/templates?limit=100"); setWaTemplates(asArr(r.items)); } catch { setWaTemplates([]); }
-    try { const r = await api<JsonRecord>("/api-keys"); { const a = asArr(r.apiKeys); const k = asArr(r.keys); setApiKeys(a.length ? a : k); } } catch { setApiKeys([]); }
+    try { const r = await api<JsonRecord>("/channels/accounts"); { const a = asArr(r.accounts); const i = asArr(r.items); setChannels(a.length ? a : i); } } catch (e: unknown) { warn("channels", "Channel accounts", e); setChannels([]); }
+    try { const r = await api<JsonRecord>("/whatsapp/accounts"); setWaAccounts(asArr(r.accounts)); } catch (e: unknown) { warn("waAccounts", "WhatsApp accounts", e); setWaAccounts([]); }
+    try { const r = await api<JsonRecord>("/whatsapp/health"); setWaHealth(r); } catch (e: unknown) { warn("waHealth", "WhatsApp health diagnostics", e); setWaHealth(null); }
+    try { const r = await api<JsonRecord>("/whatsapp/templates?limit=100"); setWaTemplates(asArr(r.items)); } catch (e: unknown) { warn("waTemplates", "WhatsApp templates", e); setWaTemplates([]); }
+    try { const r = await api<JsonRecord>("/api-keys"); { const a = asArr(r.apiKeys); const k = asArr(r.keys); setApiKeys(a.length ? a : k); } } catch (e: unknown) { warn("apiKeys", "API keys", e); setApiKeys([]); }
+    setLoadFailures(failures);
+    setLoadWarnings(warnings);
     setLoaded(true);
   };
   useEffect(() => { load(); }, []);
-  const loadWaEsConfig = async () => { try { setWaEsConfig(await api<JsonRecord>("/whatsapp/embedded-signup/config", { signal: AbortSignal.timeout(15_000) })); } catch { setWaEsConfig(null); } };
+  const loadWaEsConfig = async () => {
+    setWaEsConfigError(null);
+    try { setWaEsConfig(await api<JsonRecord>("/whatsapp/embedded-signup/config", { signal: AbortSignal.timeout(15_000) })); }
+    catch (e: unknown) {
+      setWaEsConfig(null);
+      setWaEsConfigError(getErrorMessage(e, "Could not load Meta connect configuration."));
+    }
+  };
   useEffect(() => { void loadWaSetup(); void loadWaEsConfig(); }, []);
 
 
@@ -235,8 +255,12 @@ export default function SettingsPage() {
 
   const detectLocal = async () => {
     setCheckingLocal(true);
+    setSimpleErr(null);
     try { const r = await api<JsonRecord>("/ai/local-availability"); setLocalAi(r); }
-    catch { setLocalAi({ ollama: { available: false, baseUrl: null, models: [] } }); }
+    catch (e: unknown) {
+      setLocalAi({ ollama: { available: false, baseUrl: null, models: [] } });
+      setSimpleErr(getErrorMessage(e, "Could not check for local Ollama on this server."));
+    }
     finally { setCheckingLocal(false); }
   };
 
@@ -282,8 +306,12 @@ export default function SettingsPage() {
   };
 
   const refreshWaMeta = async () => {
-    try { const h = await api<JsonRecord>("/whatsapp/health"); setWaHealth(h); } catch { /* ignore */ }
-    try { const t = await api<JsonRecord>("/whatsapp/templates?limit=100"); setWaTemplates(asArr(t.items)); } catch { /* ignore */ }
+    const failures: string[] = [];
+    try { const h = await api<JsonRecord>("/whatsapp/health"); setWaHealth(h); }
+    catch (e: unknown) { failures.push(getErrorMessage(e, "Failed to refresh WhatsApp health")); }
+    try { const t = await api<JsonRecord>("/whatsapp/templates?limit=100"); setWaTemplates(asArr(t.items)); }
+    catch (e: unknown) { failures.push(getErrorMessage(e, "Failed to load WhatsApp templates")); }
+    if (failures.length) setWaErr(failures.join(" "));
   };
 
   const connectWhatsapp = async () => {
@@ -329,7 +357,15 @@ export default function SettingsPage() {
           if (data?.type === "WA_EMBEDDED_SIGNUP" && (data?.event === "FINISH" || data?.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING")) {
             sessionInfo = data.data || {};
           }
-        } catch {}
+        } catch (e: unknown) {
+          const raw = typeof event.data === "string" ? event.data : "";
+          if (raw.includes("WA_EMBEDDED_SIGNUP")) {
+            console.warn("[settings] Could not parse Meta embedded signup message", e);
+            setWaErr("Received a Meta signup message but could not read it. Please try connecting again.");
+          } else {
+            console.warn("[settings] Ignored unparseable postMessage event", e);
+          }
+        }
       };
       window.addEventListener("message", onMessage);
       await new Promise<void>((resolve, reject) => {
@@ -455,7 +491,7 @@ export default function SettingsPage() {
     catch (e: unknown) { setKeyErr(getErrorMessage(e, "Failed to revoke key")); }
   };
 
-  if (!loaded) return <div className="card p-6 text-slate-500" role="status">Loading settings…</div>;
+  if (!loaded) return <div className="card p-6"><LoadingState label="Loading settings…" /></div>;
 
   return (
     <div className="space-y-6 max-w-5xl">
@@ -463,8 +499,13 @@ export default function SettingsPage() {
         <h1 className="text-2xl font-semibold">Settings</h1>
         <p className="text-sm text-slate-500 mt-1">Get your customer service agent ready in plain language. The built-in agent works out of the box — external AI is optional.</p>
       </div>
-      {msg && <div className="card p-3 bg-emerald-50 text-emerald-800 text-sm border-emerald-200">{msg}</div>}
-      {err && <div className="card p-3 bg-rose-50 text-rose-800 text-sm border-rose-200">{err}</div>}
+      {msg && <Alert variant="success" dismissible onDismiss={() => setMsg(null)}>{msg}</Alert>}
+      {err && <Alert variant="error" dismissible onDismiss={() => setErr(null)}>{err}</Alert>}
+      {loadWarnings.length > 0 && (
+        <Alert variant="warning" title="Some settings data could not be loaded" dismissible onDismiss={() => setLoadWarnings([])}>
+          <ul className="list-disc pl-5 space-y-1">{loadWarnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+        </Alert>
+      )}
 
       {/* Simple, zero-config setup */}
       <section id="setup" className="card p-5 space-y-4 border-teal-200 bg-gradient-to-br from-teal-50/60 to-white">
@@ -476,8 +517,8 @@ export default function SettingsPage() {
           </div>
           <span className="badge bg-teal-100 text-teal-800 border border-teal-200">Safe default mode</span>
         </div>
-        {simpleMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{simpleMsg}</div>}
-        {simpleErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-sm px-3 py-2 border border-rose-200">{simpleErr}</div>}
+        {simpleMsg && <Alert variant="success" dismissible onDismiss={() => setSimpleMsg(null)}>{simpleMsg}</Alert>}
+        {simpleErr && <Alert variant="error" dismissible onDismiss={() => setSimpleErr(null)}>{simpleErr}</Alert>}
         <div className="grid sm:grid-cols-2 gap-3">
           <label className="flex items-center gap-3 p-3 border rounded-xl bg-white"><input type="checkbox" checked={ai ? !!ai.enabled : true} onChange={e => setAi({ ...(ai || {}), enabled: e.target.checked })} /><div><div className="font-medium">Agent on</div><div className="text-xs text-slate-500">Let NEXUS help with customer messages.</div></div></label>
           <label className="flex items-center gap-3 p-3 border rounded-xl bg-white"><input type="checkbox" checked={ai ? !!ai.autoReply : true} onChange={e => setAi({ ...(ai || {}), autoReply: e.target.checked })} /><div><div className="font-medium">Reply automatically (safe)</div><div className="text-xs text-slate-500">Send helpful replies when safe; hand off when unsure or for sensitive issues.</div></div></label>
@@ -539,10 +580,9 @@ export default function SettingsPage() {
                 </div>
               )}
               {Array.isArray(testResult.infoMissing) && testResult.infoMissing.length > 0 && (
-                <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
-                  <b>Information missing / not confirmed:</b>
-                  <ul className="mt-1 list-disc pl-5 space-y-0.5">{testResult.infoMissing.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul>
-                </div>
+                <Alert variant="warning" title="Information missing / not confirmed">
+                  <ul className="list-disc pl-5 space-y-0.5">{testResult.infoMissing.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul>
+                </Alert>
               )}
               {testResult.reasoning ? <div className="text-xs text-slate-600"><b>How it decided:</b> {asStr(testResult.reasoning)}</div> : null}
               {testResult.handoffReason ? <div className="text-xs text-slate-600"><b>Handoff reason:</b> {asStr(testResult.handoffReason)}</div> : null}
@@ -562,8 +602,8 @@ export default function SettingsPage() {
           </div>
           <a href="/inbox" className="btn-secondary text-sm shrink-0">Open Inbox</a>
         </div>
-        {waMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{waMsg}</div>}
-        {waErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-sm px-3 py-2 border border-rose-200">{waErr}</div>}
+        {waMsg && <Alert variant="success" dismissible onDismiss={() => setWaMsg(null)}>{waMsg}</Alert>}
+        {waErr && <Alert variant="error" dismissible onDismiss={() => setWaErr(null)}>{waErr}</Alert>}
         <div className="border rounded-xl p-4 space-y-3">
           <h3 className="font-medium">WhatsApp sending & receiving</h3>
           {waControls ? <>
@@ -574,7 +614,7 @@ export default function SettingsPage() {
             </div>
             <p className="text-xs text-slate-600">Controls apply only to this workspace, without editing .env or restarting. Receiving requires a running public HTTPS webhook and Meta subscriptions. Real sending includes enabled AI auto-replies; Meta rules still apply. Simulated replies are never replayed.</p>
           </> : <button className="btn-secondary" onClick={loadWaControls}>Load sending & receiving controls</button>}
-          {waControlsFeedback && <p role="status" className="text-sm">{waControlsFeedback}</p>}
+          {waControlsFeedback && <Alert variant={waControlsFeedback.variant} dismissible onDismiss={() => setWaControlsFeedback(null)}>{waControlsFeedback.message}</Alert>}
         </div>
         <div className="border rounded-xl p-4 bg-blue-50/40 border-blue-200 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
@@ -584,22 +624,23 @@ export default function SettingsPage() {
             </div>
             <button className="btn-primary shrink-0" onClick={connectWhatsAppMeta} disabled={waEsBusy}>{waEsBusy ? "Connecting…" : "Connect with Meta"}</button>
           </div>
-          {waEsConfig && !waEsConfig.available && <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">One-click Meta connect is not set up on this server yet. A one-time platform setup is needed (Meta app, Embedded Signup config, redirect/webhook settings). You can use manual setup below.</p>}
+          {waEsConfigError && <Alert variant="warning" dismissible onDismiss={() => setWaEsConfigError(null)}>{waEsConfigError}</Alert>}
+          {waEsConfig && !waEsConfig.available && <Alert variant="warning">One-click Meta connect is not set up on this server yet. A one-time platform setup is needed (Meta app, Embedded Signup config, redirect/webhook settings). You can use manual setup below.</Alert>}
           <p className="text-xs text-slate-500">After connecting, NEXUS can receive messages (when webhooks are reachable), help in Inbox, and use AI auto-replies/follow-ups based on your workspace settings and Meta rules.</p>
         </div>
         <div id="whatsapp-meta-setup" className="scroll-mt-28 border rounded-xl p-4 bg-slate-50 space-y-3">
           <h3 className="font-medium">Meta app setup (owners and admins) — manual/advanced</h3>
-          {waSetupLoading && <p role="status" className="text-sm text-slate-600">Loading Meta app settings...</p>}
-          {waSetupError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900"><p>Meta app setup could not load: {waSetupError}</p><button className="btn-secondary mt-2" onClick={loadWaSetup}>Retry loading setup</button></div>}
+          {waSetupLoading && <LoadingState label="Loading Meta app settings..." size="sm" className="justify-start p-0 py-2" />}
+          {waSetupError && <Alert variant="error" title="Meta app setup could not load" action={<button className="btn-secondary text-xs" onClick={loadWaSetup}>Retry loading setup</button>}>{waSetupError}</Alert>}
           {waSetup && <>
           <p className="text-sm text-slate-600">Enter these once from Meta → App settings → Basic. Secrets are encrypted and never shown again. No .env edits or server restart needed for these credentials.</p>
-          {(!waSetup.appId || !waSetup.hasAppSecret) && <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Verification is blocked: {!waSetup.appId ? "Meta App ID is missing. " : ""}{!waSetup.hasAppSecret ? "Meta App Secret is missing. " : ""}Enter and save the matching App ID and App Secret below before verifying your number.</p>}
+          {(!waSetup.appId || !waSetup.hasAppSecret) && <Alert variant="warning">Verification is blocked: {!waSetup.appId ? "Meta App ID is missing. " : ""}{!waSetup.hasAppSecret ? "Meta App Secret is missing. " : ""}Enter and save the matching App ID and App Secret below before verifying your number.</Alert>}
           <div className="grid grid-cols-1 gap-4">
             <div><label className="label" htmlFor="wa-app-id">Meta App ID</label><input id="wa-app-id" className="input w-full min-w-0 h-12 font-mono" inputMode="numeric" value={waAppId} onChange={e => setWaAppId(e.target.value)} autoComplete="off" placeholder="Numeric App ID from Meta → App settings → Basic" /></div>
             <div><label className="label" htmlFor="wa-app-secret">Meta App Secret</label><input id="wa-app-secret" className="input w-full min-w-0 h-12 font-mono" type="password" value={waAppSecret} onChange={e => setWaAppSecret(e.target.value)} autoComplete="new-password" placeholder={waSetup.source === "workspace" && waSetup.hasAppSecret ? "Saved securely — leave blank to keep your existing workspace secret" : "Paste the matching App Secret from Meta → App settings → Basic"} /></div>
           </div>
           <button className="btn-secondary" onClick={saveWaSetup} disabled={waSetupBusy || !waAppId.trim()}>{waSetupBusy ? "Saving..." : "Save Meta app settings"}</button>
-          {waSetupSaveResult && <div role={waSetupSaveResult.ok ? "status" : "alert"} className={`rounded-lg border p-3 text-sm ${waSetupSaveResult.ok ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-rose-200 bg-rose-50 text-rose-900"}`}>{waSetupSaveResult.message}</div>}
+          {waSetupSaveResult && <Alert variant={waSetupSaveResult.ok ? "success" : "error"} dismissible onDismiss={() => setWaSetupSaveResult(null)}>{waSetupSaveResult.message}</Alert>}
           {waSetup.verifyToken && <div className="text-sm space-y-2">
             <div><b>Webhook path:</b> <code className="break-all">{asStr(waSetup.webhookPath)}</code></div>
             <div><label className="label" htmlFor="wa-verify-token">Webhook verify token (copy into Meta)</label><input id="wa-verify-token" className="input font-mono" readOnly value={asStr(waSetup.verifyToken)} onFocus={e => e.target.select()} /></div>
@@ -646,12 +687,8 @@ export default function SettingsPage() {
                   </div>
                   {waVerifyBusy === String(aa.id) && <p role="status" className="text-xs text-slate-600">Checking credentials with Meta. No message will be sent.</p>}
                   {waTraceBusy === String(aa.id) && <p role="status" className="text-xs text-slate-600">Running read-only checks (webhook events, NEXUS capture, Meta subscriptions). No messages are sent.</p>}
-                  {waVerifyResults[String(aa.id)] && <div role={waVerifyResults[String(aa.id)].ok ? "status" : "alert"} className={`rounded-lg border p-2 text-xs whitespace-normal break-words ${waVerifyResults[String(aa.id)].ok ? "bg-emerald-50 border-emerald-200 text-emerald-900" : "bg-rose-50 border-rose-200 text-rose-900"}`}>
-                    <b>{waVerifyResults[String(aa.id)].ok ? "Verification successful" : "Verification failed"}</b>
-                    <p className="mt-1">{waVerifyResults[String(aa.id)].message}</p>
-                    {!waVerifyResults[String(aa.id)].ok && <button className="mt-2 font-medium underline" onClick={() => { document.getElementById("whatsapp-meta-setup")?.scrollIntoView({ behavior: "smooth", block: "center" }); document.getElementById("wa-app-id")?.focus({ preventScroll: true }); }}>Open Meta app setup</button>}
-                  </div>}
-                  {waTraces[String(aa.id)]?.error ? <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-900"><b>Trace failed</b><p className="mt-1">{asStr(waTraces[String(aa.id)].error)}</p></div> : null}
+                  {waVerifyResults[String(aa.id)] && <Alert variant={waVerifyResults[String(aa.id)].ok ? "success" : "error"} title={waVerifyResults[String(aa.id)].ok ? "Verification successful" : "Verification failed"} action={!waVerifyResults[String(aa.id)].ok ? <button className="font-medium underline" onClick={() => { document.getElementById("whatsapp-meta-setup")?.scrollIntoView({ behavior: "smooth", block: "center" }); document.getElementById("wa-app-id")?.focus({ preventScroll: true }); }}>Open Meta app setup</button> : undefined}>{waVerifyResults[String(aa.id)].message}</Alert>}
+                  {waTraces[String(aa.id)]?.error ? <Alert variant="error" title="Trace failed">{asStr(waTraces[String(aa.id)].error)}</Alert> : null}
                   {waTraces[String(aa.id)] && !waTraces[String(aa.id)].error && <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs space-y-2 whitespace-normal break-words">
                     <div className="font-medium">Delivery & capture trace</div>
                     <div className="text-slate-700">Mode: <b>{String((waTraces[String(aa.id)] as JsonRecord).sendMode ?? "")}</b> • Webhook events (this number): <b>{Number(((waTraces[String(aa.id)].webhook as JsonRecord | undefined)?.eventsForPhoneNumber as JsonRecord | undefined)?.total ?? 0)}</b> • Inbound captured: <b>{Number(((waTraces[String(aa.id)].capture as JsonRecord | undefined)?.inboundMessages as JsonRecord | undefined)?.total ?? 0)}</b> • Outbound recorded: <b>{Number(((waTraces[String(aa.id)].capture as JsonRecord | undefined)?.outboundMessages as JsonRecord | undefined)?.total ?? 0)}</b></div>
@@ -677,7 +714,7 @@ export default function SettingsPage() {
                 </td>
               </tr>
             ); })}
-            {waAccounts.length === 0 && <tr><td colSpan={5} className="p-4 text-slate-500">No WhatsApp accounts connected yet. Add one above to see inbound conversations in the Inbox.</td></tr>}
+            {waAccounts.length === 0 && <tr><td colSpan={5} className="p-4 text-slate-500">{loadFailures.waAccounts ? `Could not load WhatsApp accounts: ${loadFailures.waAccounts}` : "No WhatsApp accounts connected yet. Add one above to see inbound conversations in the Inbox."}</td></tr>}
           </tbody></table>
         </div>
 
@@ -695,14 +732,14 @@ export default function SettingsPage() {
                 <div className="text-xs text-slate-700"><b>Webhook config (server):</b> verify token {asRec(waHealth.webhook).verifyTokenConfigured ? 'configured' : 'not configured'}, app secret {asRec(waHealth.webhook).appSecretConfigured ? 'configured' : 'not configured'}, app ID {asRec(waHealth.webhook).appIdConfigured ? 'configured' : 'not configured'} · expected path <code className="bg-slate-100 px-1 rounded">{asStr(asRec(waHealth.webhook).expectedPath, '/webhooks/whatsapp')}</code></div>
                 <ul className="text-xs text-slate-600 list-disc pl-5 space-y-1">{asArr(waHealth.notes).map((n, i) => <li key={i}>{asStr(n)}</li>)}</ul>
               </div>
-            ) : <div className="text-sm text-slate-500">Health info unavailable. Ensure you have permission to manage WhatsApp and the API is reachable.</div>}
+            ) : <div className="text-sm text-slate-500">{loadFailures.waHealth ? `Could not load WhatsApp health diagnostics: ${loadFailures.waHealth}` : "Health info unavailable. Ensure you have permission to manage WhatsApp and the API is reachable."}</div>}
           </div>
 
           <div className="border rounded-xl p-4 bg-white space-y-3">
             <h3 className="font-medium">Saved templates (for Inbox)</h3>
             <p className="text-xs text-slate-500">Save approved WhatsApp template names/languages so operators can select them quickly in the Inbox. Template approval and delivery are managed in Meta/WhatsApp; this list is a managed reference.</p>
-            {waTplMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-xs px-3 py-2 border border-emerald-200">{waTplMsg}</div>}
-            {waTplErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-xs px-3 py-2 border border-rose-200">{waTplErr}</div>}
+            {waTplMsg && <Alert variant="success" dismissible onDismiss={() => setWaTplMsg(null)}>{waTplMsg}</Alert>}
+            {waTplErr && <Alert variant="error" dismissible onDismiss={() => setWaTplErr(null)}>{waTplErr}</Alert>}
             <div className="grid sm:grid-cols-2 gap-2">
               <input className="input" placeholder="Template name (e.g. order_update)" value={newTpl.name} onChange={e => setNewTpl({ ...newTpl, name: e.target.value })} />
               <input className="input" placeholder="Language (e.g. en_US)" value={newTpl.languageCode} onChange={e => setNewTpl({ ...newTpl, languageCode: e.target.value })} />
@@ -715,7 +752,7 @@ export default function SettingsPage() {
             <div className="max-h-56 overflow-auto border rounded-lg">
               <table className="w-full text-xs"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-2">Name</th><th>Lang</th><th>Status</th><th></th></tr></thead><tbody>
                 {waTemplates.map((t) => { const tt = t as JsonRecord; return (<tr key={String(tt.id)} className="border-t"><td className="p-2 font-medium">{String(tt.name || "")}<div className="text-slate-500 font-normal">{String(tt.bodyPreview || tt.notes || "")}</div></td><td>{String(tt.languageCode || "")}</td><td><span className={`badge ${String(tt.status) === 'approved' ? 'bg-emerald-100 text-emerald-700' : String(tt.status) === 'rejected' ? 'bg-rose-100 text-rose-700' : String(tt.status) === 'pending' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-700'}`}>{String(tt.status || "")}</span></td><td><button className="text-red-600 hover:underline" onClick={() => deleteWaTemplate(String(tt.id))}>Remove</button></td></tr>); })}
-                {waTemplates.length === 0 && <tr><td colSpan={4} className="p-3 text-slate-500">No saved templates yet. Add approved template names to make sending from Inbox easier.</td></tr>}
+                {waTemplates.length === 0 && <tr><td colSpan={4} className="p-3 text-slate-500">{loadFailures.waTemplates ? `Could not load WhatsApp templates: ${loadFailures.waTemplates}` : "No saved templates yet. Add approved template names to make sending from Inbox easier."}</td></tr>}
               </tbody></table>
             </div>
           </div>
@@ -735,8 +772,8 @@ export default function SettingsPage() {
           <div className="space-y-6 pt-2">
             <div className="space-y-4">
               <div className="flex items-start justify-between gap-3"><div><h3 className="font-medium">AI agent & model API</h3><p className="text-sm text-slate-500 mt-1">Connect provider APIs for replies/assist. These are provider API credentials (usage-billed), not ChatGPT/Claude subscription sign-ins.</p></div><span className={`badge ${ai?.enabled ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-700'}`}>{ai?.enabled ? 'Enabled' : 'Disabled'}</span></div>
-              {aiMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{aiMsg}</div>}
-              {aiErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-sm px-3 py-2 border border-rose-200">{aiErr}</div>}
+              {aiMsg && <Alert variant="success" dismissible onDismiss={() => setAiMsg(null)}>{aiMsg}</Alert>}
+              {aiErr && <Alert variant="error" dismissible onDismiss={() => setAiErr(null)}>{aiErr}</Alert>}
               {ai && (<>
                 <div className="grid sm:grid-cols-2 gap-4">
                   <label className="flex items-center gap-3 p-3 border rounded-xl"><input type="checkbox" checked={!!ai.enabled} onChange={e => setAi({ ...ai, enabled: e.target.checked })} /><div><div className="font-medium">Enable AI agent</div><div className="text-xs text-slate-500">Allow the agent to assist/respond.</div></div></label>
@@ -760,8 +797,8 @@ export default function SettingsPage() {
 
             <div className="space-y-4 border-t pt-4">
               <div><h3 className="font-medium">Provider routing per capability (optional)</h3><p className="text-sm text-slate-500 mt-1">Use different providers/models for chat, copy, images, and video. Only needed if you want to mix models.</p></div>
-              {capMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{capMsg}</div>}
-              {capErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-sm px-3 py-2 border border-rose-200">{capErr}</div>}
+              {capMsg && <Alert variant="success" dismissible onDismiss={() => setCapMsg(null)}>{capMsg}</Alert>}
+              {capErr && <Alert variant="error" dismissible onDismiss={() => setCapErr(null)}>{capErr}</Alert>}
               <div className="grid lg:grid-cols-2 gap-4">
                 {([
                   { key: "chat", label: "Chat, inbox agent & assist", desc: "Replies, qualification, handoff decisions, and inbox copilot.", providers: [["fallback","Fallback (built-in)"],["ollama","Ollama (local)"],["openai","OpenAI API"],["anthropic","Anthropic API"],["gemini","Gemini API"]] },
@@ -796,8 +833,8 @@ export default function SettingsPage() {
 
       <section className="card p-5 space-y-4">
         <div><h2 className="font-semibold">Other channels (optional)</h2><p className="text-sm text-slate-500 mt-1">Register other channel/account IDs (Messenger, Instagram, Facebook, etc.). Live messaging requires provider credentials/webhooks configured on the backend.</p></div>
-        {chMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{chMsg}</div>}
-        {chErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-sm px-3 py-2 border border-rose-200">{chErr}</div>}
+        {chMsg && <Alert variant="success" dismissible onDismiss={() => setChMsg(null)}>{chMsg}</Alert>}
+        {chErr && <Alert variant="error" dismissible onDismiss={() => setChErr(null)}>{chErr}</Alert>}
         <div className="grid sm:grid-cols-4 gap-3 items-end">
           <div><label className="label">Channel</label><select className="input" value={newCh.channel} onChange={e => setNewCh({ ...newCh, channel: e.target.value })}><option value="messenger">Messenger</option><option value="instagram">Instagram</option><option value="facebook">Facebook</option><option value="whatsapp">WhatsApp (generic)</option><option value="email">Email</option><option value="sms">SMS</option><option value="webchat">Webchat</option></select></div>
           <div><label className="label">Name (optional)</label><input className="input" value={newCh.name} onChange={e => setNewCh({ ...newCh, name: e.target.value })} placeholder="e.g. Main Page" /></div>
@@ -807,7 +844,7 @@ export default function SettingsPage() {
         <div className="overflow-auto border rounded-xl bg-white">
           <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Channel</th><th>Name</th><th>External ID</th><th>Status</th></tr></thead><tbody>
             {channels.map((c) => { const cc = c as JsonRecord; return (<tr key={String(cc.id)} className="border-t"><td className="p-3 font-medium">{String(cc.channel || "")}</td><td>{String(cc.name || "—")}</td><td className="font-mono text-xs">{String(cc.externalId || cc.external_id || "—")}</td><td><span className="badge bg-slate-100 text-slate-700">{String(cc.status || "")}</span></td></tr>); })}
-            {channels.length === 0 && <tr><td colSpan={4} className="p-4 text-slate-500">No channel accounts saved yet.</td></tr>}
+            {channels.length === 0 && <tr><td colSpan={4} className="p-4 text-slate-500">{loadFailures.channels ? `Could not load channel accounts: ${loadFailures.channels}` : "No channel accounts saved yet."}</td></tr>}
           </tbody></table>
         </div>
       </section>
@@ -831,9 +868,9 @@ export default function SettingsPage() {
             </div>
             <div className="space-y-4 border-t pt-4">
               <div><h3 className="font-medium">API keys & integrations (developers)</h3><p className="text-sm text-slate-500 mt-1">Create scoped API keys for external systems. MCP is available at <code>/mcp</code>.</p></div>
-              {keyMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{keyMsg}</div>}
-              {keyErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-sm px-3 py-2 border border-rose-200">{keyErr}</div>}
-              {createdSecret && <div className="rounded-lg bg-amber-50 border border-amber-200 p-3"><div className="text-sm font-medium text-amber-900">New API key secret (copy now)</div><code className="block mt-1 text-xs break-all bg-white border rounded p-2">{createdSecret}</code></div>}
+              {keyMsg && <Alert variant="success" dismissible onDismiss={() => setKeyMsg(null)}>{keyMsg}</Alert>}
+              {keyErr && <Alert variant="error" dismissible onDismiss={() => setKeyErr(null)}>{keyErr}</Alert>}
+              {createdSecret && <Alert variant="warning" title="New API key secret (copy now)"><code className="block mt-1 text-xs break-all bg-white border rounded p-2">{createdSecret}</code></Alert>}
               <div className="grid sm:grid-cols-2 gap-3">
                 <div><label className="label">Key name</label><input className="input" value={newKey.name} onChange={e => setNewKey({ ...newKey, name: e.target.value })} placeholder="e.g. Integration" /></div>
                 <div><label className="label">Scopes</label><div className="flex flex-wrap gap-2">{API_SCOPES.map(s => <label key={s} className={`text-xs px-2 py-1 rounded-lg border cursor-pointer ${newKey.scopes.includes(s) ? "bg-teal-50 border-teal-300 text-teal-800" : "bg-white"}`}><input type="checkbox" className="mr-1" checked={newKey.scopes.includes(s)} onChange={() => toggleScope(s)} />{s}</label>)}</div></div>
@@ -842,7 +879,7 @@ export default function SettingsPage() {
               <div className="overflow-auto border rounded-xl bg-white">
                 <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Name</th><th>Prefix/ID</th><th>Scopes</th><th>Status</th><th></th></tr></thead><tbody>
                   {apiKeys.map((k) => { const kk = k as JsonRecord; return (<tr key={String(kk.id)} className="border-t"><td className="p-3 font-medium">{String(kk.name || "")}</td><td className="font-mono text-xs">{String(kk.keyPrefix || kk.prefix || String(kk.id || "").slice(0,8))}</td><td className="text-xs text-slate-600">{Array.isArray(kk.scopes) ? (kk.scopes as string[]).join(", ") : "—"}</td><td><span className={`badge ${kk.revokedAt ? "bg-rose-100 text-rose-700" : "bg-emerald-100 text-emerald-700"}`}>{kk.revokedAt ? "Revoked" : "Active"}</span></td><td>{!kk.revokedAt && <button className="text-xs text-red-600 hover:underline" onClick={() => revokeApiKey(String(kk.id))}>Revoke</button>}</td></tr>); })}
-                  {apiKeys.length === 0 && <tr><td colSpan={5} className="p-4 text-slate-500">No API keys yet.</td></tr>}
+                  {apiKeys.length === 0 && <tr><td colSpan={5} className="p-4 text-slate-500">{loadFailures.apiKeys ? `Could not load API keys: ${loadFailures.apiKeys}` : "No API keys yet."}</td></tr>}
                 </tbody></table>
               </div>
             </div>

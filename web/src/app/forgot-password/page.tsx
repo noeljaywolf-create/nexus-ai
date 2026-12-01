@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { api } from "@/lib/api";
+import { Alert } from "@/components/ui";
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
@@ -37,12 +38,12 @@ export default function ForgotPasswordPage() {
             <label className="label" htmlFor="email">Email</label>
             <input id="email" className="input" type="email" autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} required />
           </div>
-          {error && <p role="alert" className="rounded-lg bg-red-50 text-red-700 text-sm px-3 py-2 border border-red-200">{error}</p>}
-          {message && <p role="status" className="rounded-lg bg-teal-50 text-teal-800 text-sm px-3 py-2 border border-teal-200">{message}</p>}
-          {devResetToken && <p className="text-sm text-amber-800">Email sending is in test mode. <Link className="underline" href={`/reset-password#token=${encodeURIComponent(devResetToken)}`}>Open reset link</Link>.</p>}
+          {error && <Alert variant="error">{error}</Alert>}
+          {message && <Alert variant="success">{message}</Alert>}
+          {devResetToken && <Alert variant="warning">Email sending is in test mode. <Link className="font-medium underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700" href={`/reset-password#token=${encodeURIComponent(devResetToken)}`}>Open reset link</Link>.</Alert>}
           <button className="btn-primary w-full" type="submit" disabled={busy}>{busy ? "Sending…" : "Send reset link"}</button>
         </form>
-        <p className="text-sm text-slate-500"><Link href="/login" className="text-teal-700 font-medium hover:underline">Back to sign in</Link></p>
+        <p className="text-sm text-slate-500"><Link href="/login" className="font-medium text-teal-700 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700">Back to sign in</Link></p>
       </div>
     </div>
   );

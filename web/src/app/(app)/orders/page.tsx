@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api, formatDate, formatMoney } from "@/lib/api";
+import { Alert, EmptyState, LoadingState, PageHeader } from "@/components/ui";
 
 type OrderItem = { id?: string; name?: string };
 type Order = {
@@ -31,12 +32,27 @@ function getErrorMessage(e: unknown, fallback: string) {
 
 export default function OrdersPage() {
   const [data, setData] = useState<OrdersResponse>({ orders: [], total: 0 });
+  const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  useEffect(()=>{ (async()=>{ try{ setData(await api<OrdersResponse>('/orders?limit=50')); }catch{} })(); }, []);
+  const [err, setErr] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true);
+    setErr(null);
+    try {
+      setData(await api<OrdersResponse>("/orders?limit=50"));
+    } catch (e: unknown) {
+      setErr(getErrorMessage(e, "Failed to load orders."));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { void load(); }, []);
 
   const exportCsv = async () => {
-    setExporting(true); setMsg(null);
+    setExporting(true); setMsg(null); setErr(null);
     try {
       const res = await api<OrdersResponse>('/orders?limit=200');
       const rows: Order[] = res.orders || [];
@@ -54,23 +70,55 @@ export default function OrdersPage() {
       const a = document.createElement("a"); a.href = url; a.download = "nexus-orders.csv"; a.click();
       URL.revokeObjectURL(url);
       setMsg(`Exported ${rows.length} order(s).`);
-    } catch (e: unknown) { setMsg(getErrorMessage(e, "Export failed")); }
+    } catch (e: unknown) { setErr(getErrorMessage(e, "Export failed.")); }
     finally { setExporting(false); }
   };
 
+  const orders = data.orders || [];
+
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-        <div><h1 className="text-2xl font-semibold">Orders & revenue</h1><p className="text-sm text-slate-500 mt-1">Commerce linked to conversations and campaigns for closed-loop ROI attribution.</p></div>
-        <div className="flex gap-2"><button className="btn-secondary" onClick={exportCsv} disabled={exporting}>{exporting ? "Exporting..." : "Export CSV"}</button></div>
-      </div>
-      {msg && <div className="text-sm text-slate-600">{msg}</div>}
+      <PageHeader
+        title="Orders & revenue"
+        description="Commerce linked to conversations and campaigns for closed-loop ROI attribution."
+        actions={
+          <div className="flex gap-2">
+            <button className="btn-secondary" onClick={() => void load()} disabled={loading}>Refresh</button>
+            <button className="btn-secondary" onClick={() => void exportCsv()} disabled={exporting || loading}>{exporting ? "Exporting..." : "Export CSV"}</button>
+          </div>
+        }
+      />
+      {err ? <Alert variant="error" dismissible onDismiss={() => setErr(null)} title="Orders could not be loaded">{err}</Alert> : null}
+      {msg ? <Alert variant="success" dismissible onDismiss={() => setMsg(null)}>{msg}</Alert> : null}
       <div className="card p-0 overflow-auto">
-        <table className="mobile-records w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Order</th><th>Status</th><th>Total</th><th>Items</th><th>Created</th></tr></thead><tbody>
-          {(data.orders||[]).map((o)=>(<tr key={o.id} className="border-t"><td className="p-3 font-medium">{o.id.slice(0,8)} {o.externalId?`· ${o.externalId}`:''}</td><td data-label="Status"><span className="badge bg-slate-100 text-slate-700">{o.status}</span></td><td data-label="Total">{formatMoney(o.totalCents, o.currency||'USD')}</td><td data-label="Items">{(o.items||[]).length}</td><td data-label="Created">{formatDate(o.createdAt)}</td></tr>))}
-          {(data.orders||[]).length===0 && <tr><td colSpan={5} className="p-6 text-slate-500">No orders yet.</td></tr>}
-        </tbody></table>
+        <table className="mobile-records w-full text-sm">
+          <thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Order</th><th>Status</th><th>Total</th><th>Items</th><th>Created</th></tr></thead>
+          <tbody>
+            {loading ? <tr><td colSpan={5} className="p-2"><LoadingState label="Loading orders..." /></td></tr> : null}
+            {!loading && orders.map((o) => (
+              <tr key={o.id} className="border-t">
+                <td className="p-3 font-medium">{o.id.slice(0, 8)}{o.externalId ? ` · ${o.externalId}` : ""}</td>
+                <td data-label="Status"><span className="badge bg-slate-100 text-slate-700">{o.status || "unknown"}</span></td>
+                <td data-label="Total">{formatMoney(o.totalCents, o.currency || "USD")}</td>
+                <td data-label="Items">{(o.items || []).length}</td>
+                <td data-label="Created">{formatDate(o.createdAt)}</td>
+              </tr>
+            ))}
+            {!loading && orders.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="p-0">
+                  <EmptyState
+                    title={err ? "Orders unavailable" : "No orders yet"}
+                    description={err ? "We could not load orders. Check the error above and try again." : "Orders linked to conversations and campaigns will appear here for closed-loop revenue attribution."}
+                    action={<button className="btn-secondary" onClick={() => void load()}>Refresh</button>}
+                  />
+                </td>
+              </tr>
+            ) : null}
+          </tbody>
+        </table>
       </div>
+      <div className="text-xs text-slate-500">Total: {data.total ?? 0}</div>
     </div>
   );
 }

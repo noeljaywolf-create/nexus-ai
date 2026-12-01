@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api, formatMoney } from "@/lib/api";
+import { Alert, EmptyState, LoadingState } from "@/components/ui";
 import Image from "next/image";
 import Link from 'next/link';
 
@@ -50,15 +51,25 @@ export default function AdsPage() {
   const [accErr, setAccErr] = useState<string | null>(null);
   const [newAcc, setNewAcc] = useState({ provider: "meta", externalId: "", name: "", currency: "USD" });
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [insightsByPlan, setInsightsByPlan] = useState<Record<string, PlanInsights>>({});
   const [insightsLoading, setInsightsLoading] = useState<string | null>(null);
 
   const load = async () => {
-    try { const r = await api<{ plans?: AdPlan[] }>("/ads/plans"); setPlans(r.plans ?? []); } catch (e: unknown) { setErr(getErrorMessage(e, "Failed to load ad plans")); }
-    try { const r = await api<{ accounts?: AdAccount[] }>("/ads/accounts"); setAccounts(r.accounts ?? []); } catch { /* optional */ }
-    try { const r = await api<{ items?: AssetItem[] }>("/assets?limit=60"); setAssets(r.items ?? []); } catch { /* optional */ }
-    try { const r = await api<{ campaigns?: CampaignItem[]; items?: CampaignItem[] }>("/campaigns?limit=100"); setCampaigns(r.campaigns ?? r.items ?? []); } catch { /* optional */ }
-    try { const r = await api<AdIntegrations>("/ads/integrations"); setIntegrations(r); } catch { /* optional */ }
+    setLoading(true);
+    const failures: string[] = [];
+    try { const r = await api<{ plans?: AdPlan[] }>("/ads/plans"); setPlans(r.plans ?? []); }
+    catch (e: unknown) { failures.push(getErrorMessage(e, "Failed to load ad plans")); }
+    try { const r = await api<{ accounts?: AdAccount[] }>("/ads/accounts"); setAccounts(r.accounts ?? []); }
+    catch (e: unknown) { failures.push(getErrorMessage(e, "Failed to load ad accounts")); }
+    try { const r = await api<{ items?: AssetItem[] }>("/assets?limit=60"); setAssets(r.items ?? []); }
+    catch (e: unknown) { failures.push(getErrorMessage(e, "Failed to load assets")); }
+    try { const r = await api<{ campaigns?: CampaignItem[]; items?: CampaignItem[] }>("/campaigns?limit=100"); setCampaigns(r.campaigns ?? r.items ?? []); }
+    catch (e: unknown) { failures.push(getErrorMessage(e, "Failed to load campaigns")); }
+    try { const r = await api<AdIntegrations>("/ads/integrations"); setIntegrations(r); }
+    catch (e: unknown) { failures.push(getErrorMessage(e, "Failed to load ad integrations")); }
+    if (failures.length) setErr(failures.join(" "));
+    setLoading(false);
   };
   useEffect(() => { load(); }, []);
 
@@ -142,8 +153,9 @@ export default function AdsPage() {
     <div className="space-y-6">
       <Link href="/ads/configuration" className="btn-secondary inline-flex">Connect analytics & ad accounts</Link>
       <div><h1 className="text-2xl font-semibold">Ads (Meta & Google, governed)</h1><p className="text-sm text-slate-500 mt-1">Create and manage ad plans with your own creatives (BYO from Content) or AI-generated assets. Connect Meta Ads Manager / Google Ads accounts, prepare campaigns, and control spend with approvals. Live API sync/delivery requires provider OAuth/credentials configured on the server.</p></div>
-      {msg && <div className="card p-3 bg-emerald-50 text-emerald-800 text-sm border-emerald-200">{msg}</div>}
-      {err && <div className="card p-3 bg-rose-50 text-rose-800 text-sm border-rose-200">{err}</div>}
+      {msg && <Alert variant="success" dismissible onDismiss={() => setMsg(null)}>{msg}</Alert>}
+      {err && <Alert variant="error" dismissible onDismiss={() => setErr(null)}>{err}</Alert>}
+      {loading && <LoadingState label="Loading ads..." />}
 
       {integrations?.connectors && (
         <section className="card p-5">
@@ -170,8 +182,8 @@ export default function AdsPage() {
         <section className="card p-5 space-y-3">
           <h2 className="font-semibold">Connect ad account</h2>
           <p className="text-sm text-slate-500">Register/link your ad account ID. Live sync/spend requires provider API access and OAuth configured on the backend.</p>
-          {accMsg && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2 border border-emerald-200">{accMsg}</div>}
-          {accErr && <div className="rounded-lg bg-rose-50 text-rose-800 text-sm px-3 py-2 border border-rose-200">{accErr}</div>}
+          {accMsg && <Alert variant="success" dismissible onDismiss={() => setAccMsg(null)}>{accMsg}</Alert>}
+          {accErr && <Alert variant="error" dismissible onDismiss={() => setAccErr(null)}>{accErr}</Alert>}
           <div className="grid sm:grid-cols-2 gap-3">
             <div><label className="label">Provider</label><select className="input" value={newAcc.provider} onChange={e => setNewAcc({ ...newAcc, provider: e.target.value })}><option value="meta">Meta (Facebook/Instagram)</option><option value="google">Google Ads</option><option value="tiktok">TikTok</option><option value="other">Other</option></select></div>
             <div><label className="label">External ad account ID</label><input className="input" value={newAcc.externalId} onChange={e => setNewAcc({ ...newAcc, externalId: e.target.value })} placeholder="e.g. act_123 / 123-456-7890" /></div>
@@ -182,7 +194,7 @@ export default function AdsPage() {
           <div className="overflow-auto border rounded-xl">
             <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Provider</th><th>Name</th><th>External ID</th><th>Status</th></tr></thead><tbody>
               {accounts.map((a) => (<tr key={a.id} className="border-t"><td className="p-3 font-medium">{a.provider}</td><td>{a.name || "-"}</td><td className="font-mono text-xs">{a.externalId || a.external_id}</td><td><span className="badge bg-slate-100 text-slate-700">{a.status || "active"}</span></td></tr>))}
-              {accounts.length === 0 && <tr><td colSpan={4} className="p-4 text-slate-500">No ad accounts connected yet.</td></tr>}
+              {accounts.length === 0 && <tr><td colSpan={4} className="p-2"><EmptyState title="No ad accounts connected" description="Save an ad account above to start planning." className="py-6" /></td></tr>}
             </tbody></table>
           </div>
         </section>
@@ -280,7 +292,7 @@ export default function AdsPage() {
               )}
             </div>);
           })}
-          {plans.length === 0 && <div className="text-sm text-slate-500">No ad plans yet. Create a draft and attach your own creatives from the library.</div>}
+          {plans.length === 0 && !loading && <EmptyState title="No ad plans yet" description="Create a draft and attach your own creatives from the library." className="py-8" />}
         </div>
       </section>
     </div>

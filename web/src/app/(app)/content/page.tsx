@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { api } from "@/lib/api";
+import { Alert, EmptyState, LoadingState } from "@/components/ui";
 
 type MediaItem = { type?: string; url?: string; name?: string; mimeType?: string; source?: string; assetId?: string; provider?: string; model?: string; prompt?: string };
 type ContentItem = { id: string; title?: string; body?: string; channel?: string; status?: string; aiGenerated?: boolean; media?: MediaItem[] };
@@ -24,8 +25,20 @@ export default function ContentPage() {
   const [own, setOwn] = useState({ title: "", body: "", url: "", name: "" });
   const [msg, setMsg] = useState<string|null>(null); const [err, setErr] = useState<string|null>(null);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const load = async ()=>{ try{ const r=await api<{ items?: ContentItem[] }>('/content'); setItems(r.items||[]);}catch(e: unknown){setErr(getErrorMessage(e, "Failed to load content"));} try{ const c=await api<{ campaigns?: CampaignItem[] }>('/campaigns?limit=100'); setCampaigns(c.campaigns||[]);}catch{} try{ const a=await api<{ items?: AssetItem[] }>('/assets?limit=60'); setAssets(a.items||[]);}catch{} };
+  const load = async () => {
+    setLoading(true);
+    const failures: string[] = [];
+    try { const r = await api<{ items?: ContentItem[] }>("/content"); setItems(r.items || []); }
+    catch (e: unknown) { failures.push(getErrorMessage(e, "Failed to load content")); }
+    try { const c = await api<{ campaigns?: CampaignItem[] }>("/campaigns?limit=100"); setCampaigns(c.campaigns || []); }
+    catch (e: unknown) { failures.push(getErrorMessage(e, "Failed to load campaigns")); }
+    try { const a = await api<{ items?: AssetItem[] }>("/assets?limit=60"); setAssets(a.items || []); }
+    catch (e: unknown) { failures.push(getErrorMessage(e, "Failed to load assets")); }
+    if (failures.length) setErr(failures.join(" "));
+    setLoading(false);
+  };
   useEffect(()=>{ load(); }, []);
   const cents = (v: string) => { if (!v.trim()) return undefined; const n = Number(v); return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : undefined; };
 
@@ -84,8 +97,9 @@ export default function ContentPage() {
   return (
     <div className="space-y-6">
       <div><h1 className="text-2xl font-semibold">Content & ads creative</h1><p className="text-sm text-slate-500 mt-1">Use your own content (upload or link) or create with AI — your choice. Save drafts, reuse assets, and publish/schedule across channels. Important actions can be approval-gated by policy.</p></div>
-      {msg && <div className="card p-3 bg-emerald-50 text-emerald-800 text-sm border-emerald-200">{msg}</div>}
-      {err && <div className="card p-3 bg-rose-50 text-rose-800 text-sm border-rose-200">{err}</div>}
+      {msg && <Alert variant="success" dismissible onDismiss={() => setMsg(null)}>{msg}</Alert>}
+      {err && <Alert variant="error" dismissible onDismiss={() => setErr(null)}>{err}</Alert>}
+      {loading && <LoadingState label="Loading content..." />}
 
       <div className="grid lg:grid-cols-3 gap-6">
         <section className="card p-5 space-y-4 lg:col-span-1">
@@ -147,7 +161,7 @@ export default function ContentPage() {
           <div className="card p-5">
             <div className="flex items-center justify-between mb-3"><h2 className="font-semibold">Your content library</h2><span className="text-xs text-slate-500">Uploaded/added assets you can reuse</span></div>
             {assets.length === 0 ? (
-              <div className="text-sm text-slate-500">No saved assets yet. Upload a file or add a link — your existing content will appear here for reuse.</div>
+              <EmptyState title="No saved assets yet" description="Upload a file or add a link — your existing content will appear here for reuse." className="py-8" />
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
                 {assets.map((a)=> (
@@ -180,7 +194,7 @@ export default function ContentPage() {
                 <p className="text-sm text-slate-600 mt-2 whitespace-pre-wrap">{it.body||'—'}</p>
                 <div className="mt-3 flex gap-2 flex-wrap"><button className="btn-primary text-xs" onClick={()=>publish(it.id)}>Publish / Request approval</button></div></div>);
               })}
-              {items.length===0 && <div className="text-sm text-slate-500">No content yet. Upload your own content or add a link to get started (AI is optional).</div>}
+              {items.length===0 && !loading && <EmptyState title="No content yet" description="Upload your own content or add a link to get started (AI is optional)." className="py-8" />}
             </div>
           </div>
         </section>

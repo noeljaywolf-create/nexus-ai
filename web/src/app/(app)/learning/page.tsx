@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api, formatDate } from "@/lib/api";
+import { Alert, EmptyState, LoadingState, PageHeader } from "@/components/ui";
 
 type KnowledgeItem = { id: string; itemType: string; title: string; content: string; status: string; source: string; approvalRequestId?: string | null; appliedAt?: string | null; rejectedReason?: string | null; createdAt: string; updatedAt: string; metadata?: Record<string, unknown> };
 type FeedbackItem = { id: string; kind?: string; signal?: string | null; outcome?: string | null; originalText?: string | null; finalText?: string | null; createdAt?: string | null };
@@ -29,12 +30,16 @@ export default function LearningPage() {
   const load = async () => {
     setLoading(true); setErr(null);
     try {
-      const [k, f] = await Promise.all([
-        api<KnowledgeResponse>("/learning/knowledge?limit=100").catch(() => ({ items: [] as KnowledgeItem[] })),
-        api<FeedbackResponse>("/learning/feedback?limit=30").catch(() => ({ items: [] as FeedbackItem[] })),
+      const [k, f] = await Promise.allSettled([
+        api<KnowledgeResponse>("/learning/knowledge?limit=100"),
+        api<FeedbackResponse>("/learning/feedback?limit=30"),
       ]);
-      setItems(k.items || []);
-      setFeedback(f.items || []);
+      const errors: string[] = [];
+      if (k.status === "fulfilled") setItems(k.value.items || []);
+      else { setItems([]); errors.push(getErrorMessage(k.reason, "Failed to load knowledge")); }
+      if (f.status === "fulfilled") setFeedback(f.value.items || []);
+      else { setFeedback([]); errors.push(getErrorMessage(f.reason, "Failed to load feedback")); }
+      if (errors.length) setErr(errors.join(" "));
     } catch (e: unknown) { setErr(getErrorMessage(e, "Failed to load learning data")); }
     finally { setLoading(false); }
   };
@@ -80,12 +85,13 @@ export default function LearningPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold">Knowledge base & learning (governed)</h1>
-        <p className="text-sm text-slate-500 mt-1">Add business knowledge, FAQs, policies, and playbooks the assistant can use, and capture improvements from real work. Every applied change is <b>approved, auditable, and reversible</b> (no uncontrolled self-training). Active approved entries are included in assistant context.</p>
-      </div>
-      {msg && <div className="card p-3 bg-emerald-50 text-emerald-800 text-sm border-emerald-200">{msg}</div>}
-      {err && <div className="card p-3 bg-rose-50 text-rose-800 text-sm border-rose-200">{err}</div>}
+      <PageHeader
+        title="Knowledge base & learning (governed)"
+        description={<>Add business knowledge, FAQs, policies, and playbooks the assistant can use, and capture improvements from real work. Every applied change is <b>approved, auditable, and reversible</b> (no uncontrolled self-training). Active approved entries are included in assistant context.</>}
+        actions={<button className="btn-secondary" onClick={() => void load()} disabled={loading || busy}>Refresh</button>}
+      />
+      {msg ? <Alert variant="success" dismissible onDismiss={() => setMsg(null)}>{msg}</Alert> : null}
+      {err ? <Alert variant="error" dismissible onDismiss={() => setErr(null)} title="Learning action failed">{err}</Alert> : null}
 
       <div className="grid lg:grid-cols-3 gap-6">
         <section className="card p-5 space-y-4 lg:col-span-1">
@@ -110,8 +116,12 @@ export default function LearningPage() {
         <section className="space-y-6 lg:col-span-2">
           <div className="card p-5">
             <div className="flex items-center justify-between mb-3"><h2 className="font-semibold">Knowledge & playbooks</h2><span className="text-xs text-slate-500">Proposed and active learnings</span></div>
-            {loading ? <div className="text-sm text-slate-500">Loading...</div> : items.length === 0 ? (
-              <div className="text-sm text-slate-500">No learnings yet. Propose knowledge, playbooks, or corrected examples — once approved, they guide the AI using real-world feedback.</div>
+            {loading ? <LoadingState label="Loading knowledge..." /> : items.length === 0 ? (
+              <EmptyState
+                title={err ? "Learning data unavailable" : "No learnings yet"}
+                description={err ? "We could not load learning data. Check the error above and refresh." : "Propose knowledge, playbooks, or corrected examples — once approved, they guide the AI using real-world feedback."}
+                action={<button className="btn-secondary" onClick={() => void load()}>Refresh</button>}
+              />
             ) : (
               <div className="space-y-3">
                 {items.map((it) => (
@@ -138,8 +148,12 @@ export default function LearningPage() {
 
           <div className="card p-5">
             <div className="flex items-center justify-between mb-3"><h2 className="font-semibold">Recent feedback & outcomes</h2><span className="text-xs text-slate-500">Captured from real work (auditable)</span></div>
-            {loading ? <div className="text-sm text-slate-500">Loading...</div> : feedback.length === 0 ? (
-              <div className="text-sm text-slate-500">No feedback captured yet. Rate AI assist suggestions, record corrections, and log outcomes from conversations to build a governed learning loop.</div>
+            {loading ? <LoadingState label="Loading feedback..." /> : feedback.length === 0 ? (
+              <EmptyState
+                title={err ? "Feedback unavailable" : "No feedback captured yet"}
+                description={err ? "We could not load feedback. Check the error above and refresh." : "Rate AI assist suggestions, record corrections, and log outcomes from conversations to build a governed learning loop."}
+                action={<button className="btn-secondary" onClick={() => void load()}>Refresh</button>}
+              />
             ) : (
               <div className="space-y-2">
                 {feedback.map((f) => (

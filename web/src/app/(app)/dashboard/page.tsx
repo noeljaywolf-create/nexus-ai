@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api, formatMoney } from "@/lib/api";
+import { Alert, LoadingState } from "@/components/ui";
 import type { ExceptionQueue } from "../../../../../src/modules/operations/exceptions.model";
 
 type StatTone = "slate" | "teal" | "amber" | "rose" | "emerald";
@@ -42,8 +43,10 @@ export default function DashboardPage() {
   const [channels, setChannels] = useState<ChannelAccount[]>([]);
   const [waAccounts, setWaAccounts] = useState<WaAccount[]>([]);
   const [err, setErr] = useState<string|null>(null);
+  const [loading, setLoading] = useState(true);
   useEffect(() => {
     (async () => {
+      setLoading(true);
       try {
         const [a, o, ap, op, pol, rec, aiCfg, ch, wa] = await Promise.allSettled([
           api<{ exceptions: ExceptionQueue }>("/operations/exceptions?limit=10"),
@@ -56,22 +59,25 @@ export default function DashboardPage() {
           api<{ accounts?: ChannelAccount[]; items?: ChannelAccount[] } | ChannelAccount[]>("/channels/accounts"),
           api<{ accounts?: WaAccount[]; items?: WaAccount[] } | WaAccount[]>("/whatsapp/accounts"),
         ]);
-        if (a.status==="fulfilled") setExceptions(a.value.exceptions);
-        if (o.status==="fulfilled") setOverview(o.value.overview || o.value);
-        if (ap.status==="fulfilled") setApprovals(ap.value);
-        if (op.status==="fulfilled") setOpt(op.value.report || op.value);
-        if (pol.status==="fulfilled") setPolicy(pol.value.policy || pol.value);
-        if (rec.status==="fulfilled") setRecent(rec.value);
-        if (aiCfg.status==="fulfilled") setAi(aiCfg.value.config || aiCfg.value);
+        const failures: string[] = [];
+        if (a.status==="fulfilled") setExceptions(a.value.exceptions); else failures.push("exceptions");
+        if (o.status==="fulfilled") setOverview(o.value.overview || o.value); else failures.push("campaign overview");
+        if (ap.status==="fulfilled") setApprovals(ap.value); else failures.push("approvals");
+        if (op.status==="fulfilled") setOpt(op.value.report || op.value); else failures.push("optimization report");
+        if (pol.status==="fulfilled") setPolicy(pol.value.policy || pol.value); else failures.push("automation policy");
+        if (rec.status==="fulfilled") setRecent(rec.value); else failures.push("recent approvals");
+        if (aiCfg.status==="fulfilled") setAi(aiCfg.value.config || aiCfg.value); else failures.push("AI config");
         if (ch.status==="fulfilled") {
           const v = ch.value;
           setChannels(Array.isArray(v) ? v : (v.accounts || v.items || []));
-        }
+        } else failures.push("channels");
         if (wa.status==="fulfilled") {
           const v = wa.value;
           setWaAccounts(Array.isArray(v) ? v : (v.accounts || v.items || []));
-        }
+        } else failures.push("WhatsApp accounts");
+        if (failures.length > 0) setErr(`Some data could not load: ${failures.join(", ")}.`);
       } catch(e: unknown){ setErr(e && typeof e === "object" && "message" in e ? String((e as { message?: unknown }).message) : "Failed to load dashboard"); }
+      finally { setLoading(false); }
     })();
   }, []);
   const items = exceptions?.items || [];
@@ -115,7 +121,8 @@ export default function DashboardPage() {
         </div>
         <div className="flex flex-wrap gap-2"><Link href="/inbox" className="btn-secondary">Open inbox</Link><Link href="/approvals" className="btn-primary">Review approvals</Link></div>
       </div>
-      {err && <div className="card p-4 text-sm text-amber-700 bg-amber-50 border-amber-200">Some data could not load: {err}</div>}
+      {err && <Alert variant="warning" dismissible onDismiss={() => setErr(null)}>{err}</Alert>}
+      {loading && <LoadingState label="Loading dashboard..." />}
 
       <section className="card p-5 bg-gradient-to-r from-slate-950 to-teal-950 text-white border-slate-800">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
@@ -184,11 +191,9 @@ export default function DashboardPage() {
         {(() => {
           const ga4 = opt?.ga4;
           if (!ga4 || !ga4.connected || !ga4.reports?.overview) {
-            return <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 space-y-2">
-              <p className="font-medium">{ga4?.message || "Google Analytics data is not available."}</p>
-              <p>Read access to your GA4 reports is required to display Google Analytics metrics in NEXUS.</p>
-              <Link href="/ads/configuration" className="inline-block text-teal-800 underline font-medium">Open GA4 connection setup</Link>
-            </div>;
+            return <Alert variant="warning" title={ga4?.message || "Google Analytics data is not available."} action={<Link href="/ads/configuration" className="inline-block text-teal-800 underline font-medium">Open GA4 connection setup</Link>}>
+              Read access to your GA4 reports is required to display Google Analytics metrics in NEXUS.
+            </Alert>;
           }
           const ov = ga4.reports.overview.rows?.[0] || {};
           const fmt = (v: unknown)=>{ const n=Number(v); return Number.isFinite(n)? (Number.isInteger(n)? n.toLocaleString() : (Math.round(n*100)/100).toLocaleString()) : '0'; };
@@ -209,7 +214,7 @@ export default function DashboardPage() {
         {(() => {
           const sc = opt?.searchConsole;
           if (!sc?.connected || !sc?.reportingAvailable) {
-            return <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700"><p className="font-medium">{sc?.message || "Search Console is not connected."}</p><p className="mt-1">Optional: connect Search Console to see Google search queries, clicks, impressions, CTR, and position.</p></div>;
+            return <Alert variant="info" title={sc?.message || "Search Console is not connected."}>Optional: connect Search Console to see Google search queries, clicks, impressions, CTR, and position.</Alert>;
           }
           const ov = sc.overview || {};
           const fmtNum = (v: unknown)=>{ const n=Number(v); return Number.isFinite(n)? Math.round(n).toLocaleString() : "0"; };

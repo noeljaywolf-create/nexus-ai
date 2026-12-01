@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { currentOrg, useAuth } from "@/lib/auth";
 import { api } from "@/lib/api";
+import { Alert, EmptyState, LoadingState, PageHeader } from "@/components/ui";
 
 type ProfileId = "retail" | "service" | "general";
 type Profile = { id: ProfileId; name: string; description: string; steps: string[]; limits: string };
@@ -191,15 +192,15 @@ function OnboardingWorkspace() {
   const showProfileEmptyState = !loading && profiles.length === 0;
 
   return <div className="mx-auto max-w-5xl space-y-6">
-    <header className="space-y-2">
-      <p className="text-sm font-medium text-teal-700">Guided setup · read-only</p>
-      <h1 className="text-3xl font-semibold tracking-tight text-slate-950">Start with the way you work</h1>
-      <p className="max-w-3xl text-slate-600">Choose a workflow, review your workspace checks, then rehearse safely. Choosing a profile does not apply settings or activate anything.</p>
-    </header>
-    {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-800">{error} <button type="button" className="ml-2 underline min-h-11" onClick={() => setRevision(r => r + 1)}>Retry checks</button></div>}
+    <PageHeader
+      title="Start with the way you work"
+      description="Choose a workflow, review your workspace checks, then rehearse safely. Choosing a profile does not apply settings or activate anything."
+    />
+    <p className="text-sm font-medium text-teal-700 -mt-2">Guided setup · read-only</p>
+    {error ? <Alert variant="error" title="Setup check issue" action={<button type="button" className="btn-secondary text-xs" onClick={() => setRevision(r => r + 1)}>Retry checks</button>}>{error}</Alert> : null}
     <section aria-labelledby="profile-heading" className="space-y-3">
       <h2 id="profile-heading" className="text-lg font-semibold">1. Choose a workflow</h2>
-      {showProfileLoadState ? <p role="status">Loading workflows…</p> : showProfileEmptyState ? <p role="status" className="text-sm text-slate-600">No workflows are available right now. Retry checks to try again.</p> : <div className="grid gap-3 md:grid-cols-3">
+      {showProfileLoadState ? <LoadingState label="Loading workflows..." /> : showProfileEmptyState ? <EmptyState title="No workflows available" description="No workflows are available right now. Retry checks to try again." action={<button type="button" className="btn-secondary" onClick={() => setRevision(r => r + 1)}>Retry checks</button>} /> : <div className="grid gap-3 md:grid-cols-3">
         {profiles.map(p => <button type="button" key={p.id} aria-pressed={profile === p.id} onClick={() => {
           if (profile === p.id) return;
           simulationRequest.current?.abort();
@@ -223,7 +224,7 @@ function OnboardingWorkspace() {
       </section>
       <section aria-labelledby="check-heading" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3"><h2 id="check-heading" className="text-lg font-semibold">2. Review workspace readiness</h2><button type="button" className="btn-secondary min-h-11" onClick={() => setRevision(r => r + 1)}>Refresh checks</button></div>
-        {!readiness ? <p role="status">{error ? "Readiness unavailable. Use Retry checks to try again." : "Reading current workspace configuration…"}</p> : <>
+        {!readiness ? (error ? <Alert variant="warning" title="Readiness unavailable">Readiness unavailable. Use Retry checks to try again.</Alert> : <LoadingState label="Reading current workspace configuration..." />) : <>
           <p className="text-sm text-slate-600">{configured} of {readiness.checklist.length} checks configured. Live readiness is not verified; provider and human reviews remain separate.</p>
           <ul className="space-y-3">{readiness.checklist.map(check => <li key={check.id} className="rounded-xl border bg-white p-4">
             <div className="flex flex-wrap justify-between gap-2"><h3 className="font-medium">{check.title}</h3><span className={`rounded-full px-3 py-1 text-xs font-medium ${check.status === "configured" ? "bg-teal-50 text-teal-800" : "bg-amber-50 text-amber-900"}`}>{check.status === "configured" ? "Configured · not verified live" : check.status === "action_needed" ? "Setup needed" : "Review required"}</span></div>

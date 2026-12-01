@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, applyAuthResult, type AuthResult } from "@/lib/api";
+import { Alert, LoadingState } from "@/components/ui";
 
 export default function GoogleCallbackPage() {
   const [error, setError] = useState("");
@@ -25,10 +26,18 @@ export default function GoogleCallbackPage() {
     })();
   }, []);
 
-  return <main className="min-h-screen flex items-center justify-center p-6"><div className="card p-8 max-w-md w-full text-center space-y-4">
-    {!error ? <p className="text-slate-600">Completing Google sign-in…</p> : <>
-      <p role="alert" className="text-red-700">{error}</p>
-      <a className="btn-primary inline-flex" href="/login">Back to sign in</a>
-    </>}
-  </div></main>;
+  return (
+    <main className="flex min-h-screen items-center justify-center p-6">
+      <div className="card w-full max-w-md space-y-4 p-8 text-center">
+        {!error ? (
+          <LoadingState label="Completing Google sign-in…" />
+        ) : (
+          <>
+            <Alert variant="error">{error}</Alert>
+            <a className="btn-primary inline-flex" href="/login">Back to sign in</a>
+          </>
+        )}
+      </div>
+    </main>
+  );
 }

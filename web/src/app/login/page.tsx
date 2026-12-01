@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth";
 import { api } from "@/lib/api";
+import { Alert } from "@/components/ui";
 
 function LoginForm() {
   const { login } = useAuth();
@@ -111,14 +112,15 @@ function LoginForm() {
                 value={email}
                 onChange={(e) => { setEmail(e.target.value); if (fieldErrors.email) setFieldErrors(f => ({ ...f, email: "" })); }}
                 onBlur={() => { setTouched(t => ({ ...t, email: true })); setFieldErrors(validate()); }}
-                aria-invalid={!!fieldErrors.email}
+                aria-invalid={!!(touched.email && fieldErrors.email)}
+                aria-describedby={touched.email && fieldErrors.email ? "email-error" : undefined}
               />
-              {touched.email && fieldErrors.email && <p className="mt-1 text-sm text-red-600">{fieldErrors.email}</p>}
+              {touched.email && fieldErrors.email && <p id="email-error" className="mt-1 text-sm text-red-600">{fieldErrors.email}</p>}
             </div>
             <div>
               <div className="flex items-center justify-between">
                 <label className="label mb-0" htmlFor="password">Password</label>
-                <Link href="/forgot-password" className="text-sm text-teal-700 font-medium hover:underline">Forgot password?</Link>
+                <Link href="/forgot-password" className="text-sm font-medium text-teal-700 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700">Forgot password?</Link>
               </div>
               <div className="relative">
                 <input
@@ -129,24 +131,25 @@ function LoginForm() {
                   value={password}
                   onChange={(e) => { setPassword(e.target.value); if (fieldErrors.password) setFieldErrors(f => ({ ...f, password: "" })); }}
                   onBlur={() => { setTouched(t => ({ ...t, password: true })); setFieldErrors(validate()); }}
-                  aria-invalid={!!fieldErrors.password}
+                  aria-invalid={!!(touched.password && fieldErrors.password)}
+                  aria-describedby={touched.password && fieldErrors.password ? "password-error" : undefined}
                 />
                 <button
                   type="button"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700"
                   onClick={() => setShowPassword(v => !v)}
                   aria-label={showPassword ? "Hide password" : "Show password"}
                 >
                   {showPassword ? "Hide" : "Show"}
                 </button>
               </div>
-              {touched.password && fieldErrors.password && <p className="mt-1 text-sm text-red-600">{fieldErrors.password}</p>}
+              {touched.password && fieldErrors.password && <p id="password-error" className="mt-1 text-sm text-red-600">{fieldErrors.password}</p>}
             </div>
-            {info && <div className="rounded-lg bg-amber-50 text-amber-800 text-sm px-3 py-2 border border-amber-200">{info}</div>}
-            {err && <div className="rounded-lg bg-red-50 text-red-700 text-sm px-3 py-2 border border-red-200">{err}</div>}
-            <button className="btn-primary w-full" disabled={loading}>{loading ? "Signing in…" : "Sign in"}</button>
+            {info && <Alert variant="warning">{info}</Alert>}
+            {err && <Alert variant="error">{err}</Alert>}
+            <button className="btn-primary w-full" disabled={loading || googleLoading}>{loading ? "Signing in…" : "Sign in"}</button>
           </form>
-          <p className="text-sm text-slate-500 mt-6">New to NEXUS AI? <Link href="/register" className="text-teal-700 font-medium hover:underline">Create a workspace</Link></p>
+          <p className="mt-6 text-sm text-slate-500">New to NEXUS AI? <Link href="/register" className="font-medium text-teal-700 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700">Create a workspace</Link></p>
         </div>
       </div>
     </div>

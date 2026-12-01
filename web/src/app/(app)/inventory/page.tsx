@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, formatMoney } from "@/lib/api";
+import { Alert, EmptyState, LoadingState, PageHeader } from "@/components/ui";
 
 type Item = {
   id: string; name: string; sku: string | null; description: string | null; category: string | null;
@@ -227,24 +228,24 @@ export default function InventoryPage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold">Inventory & catalog</h1>
-          <p className="text-sm text-slate-500 mt-1">Manage products and services (international, multi-currency). Active items with accurate pricing and stock help the assistant answer without guessing.</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button className="btn-secondary" onClick={downloadTemplate}>CSV template</button>
-          <button className="btn-secondary" onClick={exportCsv}>Export CSV</button>
-          <label className="btn-secondary cursor-pointer">
-            {importing ? "Importing..." : "Import CSV"}
-            <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden" disabled={importing} onChange={(e) => { const f = e.target.files?.[0]; if (f) onImportFile(f); }} />
-          </label>
-          <button className="btn-secondary" onClick={load}>Refresh</button>
-          <button className="btn-primary" onClick={startCreate}>Add item</button>
-        </div>
-      </div>
-      {msg && <div className="card p-3 bg-emerald-50 text-emerald-800 text-sm border-emerald-200">{msg}</div>}
-      {err && <div className="card p-3 bg-rose-50 text-rose-800 text-sm border-rose-200">{err}</div>}
+      <PageHeader
+        title="Inventory & catalog"
+        description="Manage products and services (international, multi-currency). Active items with accurate pricing and stock help the assistant answer without guessing."
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <button className="btn-secondary" onClick={downloadTemplate} type="button">CSV template</button>
+            <button className="btn-secondary" onClick={() => void exportCsv()} disabled={busy || importing} type="button">Export CSV</button>
+            <label className={`btn-secondary cursor-pointer ${importing ? "opacity-60 pointer-events-none" : ""}`}>
+              {importing ? "Importing..." : "Import CSV"}
+              <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden" disabled={importing || busy} onChange={(e) => { const f = e.target.files?.[0]; if (f) void onImportFile(f); }} />
+            </label>
+            <button className="btn-secondary" onClick={() => void load()} disabled={loading} type="button">Refresh</button>
+            <button className="btn-primary" onClick={startCreate} type="button">Add item</button>
+          </div>
+        }
+      />
+      {msg ? <Alert variant="success" dismissible onDismiss={() => setMsg(null)}>{msg}</Alert> : null}
+      {err ? <Alert variant="error" dismissible onDismiss={() => setErr(null)} title="Inventory issue">{err}</Alert> : null}
 
       {showForm && (
         <section className="card p-5 space-y-4">
@@ -265,25 +266,25 @@ export default function InventoryPage() {
       )}
 
       <div className="flex flex-col sm:flex-row gap-2 sm:items-end">
-        <div className="flex min-w-0 flex-1 gap-2"><input aria-label="Search inventory" className="input w-full sm:w-80" placeholder="Search name, SKU, description..." value={q} onChange={e => setQ(e.target.value)} /><button className="btn-secondary shrink-0" onClick={load}>Search</button></div>
-        <div><label className="label">Status</label><select className="input w-full sm:w-40" value={status} onChange={e => setStatus(e.target.value)}><option value="">All</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="archived">Archived</option></select></div>
+        <div className="flex min-w-0 flex-1 gap-2"><input aria-label="Search inventory" className="input w-full sm:w-80" placeholder="Search name, SKU, description..." value={q} onChange={e => setQ(e.target.value)} /><button className="btn-secondary shrink-0" onClick={() => void load()} disabled={loading}>Search</button></div>
+        <div><label className="label" htmlFor="inventory-status">Status</label><select id="inventory-status" className="input w-full sm:w-40" value={status} onChange={e => setStatus(e.target.value)}><option value="">All</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="archived">Archived</option></select></div>
       </div>
 
       <div className="card p-0 overflow-auto">
         <table className="mobile-records w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Item</th><th>SKU</th><th>Category</th><th>Price</th><th>Stock</th><th>Status</th><th>Actions</th></tr></thead><tbody>
-          {loading && <tr><td colSpan={7} className="p-6 text-slate-500">Loading inventory...</td></tr>}
+          {loading ? <tr><td colSpan={7} className="p-2"><LoadingState label="Loading inventory..." /></td></tr> : null}
           {!loading && items.map((it) => (
             <tr key={it.id} className="border-t align-top">
               <td className="p-3"><div className="font-medium">{it.name}</div>{it.description && <div className="text-xs text-slate-500 mt-0.5 line-clamp-2">{it.description}</div>}</td>
-               <td data-label="SKU" className="font-mono text-xs text-slate-600">{it.sku || "-"}</td>
-               <td data-label="Category" className="text-slate-600">{it.category || "-"}</td>
-               <td data-label="Price">{priceLabel(it)}</td>
-               <td data-label="Stock"><span className={`${it.trackStock && it.stockQuantity <= 0 ? "text-amber-700" : "text-slate-700"}`}>{stockLabel(it)}</span></td>
-               <td data-label="Status"><span className={`badge ${it.status === 'active' ? 'bg-emerald-100 text-emerald-700' : it.status === 'inactive' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-700'}`}>{it.status}</span></td>
-               <td data-label="Actions" className="whitespace-nowrap"><div className="flex flex-wrap gap-2"><button className="btn-secondary text-xs text-teal-700" onClick={() => startEdit(it)}>Edit</button><button className="btn-secondary text-xs text-red-700" onClick={() => remove(it.id)}>Delete</button></div></td>
+              <td data-label="SKU" className="font-mono text-xs text-slate-600">{it.sku || "-"}</td>
+              <td data-label="Category" className="text-slate-600">{it.category || "-"}</td>
+              <td data-label="Price">{priceLabel(it)}</td>
+              <td data-label="Stock"><span className={`${it.trackStock && it.stockQuantity <= 0 ? "text-amber-700" : "text-slate-700"}`}>{stockLabel(it)}</span></td>
+              <td data-label="Status"><span className={`badge ${it.status === "active" ? "bg-emerald-100 text-emerald-700" : it.status === "inactive" ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-700"}`}>{it.status}</span></td>
+              <td data-label="Actions" className="whitespace-nowrap"><div className="flex flex-wrap gap-2"><button type="button" className="btn-secondary text-xs text-teal-700" onClick={() => startEdit(it)}>Edit</button><button type="button" className="btn-secondary text-xs text-red-700" onClick={() => void remove(it.id)} disabled={busy}>Delete</button></div></td>
             </tr>
           ))}
-          {!loading && items.length === 0 && <tr><td colSpan={7} className="p-6 text-slate-500">No inventory items yet. Add products/services so the assistant can share accurate availability and pricing (international, multi-currency). You can also import a CSV.</td></tr>}
+          {!loading && items.length === 0 ? <tr><td colSpan={7} className="p-0"><EmptyState title={err ? "Inventory unavailable" : "No inventory items yet"} description={err ? "We could not load inventory. Check the error above and try again." : "Add products/services so the assistant can share accurate availability and pricing (international, multi-currency). You can also import a CSV."} action={<button type="button" className="btn-secondary" onClick={() => void load()}>Refresh</button>} /></td></tr> : null}
         </tbody></table>
       </div>
       <div className="text-xs text-slate-500">Total: {total} item(s). Active items are included in assistant context; keep details accurate and up to date. CSV columns: name, sku, description, category, price, currency, stockQuantity, trackStock, status.</div>

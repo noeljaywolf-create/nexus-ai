@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import { api, formatDate } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { Alert, LoadingState } from "@/components/ui";
 
 type Provider = "ga4" | "google_ads" | "meta_ads" | "search_console" | "bigquery";
 
@@ -195,9 +196,9 @@ function MarketingConfigurationContent() {
         <p className="text-slate-600 max-w-3xl">Connect your accounts in a few simple steps. NEXUS saves your details securely and can help you track results. <b>Nothing here spends money, changes your ads, or sends customer data automatically.</b></p>
       </header>
 
-      {error && <div role="alert" className="card p-4 border-rose-200 bg-rose-50 text-rose-800"><p>{error}</p><button className="btn-secondary mt-3" onClick={load}>Try again</button></div>}
-      {notice && <div role="status" className="card p-4 border-emerald-200 bg-emerald-50 text-emerald-900"><p>{notice}</p></div>}
-      {loading && <p role="status" className="text-slate-600">Loading connections…</p>}
+      {error && <Alert variant="error" title="Could not load connections" action={<button className="btn-secondary text-xs" onClick={load}>Try again</button>}>{error}</Alert>}
+      {notice && <Alert variant="success" dismissible onDismiss={() => setNotice("")}>{notice}</Alert>}
+      {loading && <LoadingState label="Loading connections…" />}
 
       {!loading && !selected && (
         <>
@@ -298,7 +299,7 @@ function MetaHub({ metaAds, metaConnectAvailable, waHealth, channelAccounts, onC
           <button className={metaConnectAvailable && !adsOk ? "btn-secondary" : "btn-primary"} onClick={onConnectAds}>{adsOk ? "Manage Meta Ads" : "Open Meta setup"}</button>
         </div>
       </div>
-      {!metaConnectAvailable && !adsOk && <div className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">One-click Meta Connect needs a one-time server setup by your platform administrator (Meta app credentials and redirect URI). You can still save details manually in Meta Ads setup.</div>}
+      {!metaConnectAvailable && !adsOk && <Alert variant="warning">One-click Meta Connect needs a one-time server setup by your platform administrator (Meta app credentials and redirect URI). You can still save details manually in Meta Ads setup.</Alert>}
       <div className="grid gap-3 md:grid-cols-2">
         {rows.map((r) => (
           <div key={r.name} className="rounded-xl border bg-white p-4 flex flex-col gap-2">
@@ -536,8 +537,8 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
         <p className="text-sm text-slate-500">Last checked: {record?.lastCheckedAt ? formatDate(record.lastCheckedAt) : "Not yet"}. Checking a connection is read-only and safe.</p>
       </section>
 
-      {error && <div role="alert" className="rounded-xl p-4 border border-rose-200 bg-rose-50 text-rose-900 text-sm">{error}</div>}
-      {msg && <div role="status" className="rounded-xl p-4 border border-emerald-200 bg-emerald-50 text-emerald-900 text-sm">{msg}</div>}
+      {error && <Alert variant="error" dismissible onDismiss={() => setError("")}>{error}</Alert>}
+      {msg && <Alert variant="success" dismissible onDismiss={() => setMsg("")}>{msg}</Alert>}
 
       <section className="card p-5 space-y-4">
         <StepHeader n={1} title={provider === "bigquery" ? "Advanced warehouse details (optional scaffold)" : "Add your account details"} subtitle={provider === "bigquery" ? "BigQuery is for advanced/enterprise raw-data analysis. It is not enabled for live querying in this build." : provider === "meta_ads" ? "Add your Meta ad account details — or connect with Meta for read-only reporting." : "Just the basics — or connect and pick from a list where available."} />
@@ -547,7 +548,7 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
           {!hasReadAccess ? <p className="text-sm text-slate-600">Connect with Meta below, then choose an ad account from your list.</p> : <>
             <p className="text-sm text-slate-600">Choose the ad account whose performance you want to see. NEXUS will check read access automatically.</p>
             <button type="button" className="btn-secondary" onClick={() => loadMetaAccounts()} disabled={!!busy || dirty}>{busy === "metaAccounts" ? "Loading accounts…" : "Refresh ad accounts"}</button>
-            {metaAccounts?.accounts.length === 0 && <p role="status" className="text-sm text-slate-600">No ad accounts were found for this Meta login. Check that this Facebook user has access to an ad account, then refresh or reconnect.</p>}
+            {metaAccounts?.accounts.length === 0 && <Alert variant="warning">No ad accounts were found for this Meta login. Check that this Facebook user has access to an ad account, then refresh or reconnect.</Alert>}
             {metaAccounts?.accounts.map(a => <div key={a.adAccountId} className="rounded-lg border bg-white p-3 flex flex-wrap justify-between items-center gap-3">
               <div><p className="font-medium">{a.name}</p><p className="text-xs text-slate-500">{a.adAccountId}{a.currency ? ` · ${a.currency}` : ""}</p></div>
               <button type="button" className="btn-secondary" disabled={!!busy || dirty} onClick={() => selectMetaAccount(a.adAccountId)}>{config.adAccountId === a.adAccountId ? "Selected — check access" : "Use this account"}</button>
@@ -574,7 +575,7 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
               {googleConnectAvailable ? (
                 <button type="button" className="btn-primary" onClick={() => connectGoogle("ga4")} disabled={!!busy || dirty}>{busy === "connect" ? "Opening Google…" : hasReadAccess ? "Reconnect with Google" : "Connect with Google"}</button>
               ) : (
-                <div className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">One-click Google Connect is not set up on this server yet. A one-time platform setup is needed. You can use Advanced/manual read access details below.</div>
+                <Alert variant="warning">One-click Google Connect is not set up on this server yet. A one-time platform setup is needed. You can use Advanced/manual read access details below.</Alert>
               )}
               {hasReadAccess && <button type="button" className="btn-secondary" onClick={loadGa4Properties} disabled={!!busy || dirty}>{busy === "ga4props" ? "Loading properties…" : "Pick your GA4 property"}</button>}
               {dirty && <span className="text-sm text-amber-800">Save your changes before connecting.</span>}
@@ -607,12 +608,12 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
               {googleConnectAvailable ? (
                 <button type="button" className="btn-primary" onClick={() => connectGoogle("search_console")} disabled={!!busy || dirty}>{busy === "connect" ? "Opening Google…" : hasReadAccess ? "Reconnect with Google" : "Connect Search Console"}</button>
               ) : (
-                <div className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">One-click Google Connect is not set up on this server yet. A technical helper can add read access details below.</div>
+                <Alert variant="warning">One-click Google Connect is not set up on this server yet. A technical helper can add read access details below.</Alert>
               )}
               {hasReadAccess && <button type="button" className="btn-secondary" onClick={loadScSites} disabled={!!busy || dirty}>{busy === "scsites" ? "Loading sites…" : "Pick your site"}</button>}
               {dirty && <span className="text-sm text-amber-800">Save your changes before connecting.</span>}
             </div>
-            {scSites?.sites?.length === 0 && <p role="status" className="text-sm text-slate-700">No accessible Search Console sites were found for this Google account. Add and verify your website in Google Search Console, or sign in with an account that already has site access. GA4 access alone does not grant Search Console access.</p>}
+            {scSites?.sites?.length === 0 && <Alert variant="warning">No accessible Search Console sites were found for this Google account. Add and verify your website in Google Search Console, or sign in with an account that already has site access. GA4 access alone does not grant Search Console access.</Alert>}
             {scSites?.sites && (
               <div className="space-y-2 border-t border-sky-200 pt-3">
                 <p className="text-sm font-medium text-slate-900">Select a Search Console site</p>
@@ -635,7 +636,7 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
               {metaConnectAvailable ? (
                 <button type="button" className="btn-primary" onClick={connectMeta} disabled={!!busy || dirty}>{busy === "connectMeta" ? "Opening Meta…" : hasReadAccess ? "Reconnect with Meta" : "Connect with Meta"}</button>
               ) : (
-                <div className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">One-click Meta Connect is not set up on this server yet. A one-time platform setup is needed (Meta app credentials and redirect URI). You can use Advanced/manual read access details below.</div>
+                <Alert variant="warning">One-click Meta Connect is not set up on this server yet. A one-time platform setup is needed (Meta app credentials and redirect URI). You can use Advanced/manual read access details below.</Alert>
               )}
               {dirty && <span className="text-sm text-amber-800">Save your changes before connecting.</span>}
             </div>
@@ -692,14 +693,13 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
           <label className="flex gap-2 text-sm items-start"><input type="checkbox" className="mt-0.5" checked={event.consentGranted} onChange={(e) => setEvent((v) => ({ ...v, consentGranted: e.target.checked }))} /><span>Customer gave permission for this kind of tracking (required before sending real events)</span></label>
           <button className="btn-secondary" disabled={!!busy || dirty || !record?.revision} onClick={test}>{busy === "preview" ? "Checking…" : "Run safe preview"}</button>
           {preview && (
-            <div role="status" className="rounded-xl border p-4 bg-slate-50 space-y-3 text-sm">
-              <p className="font-medium">{preview.valid ? "Preview looks good" : "A few things need attention"} <span className="font-normal text-slate-600">— nothing was sent.</span></p>
+            <Alert variant={preview.valid ? "success" : "warning"} title={`${preview.valid ? "Preview looks good" : "A few things need attention"} — nothing was sent.`}>
               <p>{preview.message}</p>
-              {Array.isArray(preview.issues) && preview.issues.length > 0 && <ul className="list-disc pl-5 text-rose-800 space-y-1">{preview.issues.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul>}
+              {Array.isArray(preview.issues) && preview.issues.length > 0 && <ul className="mt-2 list-disc pl-5 space-y-1">{preview.issues.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul>}
               {Array.isArray(preview.remainingRequirements) && preview.remainingRequirements.length > 0 && (
-                <details><summary className="cursor-pointer font-medium text-slate-800">What’s still needed for real tracking</summary><ul className="list-disc pl-5 mt-2 space-y-1 text-slate-700">{preview.remainingRequirements.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul></details>
+                <details className="mt-2"><summary className="cursor-pointer font-medium">What’s still needed for real tracking</summary><ul className="list-disc pl-5 mt-2 space-y-1">{preview.remainingRequirements.map((s: string, i: number) => <li key={i}>{s}</li>)}</ul></details>
               )}
-            </div>
+            </Alert>
           )}
         </section>
       )}
@@ -814,10 +814,7 @@ function SearchConsoleFields({ config, setCfg, busy }: { config: Record<string, 
 function BigQueryFields({ config, setCfg, busy }: { config: Record<string, string>; setCfg: (k: string, v: string) => void; busy: boolean }) {
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-        <p className="font-medium">Advanced/enterprise scaffold — not live</p>
-        <p className="mt-1">BigQuery is for raw/unsampled warehouse analysis. NEXUS does not run live BigQuery queries in this build. Normal users should use GA4 and Search Console.</p>
-      </div>
+      <Alert variant="warning" title="Advanced/enterprise scaffold — not live">BigQuery is for raw/unsampled warehouse analysis. NEXUS does not run live BigQuery queries in this build. Normal users should use GA4 and Search Console.</Alert>
       <div className="grid md:grid-cols-2 gap-4">
         <Field id="bq-projectId" label="GCP project ID (optional)" hint="Only for advanced warehouse planning." value={config.projectId || ""} onChange={(v) => setCfg("projectId", v)} placeholder="e.g. my-gcp-project" busy={busy} />
         <Field id="bq-dataset" label="Dataset (optional)" hint="BigQuery dataset containing GA4 export tables." value={config.dataset || ""} onChange={(v) => setCfg("dataset", v)} placeholder="e.g. analytics_123456" busy={busy} />
@@ -940,11 +937,10 @@ function friendlyVerifyMessage(provider: Provider, message: string, record?: { h
 
 function VerificationResult({ verification, friendly }: { verification: { ok: boolean; checkedAt: string; message: string; checks: Array<{ name: string; ok: boolean; detail: string }> }; friendly?: string }) {
   return (
-    <section className={`rounded-xl border p-4 space-y-3 ${verification.ok ? "border-emerald-200 bg-emerald-50/60" : "border-rose-200 bg-rose-50/60"}`}>
-      <h4 className="font-semibold">Connection check result</h4>
-      <p role="status" className="text-sm">{friendly || verification.message}</p>
+    <Alert variant={verification.ok ? "success" : "error"} title="Connection check result">
+      <p>{friendly || verification.message}</p>
       {verification.checks?.length > 0 && (
-        <ul className="space-y-2 text-sm">
+        <ul className="mt-2 space-y-2 text-sm">
           {verification.checks.map((c, i) => (
             <li key={i} className="rounded-lg bg-white/70 border border-slate-200 p-3">
               <p className="font-medium">{c.ok ? "✓" : "•"} {c.name}</p>
@@ -953,7 +949,7 @@ function VerificationResult({ verification, friendly }: { verification: { ok: bo
           ))}
         </ul>
       )}
-    </section>
+    </Alert>
   );
 }
 

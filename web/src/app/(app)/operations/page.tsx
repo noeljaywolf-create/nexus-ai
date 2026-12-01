@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api, formatDate } from "@/lib/api";
+import { Alert, EmptyState } from "@/components/ui";
 import type { ExceptionQueue, ExceptionSignal } from "../../../../../src/modules/operations/exceptions.model";
 
 const signalNames: Record<ExceptionSignal, string> = {
@@ -42,9 +43,9 @@ export default function OperationsPage() {
         <button type="button" disabled={loading} onClick={() => setRefresh(value => value + 1)} className="btn-primary cursor-pointer disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-teal-600">{loading ? "Refreshing…" : "Refresh evidence"}</button></div>
     </header>
 
-    <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950" aria-label="Safety policy">
-      <strong>Uncertain is not failed.</strong> An unknown send may already have reached the customer. Reconcile delivery before considering another send. Human handoffs stay under human control; there are no resend or resume shortcuts here.
-    </section>
+    <Alert variant="warning" title="Uncertain is not failed">
+      An unknown send may already have reached the customer. Reconcile delivery before considering another send. Human handoffs stay under human control; there are no resend or resume shortcuts here.
+    </Alert>
 
     <section aria-label="Filter exceptions" className="card flex flex-col gap-4 p-4 sm:flex-row sm:flex-wrap sm:items-end">
       <label className="flex min-w-0 flex-1 flex-col gap-1 text-sm font-medium sm:min-w-48">What needs attention
@@ -59,7 +60,7 @@ export default function OperationsPage() {
     <div aria-live="polite" role="status" className="text-sm text-slate-600">
       {loading ? "Loading recorded evidence…" : queue ? `${queue.summary.total} displayed · ${queue.summary.high} high priority · Snapshot ${formatDate(queue.generatedAt)}` : "Workspace unavailable"}
     </div>
-    {error && <div role="alert" className="card border-rose-200 bg-rose-50 p-5 text-rose-900"><h2 className="font-semibold">We could not load these exceptions</h2><p className="mt-1 text-sm">{error}</p><p className="mt-2 text-sm">This is not an empty queue. Check your connection or organization access, then refresh.</p></div>}
+    {error && <Alert variant="error" title="We could not load these exceptions" action={<button type="button" className="btn-secondary text-xs" onClick={() => setRefresh(value => value + 1)}>Retry</button>}><p>{error}</p><p className="mt-1">This is not an empty queue. Check your connection or organization access, then refresh.</p></Alert>}
     {queue && <>
       <section aria-label="Coverage and ordering" className="card p-4 text-sm text-slate-600">
         <p>{queue.coverage.scope}</p>
@@ -68,7 +69,7 @@ export default function OperationsPage() {
         <details className="mt-3"><summary className="cursor-pointer font-medium text-teal-800 focus-visible:ring-2 focus-visible:ring-teal-600">What this view cannot tell you</summary>
           <ul className="mt-2 list-disc space-y-1 pl-5">{queue.coverage.limitations.map(limit => <li key={limit}>{limit}</li>)}</ul></details>
       </section>
-      {queue.items.length === 0 && <section className="card p-8"><h2 className="font-semibold">No matching exceptions in this snapshot</h2><p className="mt-2 text-sm text-slate-600">Try broader filters or open the inbox. This does not confirm that every customer has been helped.</p></section>}
+      {queue.items.length === 0 && <EmptyState title="No matching exceptions in this snapshot" description="Try broader filters or open the inbox. This does not confirm that every customer has been helped." action={<Link href="/inbox" className="btn-secondary text-xs">Open inbox</Link>} className="card" />}
       <ol className="space-y-4" aria-label="Prioritized exceptions">
         {queue.items.map(item => <li key={item.id} className="card overflow-hidden p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">

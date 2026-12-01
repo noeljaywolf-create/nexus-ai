@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { api, type AuthState } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { Alert, PageHeader } from "@/components/ui";
 
 function message(error: unknown): string {
   if (error instanceof Error && error.message === "Failed to fetch") return "Cannot reach NEXUS right now. Check that the API is running, then try again.";
@@ -16,7 +17,7 @@ export default function AccountPage() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [busy, setBusy] = useState<"profile" | "password" | null>(null);
+  const [busy, setBusy] = useState<"profile" | "password" | "email" | null>(null);
   const [profileResult, setProfileResult] = useState("");
   const [passwordResult, setPasswordResult] = useState("");
   const [profileError, setProfileError] = useState("");
@@ -57,7 +58,7 @@ export default function AccountPage() {
   };
 
   const requestEmail = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault(); setEmailError(""); setEmailResult(""); setDevConfirmToken(""); setBusy("profile");
+    event.preventDefault(); setEmailError(""); setEmailResult(""); setDevConfirmToken(""); setBusy("email");
     try {
       const result = await api<{ ok: true; devConfirmToken?: string }>("/auth/email-change/request", {
         method: "POST", org: false, body: JSON.stringify({ newEmail, currentPassword: emailPassword }),
@@ -70,16 +71,16 @@ export default function AccountPage() {
   };
 
   return <div className="mx-auto max-w-2xl space-y-6">
-    <header><h1 className="text-2xl font-semibold">Your account</h1><p className="text-slate-600">Manage your personal details and sign-in password.</p></header>
+    <PageHeader title="Your account" description="Manage your personal details and sign-in password." />
     <section className="rounded-2xl border bg-white p-6">
       <h2 className="text-lg font-semibold">Personal details</h2>
       <p className="mt-1 text-sm text-slate-600">Email: {auth?.user.email}</p>
       <form onSubmit={saveProfile} className="mt-4 space-y-3">
         <label className="block text-sm font-medium" htmlFor="account-name">Your name</label>
         <input id="account-name" className="input" value={name} onChange={e => setName(e.target.value)} minLength={2} maxLength={200} required autoComplete="name" />
-        {profileError && <p role="alert" className="text-red-700">{profileError}</p>}
-        {profileResult && <p role="status" className="text-teal-700">{profileResult}</p>}
-        <button className="btn-primary" type="submit" disabled={busy !== null}>Save name</button>
+        {profileError ? <Alert variant="error">{profileError}</Alert> : null}
+        {profileResult ? <Alert variant="success">{profileResult}</Alert> : null}
+        <button className="btn-primary" type="submit" disabled={busy !== null}>{busy === "profile" ? "Saving..." : "Save name"}</button>
       </form>
     </section>
     <section className="rounded-2xl border bg-white p-6">
@@ -90,10 +91,10 @@ export default function AccountPage() {
         <input id="new-email" className="input" type="email" autoComplete="email" value={newEmail} onChange={e => setNewEmail(e.target.value)} maxLength={320} required />
         <label className="block text-sm font-medium" htmlFor="email-password">Current password</label>
         <input id="email-password" className="input" type="password" autoComplete="current-password" value={emailPassword} onChange={e => setEmailPassword(e.target.value)} required />
-        {emailError && <p role="alert" className="text-red-700">{emailError}</p>}
-        {emailResult && <p role="status" className="text-teal-700">{emailResult}</p>}
-        {devConfirmToken && <p className="text-sm text-amber-800">Email sending is in test mode. <Link className="underline" href={`/confirm-email#token=${encodeURIComponent(devConfirmToken)}`}>Confirm this test change</Link>.</p>}
-        <button className="btn-primary" type="submit" disabled={busy !== null}>Send confirmation link</button>
+        {emailError ? <Alert variant="error">{emailError}</Alert> : null}
+        {emailResult ? <Alert variant="success">{emailResult}</Alert> : null}
+        {devConfirmToken ? <Alert variant="warning" title="Email sending is in test mode"><Link className="underline" href={`/confirm-email#token=${encodeURIComponent(devConfirmToken)}`}>Confirm this test change</Link>.</Alert> : null}
+        <button className="btn-primary" type="submit" disabled={busy !== null}>{busy === "email" ? "Sending..." : "Send confirmation link"}</button>
       </form>
     </section>
     <section className="rounded-2xl border bg-white p-6">
@@ -105,9 +106,9 @@ export default function AccountPage() {
         <input id="new-password" className="input" type="password" autoComplete="new-password" minLength={10} maxLength={200} value={newPassword} onChange={e => setNewPassword(e.target.value)} required />
         <label className="block text-sm font-medium" htmlFor="confirm-password">Confirm new password</label>
         <input id="confirm-password" className="input" type="password" autoComplete="new-password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} required />
-        {passwordError && <p role="alert" className="text-red-700">{passwordError}</p>}
-        {passwordResult && <p role="status" className="text-teal-700">{passwordResult}</p>}
-        <button className="btn-primary" type="submit" disabled={busy !== null}>Change password</button>
+        {passwordError ? <Alert variant="error">{passwordError}</Alert> : null}
+        {passwordResult ? <Alert variant="success">{passwordResult}</Alert> : null}
+        <button className="btn-primary" type="submit" disabled={busy !== null}>{busy === "password" ? "Changing..." : "Change password"}</button>
       </form>
     </section>
   </div>;

@@ -9,5 +9,5 @@ export default function Home() {
   useEffect(() => {
     if (ready) router.replace(auth ? "/dashboard" : "/login");
   }, [auth, ready, router]);
-  return <div className="flex min-h-screen items-center justify-center text-slate-500">Loading NEXUS AI…</div>;
+  return <div role="status" aria-live="polite" className="flex min-h-screen items-center justify-center text-slate-500">Loading NEXUS AI…</div>;
 }

@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { api, formatMoney } from "@/lib/api";
+import { Alert, EmptyState, LoadingState } from "@/components/ui";
 
 type Campaign = { id: string; name?: string; status?: string; goal?: string | null; budgetCents?: number | null };
 type CampaignPerformance = { id?: string; budgetCents?: number | null; roi?: { spendCents?: number; revenueCents?: number }; leads?: { total?: number }; totals?: { conversions?: number } };
@@ -29,8 +30,10 @@ export default function CampaignsPage() {
   const [err, setErr] = useState<string | null>(null);
   const [preview, setPreview] = useState<BroadcastPreview | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
+    setLoading(true);
     try {
       const [c, o] = await Promise.all([api<CampaignsResponse>("/campaigns?limit=50"), api<OverviewResponse>("/campaigns/overview?days=30")]);
       const list = c.campaigns || [];
@@ -38,7 +41,14 @@ export default function CampaignsPage() {
       setOverview((o.overview || o) as CampaignsOverview);
       if (list[0]) setBc(b => b.campaignId ? b : { ...b, campaignId: list[0].id });
     } catch (e: unknown) { setErr(getErrorMessage(e)); }
-    try { const w = await api<WaAccountsResponse>("/whatsapp/accounts"); setWaAccounts(w.accounts || []); } catch { setWaAccounts([]); }
+    try {
+      const w = await api<WaAccountsResponse>("/whatsapp/accounts");
+      setWaAccounts(w.accounts || []);
+    } catch (e: unknown) {
+      setWaAccounts([]);
+      setErr(prev => prev ?? getErrorMessage(e, "Could not load WhatsApp accounts. Broadcast setup may be incomplete."));
+    }
+    setLoading(false);
   }, []);
   useEffect(() => { void load(); }, [load]);
 
@@ -81,8 +91,9 @@ export default function CampaignsPage() {
   return (
     <div className="space-y-6">
       <div><h1 className="text-2xl font-semibold">Campaigns, budgets & broadcasts</h1><p className="text-sm text-slate-500 mt-1">Set a campaign goal and budget, let AI plan and generate creatives/ads within it, and track spend, ROI, and outcomes — with approval gates for important actions.</p></div>
-      {msg && <div className="card p-3 bg-emerald-50 text-emerald-800 text-sm border-emerald-200">{msg}</div>}
-      {err && <div className="card p-3 bg-rose-50 text-rose-800 text-sm border-rose-200">{err}</div>}
+      {msg && <Alert variant="success" dismissible onDismiss={() => setMsg(null)}>{msg}</Alert>}
+      {err && <Alert variant="error" dismissible onDismiss={() => setErr(null)}>{err}</Alert>}
+      {loading && <LoadingState label="Loading campaigns..." />}
       <div className="grid lg:grid-cols-3 gap-6">
         <section className="card p-5 lg:col-span-2 space-y-4">
           <div className="rounded-xl border bg-blue-50/60 border-blue-200 p-3 text-sm text-slate-700">
@@ -109,7 +120,7 @@ export default function CampaignsPage() {
                   const remaining = budget == null ? null : Math.max(0, budget - spent);
                   return (<tr key={c.id} className="border-t align-top"><td className="py-3 font-medium"><div>{c.name}</div>{c.goal && <div className="text-xs text-slate-500 mt-0.5 line-clamp-2">Goal: {c.goal}</div>}</td><td><span className="badge bg-slate-100 text-slate-700">{c.status}</span></td><td>{budget == null ? "—" : formatMoney(budget)}</td><td>{formatMoney(spent)}</td><td className={remaining != null && budget != null && budget > 0 && remaining === 0 ? "text-amber-700 font-medium" : ""}>{remaining == null ? "—" : formatMoney(remaining)}</td><td>{perf?.leads?.total ?? "—"}</td><td>{perf?.totals?.conversions ?? "—"}</td><td>{formatMoney(perf?.roi?.revenueCents)}</td></tr>);
                 })}
-                {campaigns.length === 0 && <tr><td colSpan={8} className="py-6 text-slate-500">No campaigns yet. Create one with a goal and budget to guide AI work.</td></tr>}
+                {campaigns.length === 0 && !loading && <tr><td colSpan={8} className="py-2"><EmptyState title="No campaigns yet" description="Create one with a goal and budget to guide AI work." className="py-6" /></td></tr>}
               </tbody></table>
             </div>
           </div>
@@ -117,7 +128,7 @@ export default function CampaignsPage() {
         <section className="card p-5 space-y-4">
           <h2 className="font-semibold">WhatsApp broadcast</h2>
           <p className="text-sm text-slate-500">Sends approved templates to opted-in contacts (policy & approval gated).</p>
-          {waAccounts.length === 0 && <div className="rounded-lg bg-amber-50 text-amber-800 text-sm px-3 py-2 border border-amber-200">No active WhatsApp account found. Connect an account before running a broadcast.</div>}
+          {waAccounts.length === 0 && !loading && <Alert variant="warning">No active WhatsApp account found. Connect an account before running a broadcast.</Alert>}
           <div><label className="label">Campaign</label><select className="input" value={bc.campaignId} onChange={e => setBc({ ...bc, campaignId: e.target.value })}><option value="">Select campaign</option>{campaigns.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
           <div><label className="label">WhatsApp account</label><select className="input" value={bc.whatsappAccountId} onChange={e => setBc({ ...bc, whatsappAccountId: e.target.value })}><option value="">Auto (first active)</option>{waAccounts.map((a) => <option key={a.id} value={a.id}>{a.displayPhone || a.phoneNumberId || a.id} {a.status ? `(${a.status})` : ""}</option>)}</select></div>
           <div><label className="label">Template name</label><input className="input" value={bc.templateName} onChange={e => setBc({ ...bc, templateName: e.target.value })} /></div>

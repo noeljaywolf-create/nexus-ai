@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api, formatDate } from "@/lib/api";
+import { Alert, EmptyState, LoadingState } from "@/components/ui";
 
 type IntelligenceItem = {
   id: string;
@@ -73,8 +74,8 @@ export default function IntelligencePage() {
         <h1 className="text-2xl font-semibold">Market & competitor intelligence</h1>
         <p className="text-sm text-slate-500 mt-1">Capture competitor reviews, pricing/promotions, and market observations from <b>compliant, permitted sources</b> (manual notes, your own research, approved imports/URLs). Insights are stored with audit context to inform strategy — no unauthorized scraping.</p>
       </div>
-      {msg && <div className="card p-3 bg-emerald-50 text-emerald-800 text-sm border-emerald-200">{msg}</div>}
-      {err && <div className="card p-3 bg-rose-50 text-rose-800 text-sm border-rose-200">{err}</div>}
+      {msg && <Alert variant="success" dismissible onDismiss={() => setMsg(null)}>{msg}</Alert>}
+      {err && <Alert variant="error" dismissible onDismiss={() => setErr(null)}>{err}</Alert>}
 
       <div className="grid lg:grid-cols-3 gap-6">
         <section className="card p-5 space-y-4 lg:col-span-1">
@@ -95,8 +96,8 @@ export default function IntelligencePage() {
 
         <section className="card p-5 lg:col-span-2">
           <div className="flex items-center justify-between mb-4"><h2 className="font-semibold">Intelligence log</h2><span className="text-xs text-slate-500">Governed, auditable observations</span></div>
-          {loading ? <div className="text-sm text-slate-500">Loading...</div> : items.length === 0 ? (
-            <div className="text-sm text-slate-500">No intelligence captured yet. Add competitor reviews, pricing, promotions, or market notes from permitted sources to inform campaigns and positioning.</div>
+          {loading ? <LoadingState label="Loading intelligence..." /> : items.length === 0 ? (
+            <EmptyState title="No intelligence captured yet" description="Add competitor reviews, pricing, promotions, or market notes from permitted sources to inform campaigns and positioning." className="py-8" />
           ) : (
             <div className="space-y-3">
               {items.map((it) => (

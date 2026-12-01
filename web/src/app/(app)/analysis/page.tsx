@@ -3,6 +3,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { api, formatDate, formatMoney } from "@/lib/api";
 import { formatAnalyticsDimension, formatAnalyticsMetric } from "@/lib/analytics-format";
+import { Alert, LoadingState, PageHeader } from "@/components/ui";
 
 type Tone = "slate" | "teal" | "emerald" | "amber" | "rose";
 
@@ -346,28 +347,28 @@ export default function AnalysisPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold">Analysis &amp; conversions</h1>
-          <p className="text-sm text-slate-500 mt-1">Track leads, conversions, revenue, campaign/ad performance, SLA/response, AI handling, and Google Analytics (GA4) metrics from your connected property. GA4 dashboard data requires read access to your GA4 reports.</p>
-        </div>
-        <div className="flex flex-wrap gap-2 items-center">
-          <label className="text-sm text-slate-600">Period:</label>
-          <select className="input py-1.5 text-sm w-28" value={days} onChange={(e) => setDays(Number(e.target.value))}>
-            <option value={1}>Today</option>
-            <option value={7}>7 days</option>
-            <option value={30}>30 days</option>
-            <option value={90}>90 days</option>
-          </select>
-          <button className="btn-secondary" disabled={loading} onClick={() => void load(days, true)}>Refresh</button>
-          <button className="btn-secondary" onClick={exportCsv} disabled={loading}>Export CSV</button>
-          <Link href="/ads" className="btn-secondary">Ads</Link>
-          <Link href="/ads/configuration" className="btn-secondary">Connect analytics &amp; ads</Link>
-          <Link href="/campaigns" className="btn-secondary">Campaigns</Link>
-        </div>
-      </div>
-      {err && <div className="card p-3 bg-amber-50 text-amber-800 text-sm border-amber-200">{err}</div>}
-      {loading && <div className="card p-4 text-sm text-slate-500">Loading analysis...</div>}
+      <PageHeader
+        title="Analysis & conversions"
+        description="Track leads, conversions, revenue, campaign/ad performance, SLA/response, AI handling, and Google Analytics (GA4) metrics from your connected property. GA4 dashboard data requires read access to your GA4 reports."
+        actions={
+          <div className="flex flex-wrap gap-2 items-center">
+            <label className="text-sm text-slate-600" htmlFor="analysis-days">Period:</label>
+            <select id="analysis-days" className="input py-1.5 text-sm w-28" value={days} onChange={(e) => setDays(Number(e.target.value))}>
+              <option value={1}>Today</option>
+              <option value={7}>7 days</option>
+              <option value={30}>30 days</option>
+              <option value={90}>90 days</option>
+            </select>
+            <button className="btn-secondary" disabled={loading} onClick={() => void load(days, true)}>Refresh</button>
+            <button className="btn-secondary" onClick={exportCsv} disabled={loading}>Export CSV</button>
+            <Link href="/ads" className="btn-secondary">Ads</Link>
+            <Link href="/ads/configuration" className="btn-secondary">Connect analytics &amp; ads</Link>
+            <Link href="/campaigns" className="btn-secondary">Campaigns</Link>
+          </div>
+        }
+      />
+      {err ? <Alert variant="warning" dismissible onDismiss={() => setErr(null)} title="Some analysis data may be incomplete">{err}</Alert> : null}
+      {loading ? <div className="card"><LoadingState label="Loading analysis..." /></div> : null}
 
       <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <Card title="Leads (tracked)" value={totalLeads} hint={`${totalConverted} converted`} tone="teal" />
@@ -596,7 +597,7 @@ function Ga4Section({ ga4, days }: { ga4?: Ga4Data; days: number }) {
         </div>
         <Link href="/ads/configuration" className="btn-secondary text-sm">Manage GA4 connection</Link>
       </div>
-      {Array.isArray(ga4.errors) && ga4.errors.length > 0 && <div className="card p-3 bg-amber-50 text-amber-800 text-sm border-amber-200">Some GA4 reports could not load: {ga4.errors.join(" | ")}</div>}
+      {Array.isArray(ga4.errors) && ga4.errors.length > 0 && <Alert variant="warning">Some GA4 reports could not load: {ga4.errors.join(" | ")}</Alert>}
       <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
         {cards.map(([label, val, prevVal, type]) => {
           const cur = ga4Num(val), p = ga4Num(prevVal);
@@ -656,7 +657,7 @@ function SearchConsoleSection({ sc, days }: { sc?: SearchConsoleData; days: numb
         </div>
         <Link href="/ads/configuration" className="btn-secondary text-sm">Manage connection</Link>
       </div>
-      {Array.isArray(sc.errors) && sc.errors.length > 0 && <div className="card p-3 bg-amber-50 text-amber-800 text-sm border-amber-200">Some Search Console reports could not load: {sc.errors.join(" | ")}</div>}
+      {Array.isArray(sc.errors) && sc.errors.length > 0 && <Alert variant="warning">Some Search Console reports could not load: {sc.errors.join(" | ")}</Alert>}
       <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">{cards.map(([label, val]) => <div key={label} className="card p-4"><div className="text-sm text-slate-600">{label}</div><div className="text-xl font-semibold mt-1">{val}</div></div>)}</div>
       {tables.map(([title, key]) => {
         const reportRows = sc.reports?.[key]?.rows || [];
@@ -706,7 +707,7 @@ function MetaAdsSection({ meta, days }: { meta?: MetaAdsData | null; days: numbe
         </div>
         <Link href="/ads/configuration" className="btn-secondary text-sm">Manage connection</Link>
       </div>
-      {Array.isArray(meta.warnings) && meta.warnings.length > 0 && <div className="card p-3 bg-amber-50 text-amber-800 text-sm border-amber-200">Some Meta Ads reports could not load: {meta.warnings.join(" | ")}</div>}
+      {Array.isArray(meta.warnings) && meta.warnings.length > 0 && <Alert variant="warning">Some Meta Ads reports could not load: {meta.warnings.join(" | ")}</Alert>}
       <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">{cards.map(([label, val]) => <div key={label} className="card p-4"><div className="text-sm text-slate-600">{label}</div><div className="text-xl font-semibold mt-1">{val}</div></div>)}</div>
       <section className="card p-5 space-y-3">
         <h3 className="font-semibold">Campaign performance</h3>

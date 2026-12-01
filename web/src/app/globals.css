@@ -27,13 +27,14 @@ body {
 
 @layer components {
   .card { @apply min-w-0 rounded-2xl border bg-white shadow-sm; border-color: var(--border); }
-  .btn { @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition disabled:opacity-50 disabled:cursor-not-allowed; }
+  .btn { @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:cursor-not-allowed disabled:opacity-50; }
   .btn-primary { @apply btn text-white; background: var(--primary); }
   .btn-primary:hover { filter: brightness(0.95); }
   .btn-secondary { @apply btn border bg-white hover:bg-slate-50; }
   .input { @apply min-w-0 w-full rounded-xl border bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal-200; }
   .label { @apply mb-1 block text-sm font-medium text-slate-700; }
   .badge { @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium; }
+  .skip-link { @apply sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[200] focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-teal-800 focus:shadow-lg focus:outline focus:outline-2 focus:outline-teal-700; }
 }
 
 @media (max-width: 639px) {

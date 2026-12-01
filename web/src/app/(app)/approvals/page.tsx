@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
+import { Alert, EmptyState, LoadingState, PageHeader } from "@/components/ui";
 
 type ApprovalPreview = {
   recipientCount?: number | null;
@@ -66,21 +67,39 @@ function explain(r: ApprovalRequest) {
 export default function ApprovalsPage() {
   const [items, setItems] = useState<ApprovalRequest[]>([]);
   const [loading, setLoading] = useState(true);
-  const [msg, setMsg] = useState<string|null>(null);
-  const [err, setErr] = useState<string|null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
   const [filter, setFilter] = useState("all");
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   const load = async () => {
-    setLoading(true); setErr(null);
-    try { const res = await api<ApprovalsResponse>("/approvals?limit=100"); setItems(res.requests || res.items || []); }
-    catch(e: unknown){ setErr(getErrorMessage(e)); } finally { setLoading(false); }
+    setLoading(true);
+    setErr(null);
+    try {
+      const res = await api<ApprovalsResponse>("/approvals?limit=100");
+      setItems(res.requests || res.items || []);
+    } catch (e: unknown) {
+      setErr(getErrorMessage(e));
+      setItems([]);
+    } finally {
+      setLoading(false);
+    }
   };
-  useEffect(()=>{ void load(); }, []);
+  useEffect(() => { void load(); }, []);
 
-  const act = async (id:string, kind:"approve"|"reject") => {
-    setMsg(null); setErr(null);
-    try { await api(`/approvals/${id}/${kind}`, { method:"POST", body: JSON.stringify({}) }); setMsg(`Request ${kind}d${kind==='approve' ? ' and executed (if applicable)' : ''}.`); await load(); }
-    catch(e: unknown){ setErr(getErrorMessage(e)); }
+  const act = async (id: string, kind: "approve" | "reject") => {
+    setBusyId(`${id}:${kind}`);
+    setMsg(null);
+    setErr(null);
+    try {
+      await api(`/approvals/${id}/${kind}`, { method: "POST", body: JSON.stringify({}) });
+      setMsg(`Request ${kind}d${kind === "approve" ? " and executed (if applicable)" : ""}.`);
+      await load();
+    } catch (e: unknown) {
+      setErr(getErrorMessage(e));
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const shown = useMemo(() => filter === "all" ? items : items.filter((r)=> (filter === "pending" ? r.status === "pending" : r.status !== "pending")), [items, filter]);
@@ -88,29 +107,41 @@ export default function ApprovalsPage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold">Governed approvals</h1>
-          <p className="text-sm text-slate-500 mt-1">Autonomous where safe, accountable where it matters. Important actions are previewed, explainable, and fully audited — you approve, reject, or let policy decide.</p>
-        </div>
-        <div className="flex flex-wrap gap-2 items-center">
-          <select aria-label="Filter approvals" className="input w-40" value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All</option><option value="pending">Pending</option><option value="decided">Decided</option></select>
-          <button className="btn-secondary" onClick={load}>Refresh</button>
-        </div>
-      </div>
+      <PageHeader
+        title="Governed approvals"
+        description="Autonomous where safe, accountable where it matters. Important actions are previewed, explainable, and fully audited — you approve, reject, or let policy decide."
+        actions={
+          <div className="flex flex-wrap gap-2 items-center">
+            <select aria-label="Filter approvals" className="input w-40" value={filter} onChange={(e) => setFilter(e.target.value)}>
+              <option value="all">All</option>
+              <option value="pending">Pending</option>
+              <option value="decided">Decided</option>
+            </select>
+            <button className="btn-secondary" onClick={() => void load()} disabled={loading}>Refresh</button>
+          </div>
+        }
+      />
 
       <div className="grid sm:grid-cols-3 gap-3">
         <div className="card p-4 bg-amber-50"><div className="text-sm text-slate-600">Pending decisions</div><div className="text-2xl font-semibold">{pendingCount}</div><div className="text-xs text-slate-500 mt-1">Awaiting human mandate</div></div>
-        <div className="card p-4 bg-emerald-50"><div className="text-sm text-slate-600">Executed/approved</div><div className="text-2xl font-semibold">{items.filter((r)=>r.status==='executed'||r.status==='approved').length}</div><div className="text-xs text-slate-500 mt-1">Authorized actions</div></div>
+        <div className="card p-4 bg-emerald-50"><div className="text-sm text-slate-600">Executed/approved</div><div className="text-2xl font-semibold">{items.filter((r) => r.status === "executed" || r.status === "approved").length}</div><div className="text-xs text-slate-500 mt-1">Authorized actions</div></div>
         <div className="card p-4 bg-slate-50"><div className="text-sm text-slate-600">Trust trail</div><div className="text-2xl font-semibold">{items.length}</div><div className="text-xs text-slate-500 mt-1">Auditable requests (recent)</div></div>
       </div>
 
-      {msg && <div className="card p-3 bg-emerald-50 text-emerald-800 text-sm border-emerald-200">{msg}</div>}
-      {err && <div className="card p-3 bg-rose-50 text-rose-800 text-sm border-rose-200">{err}</div>}
+      {msg ? <Alert variant="success" dismissible onDismiss={() => setMsg(null)}>{msg}</Alert> : null}
+      {err ? <Alert variant="error" dismissible onDismiss={() => setErr(null)} title="Could not load or update approvals">{err}</Alert> : null}
 
       <div className="grid gap-4">
-        {loading && <div className="card p-6 text-slate-500">Loading approvals…</div>}
-        {!loading && shown.length===0 && <div className="card p-8 text-center"><div className="font-medium">No approval requests</div><div className="text-sm text-slate-500 mt-1">When the AI or an operator proposes an important action (broadcasts, publishing, ads/spend), it appears here with preview, impact, and rationale.</div></div>}
+        {loading ? <div className="card"><LoadingState label="Loading approvals..." /></div> : null}
+        {!loading && shown.length === 0 ? (
+          <div className="card">
+            <EmptyState
+              title={err ? "Approvals unavailable" : "No approval requests"}
+              description={err ? "We could not load approval requests. Fix the issue above and refresh." : "When the AI or an operator proposes an important action (broadcasts, publishing, ads/spend), it appears here with preview, impact, and rationale."}
+              action={<button className="btn-secondary" onClick={() => void load()}>Refresh</button>}
+            />
+          </div>
+        ) : null}
         {shown.map((r)=> {
           const x = explain(r);
           const preview = r.payload?.preview;
@@ -166,10 +197,10 @@ export default function ApprovalsPage() {
               </div>
 
                <div className="flex flex-wrap gap-2 xl:shrink-0 xl:flex-col">
-                {r.status === 'pending' ? (<>
-                  <button className="btn-primary" onClick={()=>act(r.id,'approve')}>Approve & execute</button>
-                  <button className="btn-secondary" onClick={()=>act(r.id,'reject')}>Reject</button>
-                </>) : <div className="text-sm text-slate-500 px-2 py-1">{r.status==='executed' ? 'Executed & recorded' : r.status==='approved' ? 'Approved' : r.status==='rejected' ? 'Rejected' : 'No actions available'}</div>}
+                {r.status === "pending" ? (<>
+                  <button className="btn-primary" disabled={busyId !== null} onClick={() => void act(r.id, "approve")}>{busyId === `${r.id}:approve` ? "Approving..." : "Approve & execute"}</button>
+                  <button className="btn-secondary" disabled={busyId !== null} onClick={() => void act(r.id, "reject")}>{busyId === `${r.id}:reject` ? "Rejecting..." : "Reject"}</button>
+                </>) : <div className="text-sm text-slate-500 px-2 py-1">{r.status === "executed" ? "Executed & recorded" : r.status === "approved" ? "Approved" : r.status === "rejected" ? "Rejected" : "No actions available"}</div>}
               </div>
             </div>
           </div>

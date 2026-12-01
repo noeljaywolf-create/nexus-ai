@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { currentOrg, useAuth } from "@/lib/auth";
 import { AppIcon, type AppIconName } from "@/components/app-icon";
+import { Alert } from "@/components/ui";
 
 const nav: { href: string; label: string; icon: AppIconName }[] = [
   { href: "/dashboard", label: "Dashboard", icon: "dashboard" },
@@ -43,6 +44,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const path = usePathname();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const menuOpener = useRef<HTMLButtonElement | null>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -71,9 +73,20 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     return () => { document.body.style.overflow = previousOverflow; window.removeEventListener("keydown", onKeyDown); };
   }, [menuOpen]);
 
-  if (!ready) return <div className="min-h-screen flex items-center justify-center text-slate-500">Loading…</div>;
+  if (!ready) return <div role="status" aria-live="polite" className="flex min-h-screen items-center justify-center text-slate-500">Loading…</div>;
   if (!auth) return null;
   const org = currentOrg(auth);
+  const signOut = async () => {
+    setSignOutError(null);
+    try {
+      await logout();
+      router.push("/login");
+      return true;
+    } catch {
+      setSignOutError("Could not sign out. Please try again.");
+      return false;
+    }
+  };
   const pageTitle = nav.find(item => path === item.href || path.startsWith(item.href + "/"))?.label ?? (path === "/account" ? "Account" : "Dashboard");
   const sidebarContent = <>
     <div className="border-b p-5">
@@ -96,8 +109,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       })}
     </nav>
     <div className="shrink-0 border-t p-3">
-      <div className="px-3 py-2 text-sm"><div className="truncate font-medium">{auth.user.fullName}</div><div className="truncate text-xs text-slate-600">{auth.user.email}</div><Link href="/account" className="mt-2 inline-block text-teal-700 underline">Manage account</Link></div>
-      <button type="button" className="btn-secondary mt-2 w-full" onClick={async () => { await logout(); router.push("/login"); }}>Sign out</button>
+      <div className="px-3 py-2 text-sm"><div className="truncate font-medium">{auth.user.fullName}</div><div className="truncate text-xs text-slate-600">{auth.user.email}</div><Link href="/account" className="mt-2 inline-block text-teal-700 underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700">Manage account</Link></div>
+      {signOutError ? <Alert variant="error" className="mt-2">{signOutError}</Alert> : null}
+      <button type="button" className="btn-secondary mt-2 w-full" onClick={() => void signOut()}>Sign out</button>
     </div>
   </>;
 
@@ -110,6 +124,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   };
 
   return <div className="min-h-screen lg:grid lg:grid-cols-[260px_minmax(0,1fr)]">
+    <a href="#main-content" className="skip-link">Skip to content</a>
     <aside className="sticky top-0 hidden h-screen flex-col border-r bg-white/90 lg:flex">{sidebarContent}</aside>
     {menuOpen && <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation menu">
       <button type="button" aria-label="Close navigation" className="absolute inset-0 h-full w-full bg-slate-950/55" onClick={() => { setMenuOpen(false); menuOpener.current?.focus(); }} />
@@ -138,7 +153,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           <nav aria-label="All tools"><h3 className="mb-3 px-1 text-xs font-semibold uppercase tracking-wider text-slate-600">More tools</h3>
             <div className="grid grid-cols-1 gap-2 min-[380px]:grid-cols-2">{moreTools.filter(item => item.href !== "/onboarding" || ["owner", "admin"].includes(org?.role ?? "")).map(item => mobileLink(item, false))}</div>
           </nav>
-          <button type="button" className="btn-secondary w-full" onClick={async () => { setMenuOpen(false); await logout(); router.push("/login"); }}>Sign out</button>
+          {signOutError ? <Alert variant="error">{signOutError}</Alert> : null}
+          <button type="button" className="btn-secondary w-full" onClick={async () => { const ok = await signOut(); if (ok) setMenuOpen(false); }}>Sign out</button>
         </div>
       </aside>
     </div>}
@@ -148,9 +164,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-6 w-6"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
         </button>
         <div className="min-w-0 flex-1 lg:flex-none"><div className="truncate text-xs text-slate-600 sm:text-sm">{org?.organizationName}</div><div className="font-semibold">{pageTitle}</div></div>
-        <Link href="/settings" className="hidden text-xs text-slate-600 underline sm:block">Review workspace controls</Link>
+        <Link href="/settings" className="hidden text-xs text-slate-600 underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700 sm:block">Review workspace controls</Link>
       </header>
-      <div className="min-w-0 p-4 pb-28 sm:p-8 lg:pb-8">{children}</div>
+      <div id="main-content" tabIndex={-1} className="min-w-0 p-4 pb-28 outline-none sm:p-8 lg:pb-8">{children}</div>
     </main>
     <nav aria-label="Mobile tabs" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t bg-white/95 px-1 pt-1 shadow-[0_-4px_20px_rgba(15,23,42,0.08)] backdrop-blur lg:hidden" style={{ paddingBottom: "env(safe-area-inset-bottom)" }}>
       {mobileTabs.map(item => {
