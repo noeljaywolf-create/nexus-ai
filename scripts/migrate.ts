@@ -14,6 +14,7 @@ import "dotenv/config";
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import pg from "pg";
 
 const { Pool } = pg;
@@ -45,16 +46,60 @@ function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-function stripSqlComments(sql: string): string {
+export function stripSqlComments(sql: string): string {
   return sql
     .replace(/\/\*[\s\S]*?\*\//g, " ")
     .replace(/--[^\n\r]*/g, " ");
 }
 
-function assertMigrationSqlSafe(id: string, sql: string): void {
-  const stripped = stripSqlComments(sql);
+export function stripDollarQuoted(sql: string): string {
+  let out = "";
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "'") {
+      // Skip single-quoted strings so $$ inside them doesn't fake a dollar quote.
+      out += ch;
+      i++;
+      for (; i < sql.length; i++) {
+        out += sql[i];
+        if (sql[i] === "'" && sql[i + 1] === "'") {
+          i++;
+          out += sql[i];
+          continue;
+        }
+        if (sql[i] === "'") break;
+      }
+      continue;
+    }
+    if (ch !== "$") {
+      out += ch;
+      continue;
+    }
+    const rest = sql.slice(i);
+    const m = rest.match(/^\$([A-Za-z_][A-Za-z0-9_]*)?\$/);
+    if (!m) {
+      out += ch;
+      continue;
+    }
+    const tag = m[0];
+    const closeIdx = sql.indexOf(tag, i + tag.length);
+    if (closeIdx === -1) {
+      // Unclosed dollar quote: leave as-is so we don't hide keywords.
+      out += ch;
+      continue;
+    }
+    out += " ";
+    i = closeIdx + tag.length - 1;
+  }
+  return out;
+}
+
+export function assertMigrationSqlSafe(id: string, sql: string): void {
+  const stripped = stripDollarQuoted(stripSqlComments(sql));
   // BEGIN/COMMIT/ROLLBACK/START TRANSACTION/END TRANSACTION break runner-owned transactions.
   // SAVEPOINT/RELEASE are allowed inside a transaction.
+  // Dollar-quoted bodies (DO $$ ... $$, functions, etc.) are masked before scanning
+  // so PL/pgSQL BEGIN/END inside them does not trigger a false positive.
   const forbidden = /\b(BEGIN|COMMIT|ROLLBACK|START\s+TRANSACTION|END\s+TRANSACTION)\b/i;
   if (forbidden.test(stripped)) {
     throw new Error(
@@ -160,7 +205,9 @@ async function migrate(): Promise<void> {
   }
 }
 
-migrate().catch((error) => {
-  console.error(error.message);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  migrate().catch((error) => {
+    console.error(error.message);
+    process.exit(1);
+  });
+}
