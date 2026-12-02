@@ -35,7 +35,7 @@ export async function adsRoutes(app: FastifyInstance): Promise<void> {
     } catch (e: any) {
       const message = e?.code === '23514' && e?.constraint === 'marketing_integrations_provider_check'
         ? 'This connection needs a NEXUS database update. Ask your platform administrator to apply migration 0033 to the application database, then reconnect.'
-        : e?.message || 'Google sign-in could not be completed. Please try again.';
+        : 'Google sign-in could not be completed. Please try again.';
       return to(`/ads/configuration?provider=${provider}&google=error&reason=${encodeURIComponent(message)}`);
     }
   });
@@ -53,18 +53,15 @@ export async function adsRoutes(app: FastifyInstance): Promise<void> {
       const back = safeMetaReturnTo(state.returnTo, '/ads/configuration');
       const sep = back.includes('?') ? '&' : '?';
       return to(`${back}${sep}provider=meta_ads&meta=connected`);
-    } catch (e: any) {
-      return to(`/ads/configuration?provider=meta_ads&meta=error&reason=${encodeURIComponent(e?.message || 'Meta sign-in could not be completed. Please try again.')}`);
+    } catch (_e: any) {
+      return to(`/ads/configuration?provider=meta_ads&meta=error&reason=${encodeURIComponent('Meta sign-in could not be completed. Please try again.')}`);
     }
   });
 
   await app.register(async (authed) => {
     authed.addHook("preHandler", requireAuth);
     authed.addHook("preHandler", requireOrgMembership);
-    const integrationAdmin = async (request:any) => {
-      if (!['owner','admin'].includes(request.membershipRole)) throw forbidden('Only workspace owners and admins can configure marketing integrations');
-    };
-    const admin = [requirePermission('campaign:create'),integrationAdmin];
+    const admin = [requirePermission("integration:manage")];
     authed.get('/ads/configuration', {preHandler:admin}, async (request,reply) => {
       reply.header('Cache-Control','no-store');
       const result = await listMarketingConfigurations(request.orgId!,request.authUser!.id);

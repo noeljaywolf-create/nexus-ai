@@ -93,7 +93,11 @@ export async function api<T = unknown>(path: string, opts: RequestInit & { auth?
     if (request.signal?.aborted) throw request.signal.reason ?? new DOMException("Aborted", "AbortError");
     const refreshed = await refreshSession();
     if (request.signal?.aborted) throw request.signal.reason ?? new DOMException("Aborted", "AbortError");
-    if (refreshed) return api<T>(path, { ...opts, _retried: true });
+    if (refreshed) {
+      const activeOrg = currentAuth?.currentOrgId ?? currentAuth?.memberships[0]?.organizationId;
+      if (org && orgId !== activeOrg) throw new DOMException("Workspace changed", "AbortError");
+      return api<T>(path, { ...opts, _retried: true });
+    }
     // /me is also used to discover whether an anonymous browser has a session.
     if (path !== "/auth/me") handleSessionExpired();
     throw Object.assign(new Error("Your session expired. Please sign in again."), { status: 401, data, code: "SESSION_EXPIRED" });

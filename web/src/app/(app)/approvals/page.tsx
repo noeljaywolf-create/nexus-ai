@@ -2,6 +2,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { Alert, EmptyState, LoadingState, PageHeader } from "@/components/ui";
+import { recordIdFromSearch } from "@/lib/inbox-deep-link";
+import Link from "next/link";
 
 type ApprovalPreview = {
   recipientCount?: number | null;
@@ -71,13 +73,21 @@ export default function ApprovalsPage() {
   const [err, setErr] = useState<string | null>(null);
   const [filter, setFilter] = useState("all");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [focused, setFocused] = useState(false);
 
   const load = async () => {
     setLoading(true);
     setErr(null);
     try {
-      const res = await api<ApprovalsResponse>("/approvals?limit=100");
-      setItems(res.requests || res.items || []);
+      const id = recordIdFromSearch(window.location.search, "approvalId");
+      setFocused(Boolean(id));
+      if (id) {
+        const { request } = await api<{ request: ApprovalRequest }>(`/approvals/${id}`);
+        setItems([request]);
+      } else {
+        const res = await api<ApprovalsResponse>("/approvals?limit=100");
+        setItems(res.requests || res.items || []);
+      }
     } catch (e: unknown) {
       setErr(getErrorMessage(e));
       setItems([]);
@@ -112,6 +122,11 @@ export default function ApprovalsPage() {
         description="Autonomous where safe, accountable where it matters. Important actions are previewed, explainable, and fully audited — you approve, reject, or let policy decide."
         actions={
           <div className="flex flex-wrap gap-2 items-center">
+            {focused && <Link href="/approvals" className="btn-secondary" onClick={() => {
+              window.history.replaceState(null, "", "/approvals");
+              setFilter("all");
+              void load();
+            }}>All approvals</Link>}
             <select aria-label="Filter approvals" className="input w-40" value={filter} onChange={(e) => setFilter(e.target.value)}>
               <option value="all">All</option>
               <option value="pending">Pending</option>

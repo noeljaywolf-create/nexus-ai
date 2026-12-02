@@ -9,6 +9,13 @@ export async function whatsappTemplateRoutes(app: FastifyInstance): Promise<void
   app.addHook("preHandler", requireAuth);
   app.addHook("preHandler", requireOrgMembership);
 
+  app.get("/whatsapp/reply-templates", { preHandler: [requirePermission("conversation:write")] }, async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const { items } = await listWhatsappTemplates(request.orgId!, request.authUser!.id, { status: "approved", limit: 200 });
+    return { items: items.filter(item => item.components.length === 0 && !item.bodyPreview?.includes("{{"))
+      .map(({ id, name, languageCode, bodyPreview }) => ({ id, name, languageCode, bodyPreview })) };
+  });
+
   app.get("/whatsapp/templates", { preHandler: [requirePermission("whatsapp:manage")] }, async (request) => {
     const q = listWhatsappTemplatesQuerySchema.parse(request.query ?? {});
     return listWhatsappTemplates(request.orgId!, request.authUser!.id, {

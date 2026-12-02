@@ -14,6 +14,7 @@ import { getInventoryPromptContext } from "../inventory/inventory.service.js";
 import { getActiveLearnedKnowledgeContext } from "../learning/learning.service.js";
 import { whatsappDeliveryFailure, whatsappSendFailure } from './whatsapp.delivery-errors.js';
 import { agentIdForConversationAccess, assertConversationAccess } from "./conversation-authorization.js";
+import { dueFollowUps, handoffs, lastCustomerExchange, needsReply } from "./inbox-queries.js";
 
 export interface ConversationDto {
   id: string;
@@ -38,6 +39,7 @@ export interface ConversationDto {
   lastMessageDirection: string | null;
   createdAt: string;
   updatedAt: string;
+  unread: boolean;
 }
 
 export interface MessageDto {
@@ -59,14 +61,17 @@ export interface MessageDto {
 export interface ConversationDetail extends ConversationDto {
   messages: MessageDto[];
   nextCursor: string | null;
+  customer: { email: string | null; consentStatus: string; lastFollowUpAt: string | null; nextFollowUpAt: string | null };
+  sending: { replyBlocked: string | null; templateBlocked: string | null };
 }
 
 const CONVERSATION_SELECT = `
   SELECT c.id, c.contact_id, c.campaign_id, c.whatsapp_account_id, c.last_inbound_at, c.channel, c.status,
          c.automation_paused, c.automation_revision,
-         c.assigned_user_id, c.last_message_at, c.created_at, c.updated_at,
-         c.tags, c.notes,
-         ct.name AS contact_name, ct.phone AS contact_phone, ct.wa_id,
+         c.assigned_user_id, COALESCE(lm.created_at, c.last_message_at) AS last_message_at, c.created_at, c.updated_at,
+         c.tags, c.notes, c.last_followup_at, c.next_followup_at,
+         ct.name AS contact_name, ct.phone AS contact_phone, ct.wa_id, ct.email AS contact_email, ct.consent_status, ct.opt_out,
+         c.last_inbound_at IS NOT NULL AND date_trunc('milliseconds', c.last_inbound_at) > COALESCE(cr.read_through, '-infinity') AS unread,
          cp.name AS campaign_name,
          u.full_name AS assigned_user_name,
          lm.body AS last_message_body,
@@ -75,10 +80,13 @@ const CONVERSATION_SELECT = `
   JOIN contacts ct ON ct.id = c.contact_id
   LEFT JOIN campaigns cp ON cp.id = c.campaign_id
   LEFT JOIN users u ON u.id = c.assigned_user_id
+  LEFT JOIN conversation_reads cr ON cr.conversation_id = c.id
+    AND cr.organization_id = c.organization_id
+    AND cr.user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
   LEFT JOIN LATERAL (
-    SELECT m.body, m.direction
+    SELECT m.body, m.direction, m.created_at
     FROM messages m
-    WHERE m.conversation_id = c.id
+    WHERE m.conversation_id = c.id AND m.type <> 'note' AND m.status <> 'draft'
     ORDER BY m.created_at DESC, m.id DESC
     LIMIT 1
   ) lm ON true
@@ -111,6 +119,7 @@ function toConversationDto(row: Record<string, unknown>): ConversationDto {
       (row.last_message_direction as string | null) ?? null,
     createdAt: (row.created_at as Date).toISOString(),
     updatedAt: (row.updated_at as Date).toISOString(),
+    unread: Boolean(row.unread),
   };
 }
 
@@ -166,17 +175,34 @@ export async function listConversations(
       params.push(query.channel);
       conditions.push(`c.channel = $${params.length}`);
     }
+    if (query.assignment === "mine") {
+      params.push(userId);
+      conditions.push(`c.assigned_user_id = $${params.length}`);
+    } else if (query.assignment) {
+      conditions.push(query.assignment === "unassigned" ? "c.assigned_user_id IS NULL" : "c.assigned_user_id IS NOT NULL");
+    }
+    if (query.search) {
+      params.push(`%${query.search.replace(/[\\%_]/g, "\\$&")}%`);
+      const index = params.length;
+      conditions.push(`(ct.name ILIKE $${index} OR ct.phone ILIKE $${index}
+        OR ct.wa_id ILIKE $${index} OR exchange.body ILIKE $${index})`);
+    }
+    if (query.queue) conditions.push({
+      "needs-reply": needsReply, handoffs, "follow-ups": dueFollowUps,
+    }[query.queue]);
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+    const exchange = query.search || query.queue === "needs-reply" ? lastCustomerExchange : "";
 
     const count = await client.query(
-      `SELECT count(*)::int AS total FROM conversations c ${where}`,
+      `SELECT count(*)::int AS total FROM conversations c JOIN contacts ct ON ct.id = c.contact_id ${exchange} ${where}`,
       params,
     );
 
     params.push(query.limit, query.offset);
+    const direction = query.sort === "oldest" ? "ASC" : "DESC";
     const { rows } = await client.query(
-      `${CONVERSATION_SELECT} ${where}
-       ORDER BY c.last_message_at DESC NULLS LAST, c.created_at DESC
+      `${CONVERSATION_SELECT} ${exchange} ${where}
+       ORDER BY COALESCE(lm.created_at, c.created_at) ${direction}, c.id ${direction}
        LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params,
     );
@@ -235,11 +261,47 @@ export async function getConversation(
     const hasMore = messages.rows.length > options.limit;
     const page = hasMore ? messages.rows.slice(0, options.limit) : messages.rows;
     const last = page[page.length - 1];
+    const optedOut = row.opt_out || row.consent_status === "opted_out";
+    const account = row.whatsapp_account_id
+      ? await getAccountById(organizationId, row.whatsapp_account_id, client)
+      : await getActiveAccount(organizationId, client);
+    const blocked = optedOut ? "Contact opted out of WhatsApp messages."
+      : !row.wa_id ? "This contact has no WhatsApp number."
+      : !account ? "Connect a WhatsApp account before replying." : null;
     return {
       ...toConversationDto(row),
       messages: page.map(toMessageDto),
       nextCursor: hasMore && last ? encodeCursor(last.created_at as Date, last.id as string) : null,
+      customer: {
+        email: row.contact_email,
+        consentStatus: optedOut ? "opted_out" : row.consent_status,
+        lastFollowUpAt: row.last_followup_at?.toISOString() ?? null,
+        nextFollowUpAt: row.next_followup_at?.toISOString() ?? null,
+      },
+      sending: {
+        replyBlocked: blocked ?? (serviceWindowOpen(row.last_inbound_at) ? null : "WhatsApp service window closed."),
+        templateBlocked: blocked ?? (row.consent_status === "opted_in" ? null : "WhatsApp opt-in is required to send templates."),
+      },
     };
+  });
+}
+
+function serviceWindowOpen(lastInboundAt: Date | null): boolean {
+  return Boolean(lastInboundAt && Date.now() - lastInboundAt.getTime() < env.WHATSAPP_SERVICE_WINDOW_HOURS * 3_600_000);
+}
+
+export async function markConversationRead(organizationId: string, userId: string, conversationId: string, through: string) {
+  return withTenantTransaction(organizationId, userId, async client => {
+    await assertConversationAccess(client, organizationId, userId, conversationId);
+    await client.query(
+      `INSERT INTO conversation_reads (organization_id, conversation_id, user_id, read_through)
+       SELECT organization_id, id, $2, LEAST(last_inbound_at, $3::timestamptz)
+       FROM conversations WHERE id = $1 AND last_inbound_at IS NOT NULL
+       ON CONFLICT (organization_id, user_id, conversation_id) DO UPDATE
+       SET read_through = GREATEST(conversation_reads.read_through, EXCLUDED.read_through)`,
+      [conversationId, userId, through],
+    );
+    return { read: true };
   });
 }
 
@@ -290,6 +352,7 @@ export async function replyToConversation(
   text: string,
   outbound?: { kind: "template"; input: TemplateInput } | { kind: "media"; input: MediaInput },
   idempotencyKey?: string,
+  onQueued?: (client: pg.PoolClient, messageId: string) => Promise<void>,
 ): Promise<{ message: MessageDto; replayed: boolean }> {
   const key = idempotencyKey?.trim() || undefined;
   return withTenantTransaction(organizationId, userId, async (client) => {
@@ -306,9 +369,7 @@ export async function replyToConversation(
       throw forbidden("Contact consent is required before sending WhatsApp templates");
     }
 
-    const windowOpen = target.last_inbound_at &&
-      Date.now() - target.last_inbound_at.getTime() < env.WHATSAPP_SERVICE_WINDOW_HOURS * 3_600_000;
-    if (outbound?.kind !== "template" && !windowOpen) {
+    if (outbound?.kind !== "template" && !serviceWindowOpen(target.last_inbound_at)) {
       throw badRequest("The WhatsApp service window is closed; send an approved template instead", "WHATSAPP_WINDOW_CLOSED");
     }
 
@@ -409,6 +470,7 @@ export async function replyToConversation(
       client,
     );
 
+    if (onQueued) await onQueued(client, rows[0].id as string);
     return { message: toMessageDto(rows[0] as Record<string, unknown>), replayed: false };
   });
 }
@@ -674,20 +736,16 @@ export async function sendAssistReply(
   idempotencyKey?: string,
   snapshotId?: string,
 ): Promise<{ message: MessageDto; replayed: boolean }> {
-  // Safeguards: reuse normal reply pipeline (consent, service window, idempotency, account checks, queueing).
-  const result = await replyToConversation(organizationId, userId, conversationId, text, undefined, idempotencyKey);
-  await withTenantTransaction(organizationId, userId, async (client) => {
-    await assertConversationAccess(client, organizationId, userId, conversationId);
+  return replyToConversation(organizationId, userId, conversationId, text, undefined, idempotencyKey, async (client, messageId) => {
     if (snapshotId) {
       await client.query(
         `UPDATE conversation_assist_snapshots SET payload = payload || $3::jsonb
           WHERE id = $1 AND organization_id = $2 AND conversation_id = $4 AND actor_user_id = $5`,
-        [snapshotId, organizationId, JSON.stringify({ lastUsedAt: new Date().toISOString(), usedSuggestionIndex: suggestionIndex ?? null, usedMessageId: result.message.id }), conversationId, userId],
+        [snapshotId, organizationId, JSON.stringify({ lastUsedAt: new Date().toISOString(), usedSuggestionIndex: suggestionIndex ?? null, usedMessageId: messageId }), conversationId, userId],
       );
     }
-    await recordAudit({ organizationId, actorUserId: userId, action: "conversation.assist_reply_queued", resourceType: "conversation", resourceId: conversationId, metadata: { messageId: result.message.id, suggestionIndex: suggestionIndex ?? null, snapshotId: snapshotId ?? null } }, client);
+    await recordAudit({ organizationId, actorUserId: userId, action: "conversation.assist_reply_queued", resourceType: "conversation", resourceId: conversationId, metadata: { messageId, suggestionIndex: suggestionIndex ?? null, snapshotId: snapshotId ?? null } }, client);
   });
-  return result;
 }
 
 export interface AssistSnapshotDto {

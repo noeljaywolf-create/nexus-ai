@@ -2,6 +2,8 @@
 import { useEffect, useState } from "react";
 import { api, formatDate, formatMoney } from "@/lib/api";
 import { Alert, EmptyState, LoadingState, PageHeader } from "@/components/ui";
+import { recordIdFromSearch } from "@/lib/inbox-deep-link";
+import Link from "next/link";
 
 type OrderItem = { id?: string; name?: string };
 type Order = {
@@ -36,12 +38,20 @@ export default function OrdersPage() {
   const [exporting, setExporting] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [focused, setFocused] = useState(false);
 
   const load = async () => {
     setLoading(true);
     setErr(null);
     try {
-      setData(await api<OrdersResponse>("/orders?limit=50"));
+      const id = recordIdFromSearch(window.location.search, "orderId");
+      setFocused(Boolean(id));
+      if (id) {
+        const { order } = await api<{ order: Order }>(`/orders/${id}`);
+        setData({ orders: [order], total: 1 });
+      } else {
+        setData(await api<OrdersResponse>("/orders?limit=50"));
+      }
     } catch (e: unknown) {
       setErr(getErrorMessage(e, "Failed to load orders."));
     } finally {
@@ -83,6 +93,10 @@ export default function OrdersPage() {
         description="Commerce linked to conversations and campaigns for closed-loop ROI attribution."
         actions={
           <div className="flex gap-2">
+            {focused && <Link href="/orders" className="btn-secondary" onClick={() => {
+              window.history.replaceState(null, "", "/orders");
+              void load();
+            }}>All orders</Link>}
             <button className="btn-secondary" onClick={() => void load()} disabled={loading}>Refresh</button>
             <button className="btn-secondary" onClick={() => void exportCsv()} disabled={exporting || loading}>{exporting ? "Exporting..." : "Export CSV"}</button>
           </div>

@@ -16,7 +16,7 @@ Copy-Item web/.env.example web/.env.local
 npm --prefix web run dev -- --port 3001
 ```
 
-Run the API separately on port 3002. `NEXT_PUBLIC_API_BASE_URL` must include `/api/v1`. Browser-visible environment variables must **never** contain credentials.
+Run the API separately on port 3002 after applying the root migrations with `npm run migrate`. Route same-origin `/api/v1` traffic to Fastify. For local development, set `NEXUS_API_PROXY_TARGET=http://127.0.0.1:3002` before starting Next.js and set the API's `APP_PUBLIC_URL` to the exact browser origin.
 
 ## Checks
 
@@ -26,7 +26,14 @@ npm --prefix web run lint
 npm --prefix web run build
 ```
 
-The shared API client adds organization context and serializes session refresh after authentication failures. Authentication is currently stored in browser local storage; production deployments must consider XSS exposure and a server-managed secure-cookie session design.
+The shared API client sends the workspace ID with each tenant request and uses the existing browser session cookies. Switching workspaces remounts the tenant pages and discards inbox selections, filters, and drafts.
+
+## WhatsApp workspace
+
+- Overview uses `/operations/whatsapp-performance`, `/operations/inbox-counts`, and `/operations/workspace-activity`. Performance uses UTC dates, and attributed value sums pending, paid, and fulfilled orders linked to WhatsApp conversations, grouped by currency. The attention queues and recent activity refresh independently of the selected period.
+- Shared Inbox uses `/conversations` for search, filters, and pagination. Conversation detail provides contact information, ownership, scheduled follow-ups, and reply eligibility. Apply the migrations before deploying to enable per-user unread state and grant the application role permission to record Assist draft usage.
+- The composer uses the existing reply, assist reply, template, handoff, and resume routes, plus `/whatsapp/reply-templates` for saved approved templates that can be sent without parameters. Parameterized templates, named team or saved views, and retry approvals require backend support and are omitted from this workspace. Due follow-ups reflect explicit schedules stored on conversations.
+- For local verification, run Fastify with `WHATSAPP_SEND_MODE=log` and its worker against a disposable database. A log-mode result verifies the queue and the status reported by the server without contacting WhatsApp.
 
 ## Structure
 

@@ -148,6 +148,24 @@ try {
   const fuMsgs = await admin.query(`SELECT sender, body, status, metadata FROM messages WHERE conversation_id=$1 ORDER BY created_at`, [fuConv.rows[0].id]);
   check(fuMsgs.rows.some((m: any) => m.sender === "system" && m.status === "sent" && String(m.body).includes("Checking in")), "Queued follow-up is sent in open window (log mode) with audit/queue flow");
 
+  const assistUrl = `/api/v1/conversations/${fuConv.rows[0].id}/assist`;
+  const staffAssist = await app.inject({ method: "GET", url: assistUrl, headers: fu.headers });
+  assert.equal(staffAssist.statusCode, 200, staffAssist.body);
+  const snapshot = staffAssist.json().assist;
+  assert.ok(snapshot.snapshotId);
+  const send = () => app.inject({
+    method: "POST", url: `${assistUrl}/reply`, headers: { ...fu.headers, "idempotency-key": `assist-${stamp}` },
+    payload: { snapshotId: snapshot.snapshotId, suggestionIndex: 0, text: snapshot.suggestedReplies[0] + " Please let me know." },
+  });
+  const queued = await send();
+  assert.equal(queued.statusCode, 201, queued.body);
+  const messageId = queued.json().message.id;
+  const replay = await send();
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.equal(replay.json().message.id, messageId);
+  const stored = await admin.query("SELECT payload->>'usedMessageId' AS message_id FROM conversation_assist_snapshots WHERE id = $1", [snapshot.snapshotId]);
+  check(stored.rows[0]?.message_id === messageId, "An idempotent Assist reply records its snapshot link under the app role");
+
   console.log(`\n${passed} passed, 0 failed`);
 } finally {
   const ids = orgs.map((o) => o.orgId);

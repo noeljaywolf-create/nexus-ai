@@ -1,0 +1,51 @@
+import { AppIcon } from "@/components/app-icon";
+
+export function displayStatus(value: string) {
+  return ({
+    opted_in: "Opted in", opted_out: "Opted out", needs_reply: "Needs reply", unknown: "Unknown",
+  } as Record<string, string>)[value] ?? value.replace(/_/g, " ").replace(/^./, char => char.toUpperCase());
+}
+
+export function Status({ value, tone }: { value: string; tone?: "wa" | "attention" | "ai" | "neutral" }) {
+  const variant = tone ?? (["failed", "pending", "handoff", "opted_out"].includes(value) ? "attention" : "neutral");
+  return <span className={`ws-status ws-status-${variant}`}><span aria-hidden="true" />{displayStatus(value)}</span>;
+}
+
+export function Avatar({ name, size = "" }: { name: string; size?: "large" | "" }) {
+  const initials = name.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join("").toUpperCase();
+  const variant = Array.from(name).reduce((sum, char) => sum + char.charCodeAt(0), 0) % 4;
+  return <span aria-hidden="true" className={`ws-avatar ws-avatar-${variant} ${size ? "ws-avatar-large" : ""}`}>{initials}</span>;
+}
+
+export function Channel({ label = true }: { label?: boolean }) {
+  return <span className="ws-channel"><AppIcon name="inbox" />{label && "WhatsApp"}{!label && <span className="sr-only">WhatsApp</span>}</span>;
+}
+
+export function ErrorState({ error, retry }: { error: string; retry?: () => void }) {
+  return <div className="ws-error" role="alert"><span>{error}</span>{retry && <button type="button" className="ws-control" onClick={retry}>Try again</button>}</div>;
+}
+
+export function apiError(error: unknown) {
+  if (error instanceof Error && "status" in error && error.status === 403) return `Access restricted. ${error.message}`;
+  return error instanceof Error ? error.message : "The request failed. Try again.";
+}
+
+export function Empty({ title, description }: { title: string; description: string }) {
+  return <div className="ws-empty"><AppIcon name="inbox" /><strong>{title}</strong><p>{description}</p></div>;
+}
+
+export function Time({ date, short }: { date: string; short?: boolean }) {
+  const value = new Date(date);
+  const today = new Date().toDateString() === value.toDateString();
+  return <time dateTime={date} title={value.toLocaleString()}>{short
+    ? today ? value.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+      : value.toLocaleDateString(undefined, { month: "short", day: "numeric" })
+    : value.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</time>;
+}
+
+export function explicitMoney(totalCents: number | string, currency: string) {
+  const cents = BigInt(totalCents);
+  const scale = BigInt(100);
+  const whole = new Intl.NumberFormat().format(cents / scale);
+  return `${currency} ${whole}.${(cents % scale).toString().padStart(2, "0")}`;
+}
