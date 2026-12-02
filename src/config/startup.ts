@@ -10,6 +10,7 @@ const PRE_TENANT_TABLES = new Set([
   "sessions", // pre-tenant auth; looked up by unguessable token hash
   "password_reset_tokens", // pre-tenant auth; looked up by unguessable token hash
   "schema_migrations", // migration bookkeeping; no app tenant data, restricted by grants
+  "whatsapp_platform_live_gate", // global capability epoch; runtime can read/revoke but cannot arm
   "webhook_events", // pre-tenant ingress queue; org resolved during processing
   "auth_email_jobs", // pre-tenant auth email queue; no org scope
   "email_change_tokens", // pre-tenant auth; looked up by unguessable token hash
@@ -29,6 +30,7 @@ const REQUIRED_HELPERS = [
   "outbound_due_organizations",
   "followup_due_organizations",
   "channel_account_org",
+  "whatsapp_revoke_platform_live",
 ];
 
 /** Run BEFORE listening or starting workers. No writes or privileged connection. */

@@ -8,7 +8,7 @@ import { z } from "zod";
 import { forbidden } from "../../errors.js";
 import { getWhatsappSetup, publicWhatsappSetup, saveWhatsappSetup, whatsappSetupSchema } from "./whatsapp.setup.js";
 import { traceWhatsappAccount } from "./whatsapp.diagnostics.js";
-import { getWhatsappControls, saveWhatsappControls } from './whatsapp.controls.js';
+import { getWhatsappControls, platformLiveAvailable, saveWhatsappControls } from './whatsapp.controls.js';
 import { completeEmbeddedSignup, embeddedSignupAvailable } from "./meta-embedded-signup.service.js";
 
 export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
@@ -20,19 +20,19 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
   };
   app.get('/whatsapp/controls', {preHandler: [requirePermission('whatsapp:manage'), setupAdmin]}, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    return {controls: await getWhatsappControls(request.orgId!)};
+    return {controls: await getWhatsappControls(request.orgId!), platformLiveAvailable: await platformLiveAvailable()};
   });
   app.put('/whatsapp/controls', {preHandler: [requirePermission('whatsapp:manage'), setupAdmin]}, async (request, reply) => {
     const input = z.object({sendMode:z.enum(['log','live']), receiveEnabled:z.boolean()}).strict().parse(request.body);
     reply.header('Cache-Control', 'no-store');
-    return {controls: await saveWhatsappControls(request.orgId!, request.authUser!.id, input)};
+    return {controls: await saveWhatsappControls(request.orgId!, request.authUser!.id, input), platformLiveAvailable: await platformLiveAvailable()};
   });
   // Safe, non-secret effective mode for everyone allowed to read conversations.
   // The environment log switch overrides even a stale workspace live setting.
   app.get('/whatsapp/delivery-mode', {preHandler: [requirePermission('conversation:read')]}, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     const controls = await getWhatsappControls(request.orgId!);
-    return {sendMode: env.WHATSAPP_SEND_MODE === 'log' || controls.sendMode === 'log' ? 'log' : 'live'};
+    return {sendMode: controls.sendMode};
   });
   app.get("/whatsapp/setup", { preHandler: [requirePermission("whatsapp:manage"), setupAdmin] }, async (request, reply) => {
     reply.header("Cache-Control", "no-store");
@@ -126,7 +126,9 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
       const setup = await getWhatsappSetup(request.orgId!);
       const controls = await getWhatsappControls(request.orgId!);
       return reply.send({
-        sendMode: env.WHATSAPP_SEND_MODE === 'log' || controls.sendMode === 'log' ? 'log' : 'live',
+        sendMode: controls.sendMode,
+        platformLiveAvailable: await platformLiveAvailable(),
+        activatedForWorkspace: controls.liveEnabledAt !== null && controls.sendMode === 'live',
         receiveEnabled: controls.receiveEnabled,
         serviceWindowHours: env.WHATSAPP_SERVICE_WINDOW_HOURS,
         webhook: {
@@ -137,7 +139,7 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
         },
         accounts: { total: accounts.length, active: active.length, verified: verified.length },
         notes: [
-          env.WHATSAPP_SEND_MODE === "live" && controls.sendMode === "live"
+          controls.sendMode === "live"
             ? "Live mode: outbound/inbound WhatsApp delivery depends on valid credentials, verified webhook subscription, and approved templates (outside 24h window)."
             : "Log/test mode: messages are not delivered to WhatsApp. Switch to live mode with proper Meta app/webhook configuration for real messaging.",
           "Inbound messages appear in Inbox only when Meta webhooks are correctly configured and reachable.",

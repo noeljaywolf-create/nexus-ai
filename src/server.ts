@@ -5,6 +5,7 @@ import { startWebhookWorker } from "./workers/webhook.worker.js";
 import { pool } from "./db.js";
 import { startRecoveryEmailWorker } from "./workers/recovery-email.worker.js";
 import { assertRuntimeDatabaseSecurity } from "./config/startup.js";
+import { revokePlatformLiveOnLogStartup } from "./modules/whatsapp/whatsapp.controls.js";
 
 const app = buildApp();
 let stopWebhookWorker = async (): Promise<void> => {};
@@ -18,6 +19,7 @@ try {
   } else {
     await assertRuntimeDatabaseSecurity(pool);
   }
+  await revokePlatformLiveOnLogStartup();
   if (env.NODE_ENV === "production" && env.WHATSAPP_SEND_MODE !== "live") {
     app.log.warn("WHATSAPP_SEND_MODE is not live; Meta/WhatsApp delivery remains disabled until configured.");
   }

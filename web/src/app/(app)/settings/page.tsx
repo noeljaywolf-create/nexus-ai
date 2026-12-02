@@ -105,6 +105,7 @@ export default function SettingsPage() {
   const [waEsConfig, setWaEsConfig] = useState<JsonRecord | null>(null);
   const [waEsBusy, setWaEsBusy] = useState(false);
   const [waControls, setWaControls] = useState<{sendMode: 'log' | 'live'; receiveEnabled: boolean} | null>(null);
+  const [waPlatformLiveAvailable, setWaPlatformLiveAvailable] = useState(false);
   const [waControlsBusy, setWaControlsBusy] = useState(false);
   const [waControlsFeedback, setWaControlsFeedback] = useState<{ message: string; variant: "success" | "error" } | null>(null);
   const [waAppId, setWaAppId] = useState("");
@@ -148,7 +149,7 @@ export default function SettingsPage() {
   };
 
   const loadWaControls = async () => {
-    try { const r = await api<JsonRecord>('/whatsapp/controls'); setWaControls(r.controls as {sendMode:'log'|'live';receiveEnabled:boolean} | null); }
+    try { const r = await api<JsonRecord>('/whatsapp/controls'); setWaControls(r.controls as {sendMode:'log'|'live';receiveEnabled:boolean} | null); setWaPlatformLiveAvailable(r.platformLiveAvailable === true); }
     catch (e: unknown) { setWaControlsFeedback({ message: getErrorMessage(e, 'Could not load sending/receiving controls'), variant: "error" }); }
   };
   useEffect(() => { void loadWaControls(); }, []);
@@ -157,7 +158,7 @@ export default function SettingsPage() {
     setWaControlsBusy(true); setWaControlsFeedback(null);
     try {
       const r = await api<JsonRecord>('/whatsapp/controls', {method:'PUT', body:JSON.stringify(next), signal:AbortSignal.timeout(15000)});
-      setWaControls(r.controls as {sendMode:'log'|'live';receiveEnabled:boolean} | null); setWaControlsFeedback({ message: 'WhatsApp controls saved.', variant: "success" }); setWaTraces({});
+      setWaControls(r.controls as {sendMode:'log'|'live';receiveEnabled:boolean} | null); setWaPlatformLiveAvailable(r.platformLiveAvailable === true); setWaControlsFeedback({ message: 'WhatsApp controls saved.', variant: "success" }); setWaTraces({});
     } catch (e: unknown) { setWaControlsFeedback({ message: getErrorMessage(e, 'Could not save controls'), variant: "error" }); }
     finally { setWaControlsBusy(false); }
   };
@@ -609,10 +610,11 @@ export default function SettingsPage() {
           {waControls ? <>
             <p className="text-sm">Sending: <b>{waControls.sendMode === 'live' ? 'Real sending enabled' : 'Simulation only—not delivered'}</b> · Receiving: <b>{waControls.receiveEnabled ? 'Enabled' : 'Paused'}</b></p>
             <div className="flex flex-wrap gap-3">
-              <button className="btn-secondary" disabled={waControlsBusy} onClick={() => changeWaControls({...waControls, sendMode:waControls.sendMode === 'live' ? 'log' : 'live'})}>{waControls.sendMode === 'live' ? 'Use simulated sending' : 'Enable real sending'}</button>
+              <button className="btn-secondary" disabled={waControlsBusy || (waControls.sendMode === 'log' && !waPlatformLiveAvailable)} onClick={() => changeWaControls({...waControls, sendMode:waControls.sendMode === 'live' ? 'log' : 'live'})}>{waControls.sendMode === 'live' ? 'Use simulated sending' : 'Enable real sending for this workspace'}</button>
               <button className="btn-secondary" disabled={waControlsBusy} onClick={() => { if (waControls.receiveEnabled && !window.confirm('Pause receiving? Meta retries only for a limited time; messages may be missed during a long pause. Already captured messages can still be processed.')) return; void changeWaControls({...waControls,receiveEnabled:!waControls.receiveEnabled}); }}>{waControls.receiveEnabled ? 'Pause receiving' : 'Enable receiving'}</button>
             </div>
-            <p className="text-xs text-slate-600">Controls apply only to this workspace, without editing .env or restarting. Receiving requires a running public HTTPS webhook and Meta subscriptions. Real sending includes enabled AI auto-replies; Meta rules still apply. Simulated replies are never replayed.</p>
+            {!waPlatformLiveAvailable && <p className="text-sm text-amber-900">Platform live capability is disabled. This workspace cannot deliver WhatsApp messages until an operator completes the rollout gate. Other workspaces stay in log mode by default.</p>}
+            <p className="text-xs text-slate-600">Workspace activation requires a verified account and no unresolved outbound jobs. Jobs queued before activation never become live sends. Receiving requires a public HTTPS webhook and Meta subscriptions; real sending includes enabled AI auto-replies. Meta consent and template rules still apply.</p>
           </> : <button className="btn-secondary" onClick={loadWaControls}>Load sending & receiving controls</button>}
           {waControlsFeedback && <Alert variant={waControlsFeedback.variant} dismissible onDismiss={() => setWaControlsFeedback(null)}>{waControlsFeedback.message}</Alert>}
         </div>

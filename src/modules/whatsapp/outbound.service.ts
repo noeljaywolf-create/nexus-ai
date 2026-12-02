@@ -4,7 +4,7 @@ import { pool, withTenantTransaction } from "../../db.js";
 import { recordAudit } from "../audit/audit.service.js";
 import { accountAccessToken, getAccountById } from "./whatsapp.accounts.js";
 import { sendWhatsAppMedia, sendWhatsAppTemplate, sendWhatsAppText, WhatsAppSendError } from "./whatsapp.client.js";
-import { getWhatsappControls } from './whatsapp.controls.js';
+import { getWhatsappControls, outboundModeForJob } from './whatsapp.controls.js';
 import type { MediaInput, TemplateInput } from "./whatsapp.schemas.js";
 
 export type OutboundPayload = { kind: "text"; text: string }
@@ -166,8 +166,10 @@ export async function claimOutboundJob(organizationId: string): Promise<Outbound
 export async function processOutboundJob(job: OutboundJob): Promise<void> {
   const destination = await withTenantTransaction(job.organization_id, null, async (client) => {
     const current = await client.query(
-      `SELECT * FROM outbound_jobs WHERE id = $1 AND status = 'claimed'
-         AND lease_token = $2 AND leased_until > now() FOR UPDATE`, [job.id, job.lease_token],
+      `SELECT j.*, j.created_at >= wc.live_enabled_at AS created_after_activation
+       FROM outbound_jobs j LEFT JOIN whatsapp_controls wc ON wc.organization_id = j.organization_id
+       WHERE j.id = $1 AND j.status = 'claimed'
+          AND j.lease_token = $2 AND j.leased_until > now() FOR UPDATE OF j`, [job.id, job.lease_token],
     );
     if (!current.rows[0]) return null;
     const account = await getAccountById(job.organization_id, job.whatsapp_account_id, client);
@@ -185,7 +187,7 @@ export async function processOutboundJob(job: OutboundJob): Promise<void> {
     const aiBlocked = row && row.sender === "ai" && (row.automation_paused || (job.automation_revision !== null && job.automation_revision !== row.automation_revision));
     const optedOut = row && (row.opt_out || row.consent_status === "opted_out");
     const templateConsent = row && job.payload.kind === "template" && row.consent_status !== "opted_in";
-    if (!account || !token || !row || aiBlocked || optedOut || templateConsent || windowClosed) {
+    if (!account || account.status !== 'active' || !token || !row || aiBlocked || optedOut || templateConsent || windowClosed) {
       let reason = "Account unavailable";
       if (!row) reason = "Message target unavailable";
       else if (aiBlocked) reason = "AI automation paused or superseded";
@@ -202,7 +204,10 @@ export async function processOutboundJob(job: OutboundJob): Promise<void> {
     }
     await client.query("UPDATE outbound_jobs SET status = 'sending', attempts = attempts + 1, updated_at = now() WHERE id = $1", [job.id]);
     const controls = await getWhatsappControls(job.organization_id, client);
-    return { phoneNumberId: account.phone_number_id, accessToken: token, to: job.recipient, callbackData: job.message_id, sendMode: controls.sendMode };
+    // A job created before this workspace's explicit live activation can never
+    // become a real send just because the platform capability changed later.
+    const sendMode = outboundModeForJob(controls, current.rows[0].created_after_activation === true);
+    return { phoneNumberId: account.phone_number_id, accessToken: token, to: job.recipient, callbackData: job.message_id, sendMode };
   });
   if (!destination) return;
   // No open database transaction during the external network request.
