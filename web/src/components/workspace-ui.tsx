@@ -3,11 +3,12 @@ import { AppIcon } from "@/components/app-icon";
 export function displayStatus(value: string) {
   return ({
     opted_in: "Opted in", opted_out: "Opted out", needs_reply: "Needs reply", unknown: "Unknown",
+    recorded: "Recorded only · not delivered",
   } as Record<string, string>)[value] ?? value.replace(/_/g, " ").replace(/^./, char => char.toUpperCase());
 }
 
 export function Status({ value, tone }: { value: string; tone?: "wa" | "attention" | "ai" | "neutral" }) {
-  const variant = tone ?? (["failed", "pending", "handoff", "opted_out"].includes(value) ? "attention" : "neutral");
+  const variant = tone ?? (["failed", "pending", "handoff", "opted_out", "recorded"].includes(value) ? "attention" : "neutral");
   return <span className={`ws-status ws-status-${variant}`}><span aria-hidden="true" />{displayStatus(value)}</span>;
 }
 

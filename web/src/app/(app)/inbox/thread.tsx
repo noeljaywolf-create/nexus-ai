@@ -68,6 +68,7 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
   const canWrite = roleHasPermission(role, "conversation:write");
   const canManageOrders = roleHasPermission(role, "inventory:manage");
   const detail = useWorkspaceQuery<{ conversation: ConversationDetail }>(`${base}?limit=50`, revision, 3500);
+  const delivery = useWorkspaceQuery<{ sendMode: "log" | "live" }>("/whatsapp/delivery-mode", 0, 15000);
   const orders = useWorkspaceQuery<{ orders: LinkedOrder[] }>(roleHasPermission(role, "inventory:read") ? `${base}/orders` : null, ordersRevision, 15000);
   const templates = useWorkspaceQuery<{ items: Template[] }>(canWrite && templateMode ? "/whatsapp/reply-templates" : null, revision);
   const thread = detail.data?.conversation;
@@ -80,6 +81,7 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
     .reverse().filter(message => message.type === "note" || message.status !== "draft");
   const saved = currentAiDraft(serverMessages ?? []);
   const replyBlock = canWrite ? thread?.sending.replyBlocked : "You have read-only access to this conversation.";
+  const deliveryReady = delivery.data?.sendMode === "log" || delivery.data?.sendMode === "live";
   const template = templates.data?.items.find(item => item.id === templateId);
 
   useEffect(() => {
@@ -144,7 +146,9 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
       setLocalMessages(current => [message, ...current.filter(item => item.id !== message.id)]);
       onDraft(templateMode ? { text: draft.text, suggestion: draft.suggestion } : emptyDraft);
       if (templateMode) { setTemplateId(""); setTemplateMode(false); }
-      setNotice(`Message status: ${displayStatus(message.status)}.`);
+      setNotice(delivery.data?.sendMode === "log"
+        ? "Reply queued for log-only processing. Nothing will be delivered to WhatsApp."
+        : `Message status: ${displayStatus(message.status)}. Delivery requires a provider receipt.`);
       if (suggestion?.snapshotId) {
         const edited = text !== suggestion.text;
         const feedback = {
@@ -255,6 +259,9 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
           })}</ol>
         </div>
         <div className="ws-compose">
+          {delivery.error && <ErrorState error={`Delivery mode unavailable: ${delivery.error}`}/>}
+          {!deliveryReady && !delivery.error && <p className="ws-loading" role="status">Checking delivery mode before enabling replies…</p>}
+          {delivery.data?.sendMode === "log" && <p className="ws-delivery-notice" role="status"><strong>Test mode — no WhatsApp delivery.</strong> Replies are recorded in NEXUS only.</p>}
           <div className="ws-compose-tools">
             <button type="button" className="ws-control ws-assist-toggle" aria-expanded={assistOpen} aria-controls="ai-assist" disabled={!!busy} onClick={toggleAssist}>
               <AppIcon name="learning"/>AI Assist
@@ -293,7 +300,7 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
                 <option value="">{templates.loading ? "Loading templates…" : "Select an approved template"}</option>
                 {templates.data?.items.map(item => <option key={item.id} value={item.id}>{item.name} · {item.languageCode}</option>)}
               </select>
-              <button className="ws-control ws-primary" type="submit" disabled={!!busy || !template || !!thread.sending.templateBlocked}>Send template</button>
+              <button className="ws-control ws-primary" type="submit" disabled={!deliveryReady || !!busy || !template || !!thread.sending.templateBlocked}>{delivery.data?.sendMode === "log" ? "Record template" : "Send template"}</button>
               {template?.bodyPreview && <p className="ws-template-preview">{template.bodyPreview}</p>}
               {templates.error && <ErrorState error={templates.error} retry={refresh}/>}
               {templates.data?.items.length === 0 && <p className="ws-template-preview">No approved templates available. <Link href="/settings">Open settings</Link></p>}
@@ -303,7 +310,7 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
                 onChange={event => onDraft({ ...draft, text: event.target.value })}/>
               <button className="ws-control ws-primary" type="submit" aria-describedby={replyBlock ? "reply-restriction" : undefined}
                 title={replyBlock || (!draft.text.trim() ? "Write a reply to enable Send" : undefined)}
-                disabled={!!busy || !draft.text.trim() || !!replyBlock}>Send <span aria-hidden="true">↗</span></button>
+                disabled={!deliveryReady || !!busy || !draft.text.trim() || !!replyBlock}>{delivery.data?.sendMode === "log" ? "Record reply" : "Send"} <span aria-hidden="true">↗</span></button>
             </>}
           </form>}
         </div>

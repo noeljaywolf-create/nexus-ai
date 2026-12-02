@@ -123,7 +123,15 @@ function toConversationDto(row: Record<string, unknown>): ConversationDto {
   };
 }
 
+export function displayMessageStatus(row: Pick<MessageDto, "direction" | "status"> & {
+  metadata?: Record<string, unknown> | null; provider_message_id?: string | null;
+}): string {
+  return row.direction === "outbound" && row.status === "sent" &&
+    (row.metadata?.mode === "log" || row.provider_message_id?.startsWith("log_")) ? "recorded" : row.status;
+}
+
 function toMessageDto(row: Record<string, unknown>): MessageDto {
+  const metadata = (row.metadata as Record<string, unknown> | null) ?? {};
   return {
     id: row.id as string,
     conversationId: row.conversation_id as string,
@@ -131,10 +139,11 @@ function toMessageDto(row: Record<string, unknown>): MessageDto {
     sender: row.sender as string,
     type: row.type as string,
     body: (row.body as string | null) ?? null,
-    status: row.status as string,
+    status: displayMessageStatus({ direction: row.direction as string, status: row.status as string,
+      metadata, provider_message_id: row.provider_message_id as string | null }),
     aiGenerated: Boolean(row.ai_generated),
     providerMessageId: (row.provider_message_id as string | null) ?? null,
-    metadata: (row.metadata as Record<string, unknown> | null) ?? {},
+    metadata,
     deliveryFailure: row.status === 'failed' ? whatsappDeliveryFailure(row.delivery_errors) ?? whatsappSendFailure(row.outbound_error) : null,
     media: (row.media as Record<string, unknown>[] | undefined) ?? [],
     createdAt: (row.created_at as Date).toISOString(),

@@ -245,8 +245,9 @@ export async function processOutboundJob(job: OutboundJob): Promise<void> {
       `UPDATE messages SET provider_message_id = $2, metadata = metadata || $3::jsonb WHERE id = $1`,
       [job.message_id, sent.providerMessageId, JSON.stringify({ mode: sent.mode })],
     );
+    // Synthetic log IDs are local records, never evidence of provider acceptance.
     await advanceMessage(client, job.message_id, "sent");
-    await trackAccepted(client, job.organization_id, job.message_id);
+    if (sent.mode === "live") await trackAccepted(client, job.organization_id, job.message_id);
     const receipts = await client.query(
       `SELECT * FROM whatsapp_delivery_receipts WHERE whatsapp_account_id = $1 AND provider_message_id = $2
        ORDER BY received_at`, [job.whatsapp_account_id, sent.providerMessageId],
@@ -257,8 +258,9 @@ export async function processOutboundJob(job: OutboundJob): Promise<void> {
       });
     }
     await recordAudit({ organizationId: job.organization_id, actorUserId: null,
-      action: "whatsapp.outbound_accepted", resourceType: "message", resourceId: job.message_id,
-      metadata: { providerMessageId: sent.providerMessageId } }, client);
+      action: sent.mode === "log" ? "whatsapp.outbound_logged" : "whatsapp.outbound_accepted",
+      resourceType: "message", resourceId: job.message_id,
+      metadata: { mode: sent.mode, providerMessageId: sent.providerMessageId } }, client);
   });
 }
 

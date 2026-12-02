@@ -85,7 +85,7 @@ export default function DashboardPage() {
         </>}
       </section>
       <section className="ws-panel ws-attention" aria-labelledby="attention-heading">
-        <div className="ws-panel-heading"><div><h2 id="attention-heading">Needs attention</h2><p>Current workspace queues</p></div><span className="ws-live">Live</span></div>
+        <div className="ws-panel-heading"><div><h2 id="attention-heading">Needs attention</h2><p>Current workspace queues</p></div><span className="ws-live">Current</span></div>
         {counts.error && <ErrorState error={counts.error} retry={retry}/>}
         <div aria-busy={counts.loading}>
           {attentionQueues.map(queue => <Link key={queue.id} className="ws-queue-row" href={`/inbox?view=${queue.id}`}>

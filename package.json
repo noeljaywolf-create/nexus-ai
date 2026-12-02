@@ -10,7 +10,7 @@
     "start": "node dist/server.js",
     "migrate": "tsx scripts/migrate.ts",
     "test:unit": "tsx scripts/test-trust-proxy.ts && tsx scripts/test-ga4-reporting.ts && tsx scripts/test-marketing-selection.ts && tsx scripts/test-meta-discovery.ts && tsx scripts/test-search-console-errors.ts && tsx scripts/test-core-journey-unit.ts && tsx scripts/test-onboarding.ts && tsx scripts/test-exception-workspace.ts && tsx scripts/test-inbox-deep-link.ts",
-    "test:security-offline": "node --import tsx --test src/modules/auth/browser-session.test.ts && tsx scripts/test-staging-browser-assignment.ts && tsx scripts/test-conversation-authorization.ts && tsx scripts/test-assigned-orders-operations.ts && tsx scripts/test-whatsapp-log-kill-switch.ts",
+    "test:security-offline": "node --import tsx --test src/modules/auth/browser-session.test.ts && tsx scripts/test-staging-browser-assignment.ts && tsx scripts/test-conversation-authorization.ts && tsx scripts/test-assigned-orders-operations.ts && tsx scripts/test-whatsapp-log-kill-switch.ts && tsx scripts/test-whatsapp-log-status.ts",
     "test:core-journey:e2e": "tsx scripts/test-core-journey-e2e.ts",
     "test:onboarding:e2e": "tsx scripts/test-onboarding-e2e.ts",
     "test:exceptions:e2e": "tsx scripts/test-exception-workspace-e2e.ts",

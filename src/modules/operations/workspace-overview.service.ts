@@ -64,9 +64,12 @@ export async function getWorkspaceActivity(organizationId: string, userId: strin
         FROM conversations c JOIN contacts ct ON ct.id = c.contact_id
         WHERE c.channel = 'whatsapp' AND ($1::uuid IS NULL OR c.assigned_user_id = $1)
       ), activity AS (
-        (SELECT m.id, v.customer, CASE WHEN m.direction = 'inbound' THEN 'Message received'
-               ELSE 'Outbound reply' END AS event,
-               m.status, m.created_at AS "time", 'conversation' AS kind, v.id AS target
+         (SELECT m.id, v.customer, CASE WHEN m.direction = 'inbound' THEN 'Message received'
+                WHEN m.status = 'sent' AND (m.metadata->>'mode' = 'log' OR left(m.provider_message_id, 4) = 'log_') THEN 'Reply recorded (not delivered)'
+                ELSE 'Outbound reply' END AS event,
+                CASE WHEN m.direction = 'outbound' AND m.status = 'sent'
+                  AND (m.metadata->>'mode' = 'log' OR left(m.provider_message_id, 4) = 'log_') THEN 'recorded' ELSE m.status END AS status,
+                m.created_at AS "time", 'conversation' AS kind, v.id AS target
          FROM messages m JOIN visible v ON v.id = m.conversation_id
          WHERE m.type <> 'note' AND m.status <> 'draft' ORDER BY m.created_at DESC, m.id DESC LIMIT 10)
         UNION ALL

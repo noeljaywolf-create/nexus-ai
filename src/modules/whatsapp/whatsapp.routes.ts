@@ -27,6 +27,13 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
     reply.header('Cache-Control', 'no-store');
     return {controls: await saveWhatsappControls(request.orgId!, request.authUser!.id, input)};
   });
+  // Safe, non-secret effective mode for everyone allowed to read conversations.
+  // The environment log switch overrides even a stale workspace live setting.
+  app.get('/whatsapp/delivery-mode', {preHandler: [requirePermission('conversation:read')]}, async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const controls = await getWhatsappControls(request.orgId!);
+    return {sendMode: env.WHATSAPP_SEND_MODE === 'log' || controls.sendMode === 'log' ? 'log' : 'live'};
+  });
   app.get("/whatsapp/setup", { preHandler: [requirePermission("whatsapp:manage"), setupAdmin] }, async (request, reply) => {
     reply.header("Cache-Control", "no-store");
     return { setup: await publicWhatsappSetup(request.orgId!) };
@@ -119,7 +126,7 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
       const setup = await getWhatsappSetup(request.orgId!);
       const controls = await getWhatsappControls(request.orgId!);
       return reply.send({
-        sendMode: controls.sendMode,
+        sendMode: env.WHATSAPP_SEND_MODE === 'log' || controls.sendMode === 'log' ? 'log' : 'live',
         receiveEnabled: controls.receiveEnabled,
         serviceWindowHours: env.WHATSAPP_SERVICE_WINDOW_HOURS,
         webhook: {
@@ -130,7 +137,7 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
         },
         accounts: { total: accounts.length, active: active.length, verified: verified.length },
         notes: [
-          controls.sendMode === "live"
+          env.WHATSAPP_SEND_MODE === "live" && controls.sendMode === "live"
             ? "Live mode: outbound/inbound WhatsApp delivery depends on valid credentials, verified webhook subscription, and approved templates (outside 24h window)."
             : "Log/test mode: messages are not delivered to WhatsApp. Switch to live mode with proper Meta app/webhook configuration for real messaging.",
           "Inbound messages appear in Inbox only when Meta webhooks are correctly configured and reachable.",
