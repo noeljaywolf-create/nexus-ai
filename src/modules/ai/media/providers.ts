@@ -47,14 +47,20 @@ export async function generateImage(input: ImageGenInput): Promise<MediaResult> 
   if (/dall|gpt-image/i.test(model) || !/flux|sd|stable/i.test(model)) body.response_format = "b64_json";
   if (model === "dall-e-3") body.n = 1;
   let res: Response;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 60_000);
   try {
     res = await fetch(`${base}/v1/images/generations`, {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal: ctrl.signal,
     });
   } catch (e: any) {
-    throw badRequest(`Could not reach image provider at ${base}: ${e?.message || "network error"}`);
+    const msg = e?.name === "AbortError" ? "request timed out" : (e?.message || "network error");
+    throw badRequest(`Could not reach image provider at ${base}: ${msg}`);
+  } finally {
+    clearTimeout(timer);
   }
   const text = await res.text();
   let data: any = null; try { data = text ? JSON.parse(text) : null; } catch { data = null; }
@@ -76,13 +82,19 @@ async function runwayHeaders(apiKey: string) {
 async function pollRunwayTask(base: string, apiKey: string, taskId: string, timeoutMs = 180000): Promise<any> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    const res = await fetch(`${base}/v1/tasks/${taskId}`, { headers: await runwayHeaders(apiKey) });
-    const data: any = await res.json().catch(() => ({}));
-    if (!res.ok) throw badRequest(`Runway task check failed: ${data?.error || data?.message || res.status}`);
-    const status = data?.status || data?.state;
-    if (status === "SUCCEEDED" || status === "succeeded" || status === "completed") return data;
-    if (status === "FAILED" || status === "failed" || status === "CANCELED" || status === "cancelled") {
-      throw badRequest(`Runway generation failed: ${data?.failure || data?.error || status}`);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 30_000);
+    try {
+      const res = await fetch(`${base}/v1/tasks/${taskId}`, { headers: await runwayHeaders(apiKey), signal: ctrl.signal });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok) throw badRequest(`Runway task check failed: ${data?.error || data?.message || res.status}`);
+      const status = data?.status || data?.state;
+      if (status === "SUCCEEDED" || status === "succeeded" || status === "completed") return data;
+      if (status === "FAILED" || status === "failed" || status === "CANCELED" || status === "cancelled") {
+        throw badRequest(`Runway generation failed: ${data?.failure || data?.error || status}`);
+      }
+    } finally {
+      clearTimeout(timer);
     }
     await new Promise((r) => setTimeout(r, 3000));
   }
@@ -96,10 +108,15 @@ export async function generateRunwayImage(input: ImageGenInput): Promise<MediaRe
   const model = (input.model && input.model.trim()) ? input.model.trim() : "gen4_image";
   const body: any = { model, promptText: input.prompt, ratio: input.size || "1024:1024" };
   let res: Response;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 60_000);
   try {
-    res = await fetch(`${base}/v1/text_to_image`, { method: "POST", headers: await runwayHeaders(apiKey), body: JSON.stringify(body) });
+    res = await fetch(`${base}/v1/text_to_image`, { method: "POST", headers: await runwayHeaders(apiKey), body: JSON.stringify(body), signal: ctrl.signal });
   } catch (e: any) {
-    throw badRequest(`Could not reach Runway: ${e?.message || "network error"}`);
+    const msg = e?.name === "AbortError" ? "request timed out" : (e?.message || "network error");
+    throw badRequest(`Could not reach Runway: ${msg}`);
+  } finally {
+    clearTimeout(timer);
   }
   const data: any = await res.json().catch(() => ({}));
   if (!res.ok) throw badRequest(`Runway image generation failed: ${data?.error || data?.message || res.status}`);
@@ -129,10 +146,15 @@ export async function generateRunwayVideo(input: VideoGenInput): Promise<MediaRe
     ? { model, promptImage: input.imageUrl, promptText: input.prompt, ratio: input.aspectRatio || "1280:720", duration: input.durationSeconds || 5 }
     : { model, promptText: input.prompt, ratio: input.aspectRatio || "1280:720", duration: input.durationSeconds || 5 };
   let res: Response;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 60_000);
   try {
-    res = await fetch(endpoint, { method: "POST", headers: await runwayHeaders(apiKey), body: JSON.stringify(body) });
+    res = await fetch(endpoint, { method: "POST", headers: await runwayHeaders(apiKey), body: JSON.stringify(body), signal: ctrl.signal });
   } catch (e: any) {
-    throw badRequest(`Could not reach Runway: ${e?.message || "network error"}`);
+    const msg = e?.name === "AbortError" ? "request timed out" : (e?.message || "network error");
+    throw badRequest(`Could not reach Runway: ${msg}`);
+  } finally {
+    clearTimeout(timer);
   }
   const data: any = await res.json().catch(() => ({}));
   if (!res.ok) throw badRequest(`Runway video generation failed: ${data?.error || data?.message || res.status}`);
@@ -151,14 +173,20 @@ export async function generateOpenAICompatibleVideo(input: VideoGenInput): Promi
   const model = (input.model && input.model.trim()) ? input.model.trim() : "sora";
   // Best-effort OpenAI-compatible video endpoint shape; providers may differ.
   let res: Response;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 60_000);
   try {
     res = await fetch(`${base}/v1/videos/generations`, {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({ model, prompt: input.prompt, duration: input.durationSeconds || 5, aspect_ratio: input.aspectRatio || "16:9", ...(input.imageUrl ? { image_url: input.imageUrl } : {}) }),
+      signal: ctrl.signal,
     });
   } catch (e: any) {
-    throw badRequest(`Could not reach video provider at ${base}: ${e?.message || "network error"}`);
+    const msg = e?.name === "AbortError" ? "request timed out" : (e?.message || "network error");
+    throw badRequest(`Could not reach video provider at ${base}: ${msg}`);
+  } finally {
+    clearTimeout(timer);
   }
   const text = await res.text();
   let data: any = null; try { data = text ? JSON.parse(text) : null; } catch { data = null; }

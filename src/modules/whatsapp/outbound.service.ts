@@ -267,11 +267,31 @@ export async function drainOutboundQueue(limit = 100): Promise<number> {
   const organizations = await pool.query("SELECT organization_id FROM outbound_due_organizations()");
   let processed = 0;
   for (const row of organizations.rows) {
+    const organizationId = row.organization_id as string;
     while (processed < limit) {
-      const job = await claimOutboundJob(row.organization_id as string);
+      let job: OutboundJob | null = null;
+      try {
+        job = await claimOutboundJob(organizationId);
+      } catch (error) {
+        const err = error instanceof Error ? error : new Error(String(error));
+        console.error("[outbound] claim failed", { organizationId, message: err.message, stack: err.stack });
+        break;
+      }
       if (!job) break;
-      await processOutboundJob(job);
-      processed++;
+      try {
+        await processOutboundJob(job);
+      } catch (error) {
+        const err = error instanceof Error ? error : new Error(String(error));
+        console.error("[outbound] job processing failed", {
+          organizationId,
+          jobId: job.id,
+          messageId: job.message_id,
+          message: err.message,
+          stack: err.stack,
+        });
+      } finally {
+        processed++;
+      }
     }
     if (processed >= limit) break;
   }

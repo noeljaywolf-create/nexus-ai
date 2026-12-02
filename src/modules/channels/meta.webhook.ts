@@ -20,7 +20,14 @@ export async function metaWebhookRoutes(app: FastifyInstance): Promise<void> {
   app.get("/webhooks/meta", async (request, reply) => {
     const query = request.query as Record<string, string | undefined>;
     const verifyToken = env.WHATSAPP_VERIFY_TOKEN; // reuse configured verify token
-    if (query["hub.mode"] === "subscribe" && verifyToken && query["hub.verify_token"] === verifyToken) {
+    const supplied = Buffer.from(query["hub.verify_token"] ?? "");
+    const expected = Buffer.from(verifyToken ?? "");
+    if (
+      query["hub.mode"] === "subscribe" &&
+      expected.length > 0 &&
+      supplied.length === expected.length &&
+      timingSafeEqual(supplied, expected)
+    ) {
       return reply.type("text/plain").send(query["hub.challenge"] ?? "");
     }
     return reply.code(403).send({ error: "Verification failed" });
@@ -33,7 +40,10 @@ export async function metaWebhookRoutes(app: FastifyInstance): Promise<void> {
     const rawBody = request.rawBody;
     if (!rawBody) return reply.code(400).send({ error: "Missing request body" });
     const signature = headerValue(request.headers["x-hub-signature-256"]);
-    if (!verifySignature(rawBody, signature)) return reply.code(401).send({ error: "Invalid signature" });
+    if (!verifySignature(rawBody, signature)) {
+      request.log.warn({ event: "meta.webhook.signature_invalid" }, "invalid Meta webhook signature");
+      return reply.code(401).send({ error: "Invalid signature" });
+    }
 
     const payloadHash = hashPayload(rawBody);
     const enqueued = await enqueueWebhook("meta", payloadHash, request.body);

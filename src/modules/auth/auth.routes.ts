@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { ZodError, z } from "zod";
 import { env } from "../../config/env.js";
 import { requireAuth } from "../../middleware/auth.js";
@@ -35,11 +35,36 @@ function validationReply(
   });
 }
 
-/** Tight limit on credential endpoints: slows password guessing. */
-const authRateLimit = rateLimit({ max: 20, windowMs: 60_000 });
+function emailRateLimitKey(prefix: string) {
+  return (request: FastifyRequest): string | undefined => {
+    const body = request.body as Record<string, unknown> | null | undefined;
+    const raw =
+      typeof body?.email === "string"
+        ? body.email
+        : typeof body?.newEmail === "string"
+          ? body.newEmail
+          : "";
+    const email = raw.toLowerCase().trim();
+    if (!email) return undefined;
+    // Normalize key length to avoid unbounded memory from attacker-controlled input.
+    return `${prefix}:email:${email.slice(0, 320)}`;
+  };
+}
+
+/**
+ * Auth rate limits are in-memory and per-process only (not distributed).
+ * They slow brute-force/spraying but do NOT provide cross-instance guarantees.
+ * TODO(security): enforce shared limits in Redis/load balancer before multi-instance deploy.
+ */
+const authCredentialLimit = rateLimit({ max: 10, windowMs: 60_000, key: emailRateLimitKey("auth-cred") });
+const authRefreshLimit = rateLimit({ max: 30, windowMs: 60_000 });
+const authGeneralLimit = rateLimit({ max: 20, windowMs: 60_000 });
+const authSensitiveLimit = rateLimit({ max: 5, windowMs: 60_000, key: emailRateLimitKey("auth-sensitive") });
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
-  const browserCredentials = { preHandler: [browserOnly, authRateLimit] };
+  const browserCredentials = { preHandler: [browserOnly, authCredentialLimit] };
+  const browserRefresh = { preHandler: [browserOnly, authRefreshLimit] };
+  const browserLogout = { preHandler: [browserOnly, authGeneralLimit] };
   app.post("/auth/browser/register", browserCredentials, async (request, reply) => {
     const result = await authService.register(registerSchema.parse(request.body), auditContext(request));
     setBrowserSession(reply, result);
@@ -59,7 +84,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ user: result.user, memberships: result.memberships });
   });
 
-  app.post("/auth/browser/refresh", browserCredentials, async (request, reply) => {
+  app.post("/auth/browser/refresh", browserRefresh, async (request, reply) => {
     if (request.body && Object.keys(request.body).length) throw badRequest("Browser refresh accepts cookies only");
     const token = readBrowserCookie(request, REFRESH_COOKIE);
     if (!token) return reply.code(401).send({ error: "Missing refresh cookie" });
@@ -69,7 +94,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ user: { id: me.id, fullName: me.fullName, email: me.email }, memberships: me.memberships });
   });
 
-  app.post("/auth/browser/logout", browserCredentials, async (request, reply) => {
+  app.post("/auth/browser/logout", browserLogout, async (request, reply) => {
     if (request.body && Object.keys(request.body).length) throw badRequest("Browser logout accepts cookies only");
     const token = readBrowserCookie(request, REFRESH_COOKIE);
     if (token) await authService.logout({ refreshToken: token }, auditContext(request));
@@ -87,7 +112,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
 
   app.post(
     "/auth/register",
-    { preHandler: [authRateLimit] },
+    { preHandler: [authCredentialLimit] },
     async (request, reply) => {
       let input;
       try {
@@ -105,7 +130,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
 
   app.post(
     "/auth/login",
-    { preHandler: [authRateLimit] },
+    { preHandler: [authCredentialLimit] },
     async (request, reply) => {
       let input;
       try {
@@ -123,7 +148,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
 
   app.post(
     "/auth/refresh",
-    { preHandler: [authRateLimit] },
+    { preHandler: [authRefreshLimit] },
     async (request, reply) => {
       const input = refreshSchema.parse(request.body);
       const result = await authService.refresh(input);
@@ -133,7 +158,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
 
   app.post(
     "/auth/logout",
-    { preHandler: [authRateLimit] },
+    { preHandler: [authGeneralLimit] },
     async (request, reply) => {
       const input = logoutSchema.parse(request.body);
       await authService.logout(input, auditContext(request));
@@ -145,7 +170,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
 
   app.post(
     "/auth/change-password",
-    { preHandler: [requireAuth, authRateLimit] },
+    { preHandler: [requireAuth, authSensitiveLimit] },
     async (request, reply) => {
       const input = changePasswordSchema.parse(request.body);
       await authService.changePassword(
@@ -160,7 +185,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
 
   app.post(
     "/auth/forgot-password",
-    { preHandler: [authRateLimit] },
+    { preHandler: [authCredentialLimit] },
     async (request, reply) => {
       const input = forgotPasswordSchema.parse(request.body);
       const result = await authService.forgotPassword(
@@ -173,7 +198,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
 
   app.post(
     "/auth/reset-password",
-    { preHandler: [authRateLimit] },
+    { preHandler: [authSensitiveLimit] },
     async (request, reply) => {
       const input = resetPasswordSchema.parse(request.body);
       await authService.resetPassword(input, auditContext(request));
@@ -197,19 +222,19 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const user = await authService.updateProfile(request.authUser!.id, input, auditContext(request));
     return reply.send({ user });
   });
-  app.post("/auth/email-change/request", { preHandler: [requireAuth, authRateLimit] }, async (request, reply) => {
+  app.post("/auth/email-change/request", { preHandler: [requireAuth, authSensitiveLimit] }, async (request, reply) => {
     const input = requestEmailChangeSchema.parse(request.body);
     reply.header("Cache-Control", "no-store");
     return reply.send(await authService.requestEmailChange(request.authUser!.id, input, auditContext(request)));
   });
-  app.post("/auth/email-change/confirm", { preHandler: [authRateLimit] }, async (request, reply) => {
+  app.post("/auth/email-change/confirm", { preHandler: [authSensitiveLimit] }, async (request, reply) => {
     const { token } = confirmEmailChangeSchema.parse(request.body);
     reply.header("Cache-Control", "no-store");
     await authService.confirmEmailChange(token, auditContext(request));
     return reply.send({ ok: true });
   });
 
-  app.get("/auth/google/start", { preHandler: [authRateLimit] }, async (request, reply) => {
+  app.get("/auth/google/start", { preHandler: [authGeneralLimit] }, async (request, reply) => {
     const query = z.object({ returnTo: z.string().optional(), transport: z.enum(["browser", "api"]).optional() }).parse(request.query ?? {});
     const redirectUri = googleAuth.googleAuthRedirectUri(request.headers.host, request.protocol);
     if (query.transport !== "api") googleAuth.assertGoogleBrowserCallbackOrigin(redirectUri);
@@ -244,7 +269,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.post("/auth/google/exchange", { preHandler: [authRateLimit] }, async (request, reply) => {
+  app.post("/auth/google/exchange", { preHandler: [authCredentialLimit] }, async (request, reply) => {
     const { code } = z.object({ code: z.string().min(10).max(20000) }).parse(request.body ?? {});
     reply.header("Cache-Control", "no-store");
     return reply.send(await googleAuth.exchangeGoogleHandoff(code, "api"));

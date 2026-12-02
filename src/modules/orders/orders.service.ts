@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { createHash } from "node:crypto";
 import { withTenantTransaction } from "../../db.js";
-import { badRequest, conflict, notFound } from "../../errors.js";
+import { badRequest, conflict, forbidden, notFound } from "../../errors.js";
 import { recordAudit } from "../audit/audit.service.js";
 import type { CreateOrderInput, ListOrdersQuery, UpdateOrderInput } from "./orders.schemas.js";
 import { agentIdForConversationAccess } from "../whatsapp/conversation-authorization.js";
@@ -189,6 +189,18 @@ export async function createOrder(organizationId: string, userId: string | null,
       }
     }
     const attr = await resolveAttribution(client, organizationId, input);
+    // Defense-in-depth: route RBAC gates order:create/order:update, but service enforces agent scoping too.
+    const agentId = await agentIdForConversationAccess(client, organizationId, userId);
+    if (agentId) {
+      if (!attr.conversationId) {
+        throw forbidden("Agents can only create orders linked to assigned conversations");
+      }
+      const { rows: convRows } = await client.query(
+        "SELECT id FROM conversations WHERE id = $1 AND organization_id = $2 AND assigned_user_id = $3",
+        [attr.conversationId, organizationId, agentId],
+      );
+      if (!convRows[0]) throw notFound("Conversation not found");
+    }
     const items: Array<{ inventoryItemId: string | null; name: string; sku: string | null; quantity: number; unitPriceCents: number; lineTotalCents: number; metadata: Record<string, unknown> }> = [];
     for (const item of input.items) {
       let name = item.name;
@@ -282,6 +294,19 @@ export async function updateOrder(organizationId: string, userId: string | null,
     const { rows } = await client.query("SELECT * FROM orders WHERE id = $1 FOR UPDATE", [id]);
     const current = rows[0] as Record<string, unknown> | undefined;
     if (!current) throw notFound("Order not found");
+    // Defense-in-depth: route RBAC gates order:create/order:update, but service enforces agent scoping too.
+    const agentId = await agentIdForConversationAccess(client, organizationId, userId);
+    if (agentId) {
+      const convId = current.conversation_id as string | null;
+      if (!convId) {
+        throw forbidden("Agents can only update orders linked to assigned conversations");
+      }
+      const { rows: convRows } = await client.query(
+        "SELECT id FROM conversations WHERE id = $1 AND organization_id = $2 AND assigned_user_id = $3",
+        [convId, organizationId, agentId],
+      );
+      if (!convRows[0]) throw notFound("Order not found");
+    }
     const items = (await client.query("SELECT inventory_item_id, quantity FROM order_items WHERE order_id = $1", [id])).rows.map((r) => ({ inventoryItemId: r.inventory_item_id as string | null, quantity: Number(r.quantity) }));
     const nextStatus = input.status ?? (current.status as string);
     if (input.metadata && "_coreJourney" in input.metadata) throw badRequest("Reserved order metadata field");

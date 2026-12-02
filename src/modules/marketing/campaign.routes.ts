@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
 import { requireAuth, requireOrgMembership } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
 import { campaignBroadcastSchema } from "./broadcast.schemas.js";
@@ -11,6 +12,8 @@ import {
   updateCampaignSchema,
 } from "./campaign.schemas.js";
 import * as campaignService from "./campaign.service.js";
+
+const campaignIdParamsSchema = z.object({ id: z.uuid() });
 
 export async function campaignRoutes(app: FastifyInstance): Promise<void> {
   app.addHook("preHandler", requireAuth);
@@ -62,7 +65,7 @@ export async function campaignRoutes(app: FastifyInstance): Promise<void> {
     "/campaigns/:id",
     { preHandler: [requirePermission("campaign:read")] },
     async (request, reply) => {
-      const { id } = request.params as { id: string };
+      const { id } = campaignIdParamsSchema.parse(request.params);
       const campaign = await campaignService.getCampaign(
         request.orgId as string,
         request.authUser!.id,
@@ -76,7 +79,7 @@ export async function campaignRoutes(app: FastifyInstance): Promise<void> {
     "/campaigns/:id",
     { preHandler: [requirePermission("campaign:update")] },
     async (request, reply) => {
-      const { id } = request.params as { id: string };
+      const { id } = campaignIdParamsSchema.parse(request.params);
       const input = updateCampaignSchema.parse(request.body);
       const campaign = await campaignService.updateCampaign(
         request.orgId as string,
@@ -90,9 +93,9 @@ export async function campaignRoutes(app: FastifyInstance): Promise<void> {
 
   app.delete(
     "/campaigns/:id",
-    { preHandler: [requirePermission("campaign:update")] },
+    { preHandler: [requirePermission("campaign:delete")] },
     async (request, reply) => {
-      const { id } = request.params as { id: string };
+      const { id } = campaignIdParamsSchema.parse(request.params);
       await campaignService.deleteCampaign(
         request.orgId as string,
         request.authUser!.id,
@@ -106,7 +109,7 @@ export async function campaignRoutes(app: FastifyInstance): Promise<void> {
     "/campaigns/:id/stats",
     { preHandler: [requirePermission("tracking:read")] },
     async (request, reply) => {
-      const { id } = request.params as { id: string };
+      const { id } = campaignIdParamsSchema.parse(request.params);
       const stats = await campaignService.getCampaignStats(
         request.orgId as string,
         request.authUser!.id,
@@ -120,7 +123,7 @@ export async function campaignRoutes(app: FastifyInstance): Promise<void> {
     "/campaigns/:id/leads",
     { preHandler: [requirePermission("campaign:read")] },
     async (request, reply) => {
-      const { id } = request.params as { id: string };
+      const { id } = campaignIdParamsSchema.parse(request.params);
       const query = listLeadsQuerySchema.parse(request.query);
       const result = await campaignService.listLeads(
         request.orgId as string,
@@ -136,7 +139,7 @@ export async function campaignRoutes(app: FastifyInstance): Promise<void> {
     "/campaigns/:id/insights",
     { preHandler: [requirePermission("tracking:read")] },
     async (request, reply) => {
-      const { id } = request.params as { id: string };
+      const { id } = campaignIdParamsSchema.parse(request.params);
       const query = insightsQuerySchema.parse(request.query);
       const insights = await campaignService.getCampaignInsights(
         request.orgId as string,
@@ -152,7 +155,7 @@ export async function campaignRoutes(app: FastifyInstance): Promise<void> {
     "/campaigns/:id/broadcast",
     { preHandler: [requirePermission("campaign:update")] },
     async (request, reply) => {
-      const { id } = request.params as { id: string };
+      const { id } = campaignIdParamsSchema.parse(request.params);
       const input = campaignBroadcastSchema.parse(request.body);
       if (input.dryRun) {
         const { buildBroadcastPlan } = await import("./broadcast.service.js");

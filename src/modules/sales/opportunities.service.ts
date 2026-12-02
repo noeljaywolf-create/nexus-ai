@@ -1,6 +1,7 @@
 import { withTenantTransaction } from "../../db.js";
 import { badRequest, notFound } from "../../errors.js";
 import { recordAudit } from "../audit/audit.service.js";
+import { agentIdForConversationAccess } from "../whatsapp/conversation-authorization.js";
 import type { CreateOpportunityInput, UpdateOpportunityInput } from "./sales.schemas.js";
 
 export interface OpportunityDto {
@@ -92,8 +93,14 @@ export async function createOpportunity(orgId: string, userId: string | null, in
 
 export async function listOpportunities(orgId: string, userId: string | null, q: { stage?: string | undefined; status?: string | undefined; contactId?: string | undefined; ownerUserId?: string | undefined; q?: string | undefined; limit: number; offset: number }) {
   return withTenantTransaction(orgId, userId, async (client) => {
+    const agentId = await agentIdForConversationAccess(client, orgId, userId);
     const params: unknown[] = [];
     const where: string[] = [];
+    if (agentId) {
+      params.push(agentId);
+      // Defense-in-depth: agents only see opportunities they own or tied to assigned conversations.
+      where.push(`(owner_user_id = $${params.length} OR conversation_id IN (SELECT id FROM conversations WHERE organization_id = current_setting('app.current_org_id', true)::uuid AND assigned_user_id = $${params.length}))`);
+    }
     if (q.stage) { params.push(q.stage); where.push(`stage = $${params.length}`); }
     if (q.status) { params.push(q.status); where.push(`status = $${params.length}`); }
     if (q.contactId) { params.push(q.contactId); where.push(`contact_id = $${params.length}`); }
@@ -109,7 +116,14 @@ export async function listOpportunities(orgId: string, userId: string | null, q:
 
 export async function getOpportunity(orgId: string, userId: string | null, id: string): Promise<OpportunityDto> {
   return withTenantTransaction(orgId, userId, async (client) => {
-    const { rows } = await client.query("SELECT * FROM opportunities WHERE id = $1", [id]);
+    const agentId = await agentIdForConversationAccess(client, orgId, userId);
+    const params: unknown[] = [id];
+    let scope = "";
+    if (agentId) {
+      params.push(agentId);
+      scope = ` AND (owner_user_id = $2 OR conversation_id IN (SELECT id FROM conversations WHERE organization_id = current_setting('app.current_org_id', true)::uuid AND assigned_user_id = $2))`;
+    }
+    const { rows } = await client.query(`SELECT * FROM opportunities WHERE id = $1${scope}`, params);
     if (!rows[0]) throw notFound("Opportunity not found");
     return toDto(rows[0]);
   });

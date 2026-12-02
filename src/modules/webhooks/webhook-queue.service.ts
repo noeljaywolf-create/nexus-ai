@@ -104,13 +104,20 @@ export async function claimWebhookJobs(
 }
 
 async function markProcessed(job: WebhookJob): Promise<void> {
-  await pool.query(
+  const result = await pool.query(
     `UPDATE webhook_events
      SET status = 'processed', processed_at = now(), last_error = NULL,
          lease_token = NULL, leased_until = NULL
      WHERE id = $1 AND lease_token = $2 AND status = 'processing'`,
     [job.id, job.lease_token],
   );
+  if ((result.rowCount ?? 0) === 0) {
+    console.warn("[webhook-queue] markProcessed updated no rows", {
+      jobId: job.id,
+      provider: job.provider,
+      attempts: job.attempts,
+    });
+  }
 }
 
 async function markFailed(
@@ -120,7 +127,7 @@ async function markFailed(
 ): Promise<void> {
   const backoffSeconds = Math.min(300, 2 ** Math.min(job.attempts, 8));
 
-  await pool.query(
+  const result = await pool.query(
     `UPDATE webhook_events
      SET status = $2,
          last_error = $3,
@@ -129,6 +136,14 @@ async function markFailed(
      WHERE id = $1 AND lease_token = $5 AND status = 'processing'`,
     [job.id, dead ? "dead" : "failed", message.slice(0, 2000), backoffSeconds, job.lease_token],
   );
+  if ((result.rowCount ?? 0) === 0) {
+    console.warn("[webhook-queue] markFailed updated no rows", {
+      jobId: job.id,
+      provider: job.provider,
+      attempts: job.attempts,
+      targetStatus: dead ? "dead" : "failed",
+    });
+  }
 }
 
 export async function processWebhookQueueBatch(
@@ -137,11 +152,27 @@ export async function processWebhookQueueBatch(
   const jobs = await claimWebhookJobs(limit);
   const result: QueueBatchResult = { processed: 0, retried: 0, dead: 0 };
   const heartbeat = setInterval(() => {
-    void pool.query(
-      `UPDATE webhook_events SET leased_until = now() + interval '2 minutes'
-       WHERE status = 'processing' AND lease_token = ANY($1::uuid[])`,
-      [jobs.map((job) => job.lease_token)],
-    ).catch((error: Error) => console.error("[webhook-queue] lease refresh failed:", error.message));
+    void (async () => {
+      if (jobs.length === 0) return;
+      try {
+        const result = await pool.query(
+          `UPDATE webhook_events SET leased_until = now() + interval '2 minutes'
+           WHERE status = 'processing' AND lease_token = ANY($1::uuid[])`,
+          [jobs.map((job) => job.lease_token)],
+        );
+        const updated = result.rowCount ?? 0;
+        if (updated !== jobs.length) {
+          console.warn("[webhook-queue] lease heartbeat updated unexpected row count", {
+            expected: jobs.length,
+            updated,
+            jobIds: jobs.map((job) => job.id),
+          });
+        }
+      } catch (error) {
+        const err = error instanceof Error ? error : new Error(String(error));
+        console.error("[webhook-queue] lease refresh failed", { message: err.message, stack: err.stack });
+      }
+    })();
   }, 30_000);
   heartbeat.unref();
   try {

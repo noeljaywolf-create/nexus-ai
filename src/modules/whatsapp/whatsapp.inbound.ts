@@ -16,6 +16,24 @@ import {
 import { extractInboundMedia, recordInboundMedia } from "./whatsapp.media.js";
 import { getInventoryPromptContext } from "../inventory/inventory.service.js";
 
+const INBOUND_LLM_TIMEOUT_MS = 12_000;
+
+async function withLlmTimeout<T>(promise: Promise<T>, ms = INBOUND_LLM_TIMEOUT_MS, label = "LLM call"): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  // Prevent late rejection from the original promise becoming an unhandledRejection after timeout wins.
+  void promise.catch(() => undefined);
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Meta webhook payload (only the fields this slice consumes)          */
 /* ------------------------------------------------------------------ */
@@ -495,15 +513,43 @@ async function maybeReplyWithAi(
   const learnedContext = await getActiveLearnedKnowledgeContext(client).catch(() => null);
   const combinedContext = [inventoryContext, learnedContext].filter(Boolean).join("\n\n") || null;
 
-  const decision = await decideReply({
-    organizationName,
-    contactName: contact.name,
-    campaignGoal: params.campaignGoal,
-    config,
-    history,
-    latestMessage: params.latestMessage,
-    inventoryContext: combinedContext,
-  });
+  let decision: Awaited<ReturnType<typeof decideReply>>;
+  try {
+    decision = await withLlmTimeout(
+      decideReply({
+        organizationName,
+        contactName: contact.name,
+        campaignGoal: params.campaignGoal,
+        config,
+        history,
+        latestMessage: params.latestMessage,
+        inventoryContext: combinedContext,
+      }),
+      INBOUND_LLM_TIMEOUT_MS,
+      "WhatsApp inbound AI reply",
+    );
+  } catch (error) {
+    console.warn(
+      `[whatsapp] AI reply skipped for conversation ${conversation.id}; LLM failed or timed out:`,
+      (error as Error).message,
+    );
+    await recordAudit(
+      {
+        organizationId,
+        actorUserId: null,
+        action: "ai.reply_skipped",
+        resourceType: "conversation",
+        resourceId: conversation.id,
+        metadata: {
+          reason: "llm_timeout_or_error",
+          message: (error as Error).message?.slice(0, 500),
+          provider: config.provider,
+        },
+      },
+      client,
+    );
+    return;
+  }
 
   let status = "draft";
 

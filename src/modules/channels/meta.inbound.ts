@@ -5,6 +5,24 @@ import { getAiConfigRow, toAgentConfig } from "../ai/ai.service.js";
 import { getInventoryPromptContext } from "../inventory/inventory.service.js";
 import { getActiveLearnedKnowledgeContext } from "../learning/learning.service.js";
 
+const INBOUND_LLM_TIMEOUT_MS = 12_000;
+
+async function withLlmTimeout<T>(promise: Promise<T>, ms = INBOUND_LLM_TIMEOUT_MS, label = "LLM call"): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  // Prevent late rejection from the original promise becoming an unhandledRejection after timeout wins.
+  void promise.catch(() => undefined);
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 interface NormalizedMetaMessage {
   channel: "messenger" | "instagram";
   accountExternalId: string; // page/ig recipient id
@@ -129,7 +147,11 @@ async function ingestNormalized(msg: NormalizedMetaMessage): Promise<void> {
           const inventoryContext = await getInventoryPromptContext(client).catch(() => null);
           const learnedContext = await getActiveLearnedKnowledgeContext(client).catch(() => null);
           const combinedContext = [inventoryContext, learnedContext].filter(Boolean).join('\n\n') || null;
-          const decision = await decideReply({ organizationName: orgName, contactName: ct.name ?? null, campaignGoal: null, config, history, latestMessage: msg.text, inventoryContext: combinedContext });
+          const decision = await withLlmTimeout(
+            decideReply({ organizationName: orgName, contactName: ct.name ?? null, campaignGoal: null, config, history, latestMessage: msg.text, inventoryContext: combinedContext }),
+            INBOUND_LLM_TIMEOUT_MS,
+            "Meta inbound AI reply",
+          );
           const canAutoSendLive = false; // Messenger/IG live send adapter not enabled in this build.
           const status = effectiveAutoReply && !decision.handoff && canAutoSendLive ? 'queued' : 'draft';
           await client.query(

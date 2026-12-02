@@ -5,7 +5,7 @@ import { Alert, EmptyState, LoadingState, PageHeader } from "@/components/ui";
 
 type Opportunity = { id:string; title:string; stage:string; status:string; valueCents?:number|null; currency?:string; contactId?:string|null; notes?:string|null; expectedCloseDate?:string|null; updatedAt?:string };
 type QuoteItem = { id?:string; description:string; quantity:number; unitPriceCents:number; lineTotalCents?:number; sku?:string|null };
-type Quote = { id:string; quoteNumber:string; status:string; currency:string; subtotalCents:number; taxCents:number; totalCents:number; opportunityId?:string|null; contactId?:string|null; validUntil?:string|null; notes?:string|null; updatedAt?:string; items?:QuoteItem[] };
+type Quote = { id:string; quoteNumber:string; status:string; currency:string; subtotalCents:number; taxCents:number; totalCents:number; opportunityId?:string|null; contactId?:string|null; approvalRequestId?:string|null; validUntil?:string|null; notes?:string|null; updatedAt?:string; items?:QuoteItem[] };
 type ListResp<T> = { opportunities?:T[]; quotes?:T[]; total?:number };
 
 const stages = ["new","qualified","proposal","negotiation","won","lost","closed"] as const;
@@ -100,7 +100,7 @@ export default function SalesPage() {
     <div className="space-y-5">
       <PageHeader
         title="Sales"
-        description="Track opportunities and draft quotations. Quote sending is approval-gated; external delivery is recorded only when the channel is verified."
+        description="Track opportunities and draft quotations. Quote sends are approval-gated. 'Send recorded' means the send was approved and recorded internally; no automatic external delivery occurs."
         actions={<button className="btn-secondary" onClick={() => void loadAll()} disabled={loading || busy}>Refresh</button>}
       />
       {err ? <Alert variant="error" dismissible onDismiss={() => setErr(null)} title="Sales action failed">{err}</Alert> : null}
@@ -155,7 +155,18 @@ export default function SalesPage() {
         <section className="card p-0 overflow-auto">
           <table className="mobile-records w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Quote</th><th>Status</th><th>Total</th><th>Valid until</th><th>Updated</th><th>Action</th></tr></thead><tbody>
             {loading ? <tr><td colSpan={6} className="p-2"><LoadingState label="Loading quotes..." /></td></tr> : null}
-            {!loading && quotes.map((q) => <tr key={q.id} className="border-t"><td className="p-3 font-medium">{q.quoteNumber}<div className="text-xs text-slate-500">{(q.items || []).length} item(s)</div></td><td data-label="Status"><span className="badge bg-slate-100 text-slate-700">{q.status}</span></td><td data-label="Total">{formatMoney(q.totalCents, q.currency || "USD")}</td><td data-label="Valid until">{q.validUntil || "—"}</td><td data-label="Updated">{formatDate(q.updatedAt)}</td><td data-label="Action">{["draft", "approved"].includes(q.status) ? <button className="btn-secondary text-xs" disabled={busy} onClick={() => void requestSend(q.id)}>Request send</button> : <span className="text-xs text-slate-500" title="Quote sending is only available for draft or approved quotes.">No action</span>}</td></tr>)}
+            {!loading && quotes.map((q) => {
+              const statusLabel = q.status === "send_recorded" ? "Send recorded (manual, no auto delivery)" : q.status === "pending_approval" ? "Pending approval" : q.status === "approved" ? "Approved (await for execution)" : q.status;
+              const canRequestSend = q.status === "draft";
+              const canExecuteApproved = q.status === "approved" && !!q.approvalRequestId;
+              return <tr key={q.id} className="border-t"><td className="p-3 font-medium">{q.quoteNumber}<div className="text-xs text-slate-500">{(q.items || []).length} item(s)</div></td><td data-label="Status"><span className="badge bg-slate-100 text-slate-700">{statusLabel}</span></td><td data-label="Total">{formatMoney(q.totalCents, q.currency || "USD")}</td><td data-label="Valid until">{q.validUntil || "—"}</td><td data-label="Updated">{formatDate(q.updatedAt)}</td><td data-label="Action">
+                {canRequestSend ? <button className="btn-secondary text-xs" disabled={busy} onClick={() => void requestSend(q.id)}>Request send approval</button> : null}
+                {canExecuteApproved ? <button className="btn-secondary text-xs" disabled={busy} onClick={async () => { setBusy(true); setMsg(null); setErr(null); try { await api(`/approvals/${q.approvalRequestId}/execute`, { method: "POST", body: JSON.stringify({}) }); setMsg("Approved send recorded (manual). No automatic external delivery."); await loadQuotes(); } catch (e) { setErr(errMsg(e, "Could not execute approved send.")); } finally { setBusy(false); } }}>Record send (execute)</button> : null}
+                {q.status === "pending_approval" ? <span className="text-xs text-slate-500">Awaiting approval</span> : null}
+                {q.status === "send_recorded" ? <span className="text-xs text-slate-500" title="Send was approved and recorded; external delivery is not automatic.">Recorded</span> : null}
+                {!canRequestSend && !canExecuteApproved && q.status !== "pending_approval" && q.status !== "send_recorded" ? <span className="text-xs text-slate-500">No action</span> : null}
+              </td></tr>;
+            })}
             {!loading && quotes.length === 0 ? <tr><td colSpan={6} className="p-0"><EmptyState title={err ? "Quotes unavailable" : "No quotes yet"} description={err ? "We could not load quotes. Check the error above and refresh." : "Create a draft quote to prepare pricing for a customer. Sending requires approval and a verified channel."} action={<button className="btn-secondary" onClick={() => void loadAll()}>Refresh</button>} /></td></tr> : null}
           </tbody></table>
         </section>

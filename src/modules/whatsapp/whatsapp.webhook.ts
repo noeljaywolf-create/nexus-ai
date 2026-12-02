@@ -59,6 +59,7 @@ export async function whatsappWebhookRoutes(
     if (setup.source !== "workspace" || !setup.appSecret) return reply.code(503).send({ error: "WhatsApp webhook is not configured" });
     if (!request.rawBody) return reply.code(400).send({ error: "Missing request body" });
     if (!verifySignature(request.rawBody, headerValue(request.headers["x-hub-signature-256"]), setup.appSecret)) {
+      request.log.warn({ event: "whatsapp.webhook.signature_invalid", organizationId, scope: "workspace" }, "invalid WhatsApp webhook signature");
       return reply.code(401).send({ error: "Invalid signature" });
     }
     if (!(await getWhatsappControls(organizationId)).receiveEnabled) {
@@ -84,15 +85,16 @@ export async function whatsappWebhookRoutes(
    */
   app.get("/webhooks/whatsapp", async (request, reply) => {
     const query = request.query as Record<string, string | undefined>;
+    const supplied = Buffer.from(query["hub.verify_token"] ?? "");
+    const expected = Buffer.from(env.WHATSAPP_VERIFY_TOKEN ?? "");
 
     if (
       query["hub.mode"] === "subscribe" &&
-      env.WHATSAPP_VERIFY_TOKEN &&
-      query["hub.verify_token"] === env.WHATSAPP_VERIFY_TOKEN
+      expected.length > 0 &&
+      supplied.length === expected.length &&
+      timingSafeEqual(supplied, expected)
     ) {
-      return reply
-        .type("text/plain")
-        .send(query["hub.challenge"] ?? "");
+      return reply.type("text/plain").send(query["hub.challenge"] ?? "");
     }
 
     return reply.code(403).send({ error: "Verification failed" });
@@ -117,6 +119,7 @@ export async function whatsappWebhookRoutes(
 
     const signature = headerValue(request.headers["x-hub-signature-256"]);
     if (!verifySignature(rawBody, signature)) {
+      request.log.warn({ event: "whatsapp.webhook.signature_invalid", scope: "global" }, "invalid WhatsApp webhook signature");
       return reply.code(401).send({ error: "Invalid signature" });
     }
 

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { ZodError } from "zod";
+import { ZodError, z } from "zod";
 import { requireAuth, requireOrgMembership } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
 import { auditContext } from "../audit/audit.service.js";
@@ -16,6 +16,8 @@ function zodDetails(error: ZodError) {
     message: i.message,
   }));
 }
+
+const customerIdParamsSchema = z.object({ id: z.uuid() });
 
 export async function customerRoutes(app: FastifyInstance): Promise<void> {
   // Every customer route requires a valid JWT + active org membership.
@@ -40,7 +42,7 @@ export async function customerRoutes(app: FastifyInstance): Promise<void> {
     "/customers/:id",
     { preHandler: [requirePermission("customer:read")] },
     async (request, reply) => {
-      const { id } = request.params as { id: string };
+      const { id } = customerIdParamsSchema.parse(request.params);
       const customer = await customersService.getCustomer(
         request.orgId as string,
         request.authUser!.id,
@@ -80,7 +82,7 @@ export async function customerRoutes(app: FastifyInstance): Promise<void> {
     "/customers/:id",
     { preHandler: [requirePermission("customer:update")] },
     async (request, reply) => {
-      const { id } = request.params as { id: string };
+      const { id } = customerIdParamsSchema.parse(request.params);
       let input;
       try {
         input = updateCustomerSchema.parse(request.body);
@@ -108,7 +110,7 @@ export async function customerRoutes(app: FastifyInstance): Promise<void> {
     "/customers/:id",
     { preHandler: [requirePermission("customer:delete")] },
     async (request, reply) => {
-      const { id } = request.params as { id: string };
+      const { id } = customerIdParamsSchema.parse(request.params);
       await customersService.deleteCustomer(
         request.orgId as string,
         request.authUser!.id,

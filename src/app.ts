@@ -40,7 +40,16 @@ export function buildApp(): FastifyInstance {
   void app.register(cors, {
     origin: (origin, cb) => {
       if (!origin) return cb(null, true);
-      if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return cb(null, true);
+
+      const isLocalOrigin = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+      if (isLocalOrigin) {
+        // Localhost origins are convenient in development, but allowing them with
+        // credentials in production is unsafe. Permit them only outside production
+        // or when explicitly allowlisted via CORS_ALLOWED_ORIGINS/APP_PUBLIC_URL.
+        if (env.NODE_ENV !== "production" || configuredOrigins.has(origin)) return cb(null, true);
+        return cb(null, false);
+      }
+
       if (configuredOrigins.has(origin)) return cb(null, true);
       return cb(null, false);
     },

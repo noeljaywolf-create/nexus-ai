@@ -52,7 +52,7 @@ export const createApprovalRequestSchema = evaluateActionSchema.extend({
 });
 
 export const listApprovalsQuerySchema = z.object({
-  status: z.enum(["pending", "approved", "rejected", "executed", "failed", "expired", "cancelled"]).optional(),
+  status: z.enum(["pending", "approved", "executing", "executed", "failed", "rejected", "expired", "cancelled"]).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   offset: z.coerce.number().int().min(0).default(0),
 });

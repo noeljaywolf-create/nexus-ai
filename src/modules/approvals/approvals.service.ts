@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { withTenantTransaction } from "../../db.js";
-import { badRequest, notFound } from "../../errors.js";
+import { badRequest, forbidden, notFound } from "../../errors.js";
 import { recordAudit } from "../audit/audit.service.js";
 import type { ActionMode, AutomationPolicyInput, CreateApprovalRequestInput, EvaluateActionInput, RiskLevel } from "./approvals.schemas.js";
 
@@ -206,29 +206,115 @@ export async function getApprovalRequest(organizationId: string, userId: string 
   });
 }
 
+const APPROVER_ROLES = new Set(["owner", "admin", "manager"]);
+
+async function assertApprovalDecisionAuthority(client: pg.PoolClient, organizationId: string, userId: string, req: any): Promise<void> {
+  const { rows } = await client.query(
+    `SELECT role FROM memberships WHERE organization_id = $1 AND user_id = $2 LIMIT 1`,
+    [organizationId, userId],
+  );
+  const role = rows[0]?.role as string | undefined;
+  if (!role || !APPROVER_ROLES.has(role)) {
+    throw forbidden("Only organization owners, admins, or managers may decide approval requests");
+  }
+  if (req.requested_by_user_id && req.requested_by_user_id === userId) {
+    throw forbidden("Requester cannot approve or reject their own approval request");
+  }
+}
+
+async function syncQuoteForApprovalDecision(
+  client: pg.PoolClient,
+  organizationId: string,
+  actorUserId: string,
+  req: ApprovalRequestDto,
+  approve: boolean,
+): Promise<void> {
+  if (req.resourceType !== "quote" || !req.resourceId) return;
+  if (req.actionType !== "quote.send") return;
+
+  if (approve) {
+    // Approved means the action is authorized but not yet externally executed/recorded.
+    const { rows } = await client.query(
+      `UPDATE quotes
+       SET status = 'approved', updated_at = now()
+       WHERE id = $1 AND organization_id = $2 AND status = 'pending_approval' AND approval_request_id = $3
+       RETURNING id, status`,
+      [req.resourceId, organizationId, req.id],
+    );
+    if (rows[0]) {
+      await recordAudit({
+        organizationId,
+        actorUserId,
+        action: "sales.quote_approved_for_send",
+        resourceType: "quote",
+        resourceId: req.resourceId,
+        metadata: { approvalRequestId: req.id, status: rows[0].status },
+      }, client);
+    }
+    return;
+  }
+
+  const { rows } = await client.query(
+    `UPDATE quotes
+     SET status = 'draft', approval_request_id = NULL, updated_at = now()
+     WHERE id = $1 AND organization_id = $2 AND status = 'pending_approval' AND approval_request_id = $3
+     RETURNING id, status`,
+    [req.resourceId, organizationId, req.id],
+  );
+  if (rows[0]) {
+    await recordAudit({
+      organizationId,
+      actorUserId,
+      action: "sales.quote_send_rejected",
+      resourceType: "quote",
+      resourceId: req.resourceId,
+      metadata: { approvalRequestId: req.id, status: rows[0].status },
+    }, client);
+  }
+}
+
 export async function decideApprovalRequest(organizationId: string, userId: string, id: string, approve: boolean, reason?: string): Promise<ApprovalRequestDto> {
   return withTenantTransaction(organizationId, userId, async (client) => {
     const cur = await client.query(`SELECT * FROM approval_requests WHERE id = $1 FOR UPDATE`, [id]);
     if (!cur.rows[0]) throw notFound("Approval request not found");
     if (cur.rows[0].status !== "pending") throw badRequest(`Approval request is ${cur.rows[0].status}, cannot decide`);
+    await assertApprovalDecisionAuthority(client, organizationId, userId, cur.rows[0]);
+
     const next = approve ? "approved" : "rejected";
     const { rows } = await client.query(
-      `UPDATE approval_requests SET status=$2, decided_by_user_id=$3, decision_reason=$4, decided_at=now(), updated_at=now() WHERE id=$1 RETURNING *`,
+      `UPDATE approval_requests SET status=$2, decided_by_user_id=$3, decision_reason=$4, decided_at=now(), updated_at=now() WHERE id=$1 AND status='pending' RETURNING *`,
       [id, next, userId, reason ?? null],
     );
+    if (!rows[0]) throw badRequest("Approval request state changed; please retry");
     const req = toApproval(rows[0]);
+    await syncQuoteForApprovalDecision(client, organizationId, userId, req, approve);
     await recordAudit({ organizationId, actorUserId: userId, action: approve ? "approval.approved" : "approval.rejected", resourceType: "approval_request", resourceId: id, metadata: { actionType: req.actionType, reason: reason ?? null } }, client);
     return req;
   });
 }
 
-export async function markApprovalExecuted(organizationId: string, userId: string | null, id: string, result: Record<string, unknown>, failed = false): Promise<ApprovalRequestDto> {
+export async function markApprovalExecuted(
+  organizationId: string,
+  userId: string | null,
+  id: string,
+  result: Record<string, unknown>,
+  failed = false,
+): Promise<ApprovalRequestDto> {
   return withTenantTransaction(organizationId, userId, async (client) => {
+    const cur = await client.query(`SELECT status FROM approval_requests WHERE id = $1 FOR UPDATE`, [id]);
+    if (!cur.rows[0]) throw notFound("Approval request not found");
+    const status = cur.rows[0].status as string;
+    if (status !== "approved" && status !== "executing") {
+      throw badRequest(`Approval request is ${status}, cannot mark as ${failed ? "failed" : "executed"}`);
+    }
     const { rows } = await client.query(
-      `UPDATE approval_requests SET status=$2, result=$3::jsonb, executed_at=now(), updated_at=now() WHERE id=$1 RETURNING *`,
+      `UPDATE approval_requests
+       SET status=$2, result=$3::jsonb, executed_at=now(), updated_at=now()
+       WHERE id=$1 AND status IN ('approved','executing')
+       RETURNING *`,
       [id, failed ? "failed" : "executed", JSON.stringify(result)],
     );
-    if (!rows[0]) throw notFound("Approval request not found");
+    if (!rows[0]) throw badRequest("Approval request state changed; please retry");
     return toApproval(rows[0]);
   });
 }

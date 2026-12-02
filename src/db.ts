@@ -1,5 +1,5 @@
 import pg from "pg";
-import { appDatabaseUrl } from "./config/env.js";
+import { appDatabaseUrl, env } from "./config/env.js";
 
 const { Pool } = pg;
 
@@ -19,11 +19,28 @@ if (!process.env.APP_DATABASE_URL) {
   );
 }
 
+const ssl =
+  env.DB_SSL_MODE === "require"
+    ? { rejectUnauthorized: true }
+    : env.DB_SSL_MODE === "no-verify"
+      ? { rejectUnauthorized: false }
+      : undefined;
+
+const timeoutOptions = [
+  env.DB_STATEMENT_TIMEOUT_MS > 0 ? `-c statement_timeout=${env.DB_STATEMENT_TIMEOUT_MS}` : null,
+  env.DB_IDLE_IN_TRANSACTION_TIMEOUT_MS > 0
+    ? `-c idle_in_transaction_session_timeout=${env.DB_IDLE_IN_TRANSACTION_TIMEOUT_MS}`
+    : null,
+].filter(Boolean).join(" ");
+
 export const pool = new Pool({
   connectionString: appDatabaseUrl,
-  max: 10,
+  max: env.DB_POOL_MAX,
   connectionTimeoutMillis: 5000,
   idleTimeoutMillis: 30_000,
+  application_name: env.DB_APPLICATION_NAME,
+  ...(ssl ? { ssl } : {}),
+  ...(timeoutOptions ? { options: timeoutOptions } : {}),
 });
 
 /** Pre-tenant identity operations must also commit atomically. */

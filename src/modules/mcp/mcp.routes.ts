@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { randomUUID } from "node:crypto";
 import { env } from "../../config/env.js";
-import { forbidden } from "../../errors.js";
+import { AppError, forbidden } from "../../errors.js";
 import { z } from "zod";
 import { requireApiKey } from "../../middleware/api-key.js";
 import { apiKeyHasScope } from "../api-keys/scopes.js";
@@ -492,7 +492,7 @@ const TOOLS: ToolDefinition[] = [
   {
     name: "list_orders",
     description: "List commerce orders/sales with attribution and line items.",
-    scope: "inventory:read",
+    scope: "order:read",
     inputSchema: {
       type: "object",
       properties: {
@@ -510,7 +510,7 @@ const TOOLS: ToolDefinition[] = [
   {
     name: "get_order",
     description: "Get a single order with its items and attribution.",
-    scope: "inventory:read",
+    scope: "order:read",
     inputSchema: {
       type: "object",
       required: ["orderId"],
@@ -526,7 +526,7 @@ const TOOLS: ToolDefinition[] = [
     name: "create_order",
     description:
       "Create an order/sale linked to contact/campaign/conversation/lead. Paid/fulfilled orders can attribute conversion revenue and optionally adjust tracked inventory.",
-    scope: "inventory:manage",
+    scope: "order:manage",
     inputSchema: {
       type: "object",
       required: ["items"],
@@ -566,7 +566,7 @@ const TOOLS: ToolDefinition[] = [
   {
     name: "update_order",
     description: "Update order status/notes/metadata. Status transitions to paid/fulfilled attribute revenue; cancelling/refunding can restock adjusted inventory.",
-    scope: "inventory:manage",
+    scope: "order:manage",
     inputSchema: {
       type: "object",
       required: ["orderId"],
@@ -760,14 +760,18 @@ export async function mcpRoutes(app: FastifyInstance): Promise<void> {
           );
           return sendJsonRpc(reply, rpcResult(id, toolText(data)));
         } catch (error) {
+          const err = error as Error & { code?: string; statusCode?: number };
           request.log.warn(
-            { tool: name, err: (error as Error).message },
+            { tool: name, err: err.message, code: err.code, statusCode: err.statusCode },
             "MCP tool call failed",
           );
-          return sendJsonRpc(
-            reply,
-            rpcResult(id, toolText((error as Error).message, true)),
-          );
+          // Never leak internal error details to tool callers. AppErrors carry
+          // intentional, client-safe messages; everything else is sanitized.
+          const safeMessage =
+            error instanceof AppError
+              ? `${error.message}${error.code ? ` [${error.code}]` : ""}`
+              : "Tool execution failed. Please retry or contact support if the problem persists.";
+          return sendJsonRpc(reply, rpcResult(id, toolText(safeMessage, true)));
         }
       }
 

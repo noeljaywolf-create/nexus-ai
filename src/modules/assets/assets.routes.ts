@@ -20,7 +20,7 @@ export async function assetRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(201).send({ item: await createAsset(request.orgId!, request.authUser!.id, input) });
   });
 
-  app.delete("/assets/:id", { preHandler: [requirePermission("campaign:create")] }, async (request) => {
+  app.delete("/assets/:id", { preHandler: [requirePermission("campaign:delete")] }, async (request) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     return deleteAsset(request.orgId!, request.authUser!.id, id);
   });

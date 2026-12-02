@@ -1,9 +1,12 @@
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
 import { requireAuth, requireOrgMembership } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
 import { createApiKeySchema, rotateApiKeySchema } from "./api-keys.schemas.js";
 import * as apiKeysService from "./api-keys.service.js";
 import { API_KEY_SCOPES } from "./scopes.js";
+
+const apiKeyIdParamsSchema = z.object({ id: z.uuid() });
 
 /**
  * Managing keys is a human, org-owner/admin action, so these routes use a
@@ -49,7 +52,7 @@ export async function apiKeyRoutes(app: FastifyInstance): Promise<void> {
     "/api-keys/:id",
     { preHandler: [requirePermission("api_key:manage")] },
     async (request, reply) => {
-      const { id } = request.params as { id: string };
+      const { id } = apiKeyIdParamsSchema.parse(request.params);
       await apiKeysService.revokeApiKey(
         request.orgId as string,
         request.authUser!.id,
@@ -62,7 +65,7 @@ export async function apiKeyRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api-keys/:id/rotate", {
     preHandler: [requirePermission("api_key:manage")],
   }, async (request, reply) => {
-    const { id } = request.params as { id: string };
+    const { id } = apiKeyIdParamsSchema.parse(request.params);
     const input = rotateApiKeySchema.parse(request.body ?? {});
     const result = await apiKeysService.rotateApiKey(
       request.orgId as string, request.authUser!.id, id, input.expiresAt,

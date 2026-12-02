@@ -12,13 +12,23 @@ export const API_KEY_SCOPES = [
   "tracking:write",
   "inventory:read",
   "inventory:manage",
+  "order:read",
+  "order:manage",
 ] as const;
 
 export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
+
+const LEGACY_SCOPE_ALIASES: Record<string, readonly string[]> = {
+  // Backcompat: order tools/routes previously piggybacked on inventory scopes.
+  "order:read": ["inventory:read"],
+  "order:manage": ["inventory:manage"],
+};
 
 export function apiKeyHasScope(
   scopes: readonly string[],
   scope: string,
 ): boolean {
-  return scopes.includes("*") || scopes.includes(scope);
+  if (scopes.includes("*") || scopes.includes(scope)) return true;
+  const legacy = LEGACY_SCOPE_ALIASES[scope];
+  return legacy?.some((alias) => scopes.includes(alias)) ?? false;
 }

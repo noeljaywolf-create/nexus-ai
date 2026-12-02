@@ -98,7 +98,7 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
     "/whatsapp/accounts/:id",
     { preHandler: [requirePermission("whatsapp:manage")] },
     async (request, reply) => {
-      const { id } = request.params as { id: string };
+      const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
       await accountsService.removeAccount(
         request.orgId as string,
         request.authUser!.id,

@@ -1,11 +1,35 @@
 import type { DbClient } from "../db.js";
 
-const tenantTables = ["organizations", "memberships", "customers", "audit_events", "whatsapp_accounts",
-  "contacts", "campaigns", "campaign_leads", "conversations", "messages", "tracking_events", "ai_configs",
-  "message_media", "outbound_jobs", "whatsapp_delivery_receipts", "contact_consent_events", "inventory_items",
-  "orders", "order_items", "conversation_assist_snapshots", "automation_policies", "approval_requests",
-  "channel_accounts", "contact_identities", "content_items", "ad_accounts", "ad_campaign_plans"];
-const helpers = ["auth_list_memberships", "whatsapp_org_for_phone", "whatsapp_org_for_verified_phone", "outbound_due_organizations", "followup_due_organizations", "channel_account_org"];
+/**
+ * Pre-tenant / system tables that intentionally have no organization_id.
+ * Every public table must either have organization_id (and therefore RLS+FORCE RLS)
+ * or be explicitly listed here with a security rationale. Unknown tables fail startup.
+ */
+const PRE_TENANT_TABLES = new Set([
+  "users", // identity root; access is by explicit id/email lookups, not tenant RLS
+  "sessions", // pre-tenant auth; looked up by unguessable token hash
+  "password_reset_tokens", // pre-tenant auth; looked up by unguessable token hash
+  "schema_migrations", // migration bookkeeping; no app tenant data, restricted by grants
+  "webhook_events", // pre-tenant ingress queue; org resolved during processing
+  "auth_email_jobs", // pre-tenant auth email queue; no org scope
+  "email_change_tokens", // pre-tenant auth; looked up by unguessable token hash
+  "email_change_jobs", // pre-tenant auth email queue
+  "google_login_handoffs", // pre-tenant single-use OAuth handoff; unguessable token hash
+  "session_refresh_token_history", // pre-tenant auth; looked up by unguessable token hash
+]);
+
+const TENANT_ROOT_TABLES = new Set([
+  "organizations", // tenant root table; must enforce RLS/FORCE RLS
+]);
+
+const REQUIRED_HELPERS = [
+  "auth_list_memberships",
+  "whatsapp_org_for_phone",
+  "whatsapp_org_for_verified_phone",
+  "outbound_due_organizations",
+  "followup_due_organizations",
+  "channel_account_org",
+];
 
 /** Run BEFORE listening or starting workers. No writes or privileged connection. */
 export async function assertRuntimeDatabaseSecurity(db: DbClient): Promise<void> {
@@ -25,27 +49,59 @@ export async function assertRuntimeDatabaseSecurity(db: DbClient): Promise<void>
       r.privileged_membership || r.schema_create || r.database_create || r.row_security !== "on") {
     throw new Error("Unsafe runtime database role: privileged, schema-creating, or RLS-bypassing access is forbidden");
   }
+
   const ownership = await db.query(
     `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
        AND pg_has_role(current_user, c.relowner, 'MEMBER') LIMIT 1`,
   );
   if (ownership.rows[0]) throw new Error("Runtime role must not own or assume ownership of application tables");
+
+  // Schema-driven: every public table with organization_id must have RLS+FORCE RLS.
+  // Every table without organization_id must be explicitly registered as pre-tenant/system.
   const tables = await db.query(
-    `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
-     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE n.nspname = 'public' AND c.relname = ANY($1::text[]) AND c.relkind IN ('r', 'p')`, [tenantTables],
+    `SELECT c.relname,
+            c.relrowsecurity,
+            c.relforcerowsecurity,
+            EXISTS (
+              SELECT 1 FROM pg_attribute a
+              WHERE a.attrelid = c.oid
+                AND a.attname = 'organization_id'
+                AND a.attnum > 0
+                AND NOT a.attisdropped
+            ) AS has_org_id
+     FROM pg_class c
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+     ORDER BY c.relname`,
   );
-  if (tenantTables.some((name) => !tables.rows.some((table) => table.relname === name && table.relrowsecurity && table.relforcerowsecurity))) {
-    throw new Error("Required tenant tables or FORCE RLS protection are missing; apply migrations before startup");
+
+  const missingRls: string[] = [];
+  const unclassified: string[] = [];
+  for (const table of tables.rows as Array<{ relname: string; relrowsecurity: boolean; relforcerowsecurity: boolean; has_org_id: boolean }>) {
+    if (table.has_org_id || TENANT_ROOT_TABLES.has(table.relname)) {
+      if (!table.relrowsecurity || !table.relforcerowsecurity) missingRls.push(table.relname);
+      continue;
+    }
+    if (!PRE_TENANT_TABLES.has(table.relname)) unclassified.push(table.relname);
   }
+  if (missingRls.length > 0) {
+    throw new Error(`Tenant tables missing RLS/FORCE RLS protection: ${missingRls.join(", ")}`);
+  }
+  if (unclassified.length > 0) {
+    throw new Error(
+      `Public tables without organization_id must be explicitly classified as pre-tenant/system: ${unclassified.join(", ")}`,
+    );
+  }
+
   const functions = await db.query(
     `SELECT p.proname, p.prosecdef, p.proconfig, owner.rolsuper, owner.rolbypassrls,
        pg_has_role(current_user, p.proowner, 'MEMBER') AS can_assume_owner
      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_roles owner ON owner.oid = p.proowner
-     WHERE n.nspname = 'public' AND p.proname = ANY($1::text[])`, [helpers],
+     WHERE n.nspname = 'public' AND p.proname = ANY($1::text[])`,
+    [REQUIRED_HELPERS],
   );
-  if (helpers.some((name) => !functions.rows.some((fn) => fn.proname === name && fn.prosecdef &&
+  if (REQUIRED_HELPERS.some((name) => !functions.rows.some((fn) => fn.proname === name && fn.prosecdef &&
       (fn.rolsuper || fn.rolbypassrls) && !fn.can_assume_owner &&
       (fn.proconfig as string[] | null)?.includes("search_path=public, pg_temp")))) {
     throw new Error("Required pre-tenant helpers need protected ownership, pinned search paths, and RLS-bypass capability");

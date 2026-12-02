@@ -10,6 +10,11 @@ const envSchema = z.object({
     .string()
     .min(1)
     .optional(),
+  DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+  DB_SSL_MODE: z.enum(["disable", "require", "no-verify"]).default("disable"),
+  DB_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(0).max(300_000).default(30_000),
+  DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: z.coerce.number().int().min(0).max(300_000).default(30_000),
+  DB_APPLICATION_NAME: z.string().min(1).max(63).default("nexus-api"),
   JWT_SECRET: z
     .string()
     .min(32, "JWT_SECRET must be at least 32 characters"),

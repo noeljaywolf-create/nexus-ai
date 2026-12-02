@@ -111,9 +111,28 @@ export async function completeGoogleLogin(input: { code: string; state: string; 
   const handoff = generateOpaqueToken(32);
   await withTransaction(async (client) => {
     // Link by verified Google email. Existing password accounts can also sign in with Google.
+    // SECURITY TRADEOFF: auto-linking by verified email is convenient but means a compromised
+    // Google account can access an existing local account with the same verified email.
+    // We log/audit the event; a stronger flow would require explicit user confirmation or
+    // a prior linked-provider record. Changing this flow may break UX, so it is deferred.
     const existing = await client.query("SELECT id, full_name, email FROM users WHERE lower(email) = $1 FOR UPDATE", [profile.email]);
     const user = existing.rows[0];
     if (user) {
+      console.warn(JSON.stringify({
+        event: "auth.google_auto_link",
+        userId: user.id,
+        email: profile.email,
+        googleSub: profile.sub,
+      }));
+      try {
+        await recordAudit({
+          organizationId: null,
+          actorUserId: user.id as string,
+          action: "auth.google_auto_link",
+          metadata: { method: "google", googleSub: profile.sub, email: profile.email },
+          ...audit,
+        }, client);
+      } catch { /* audit must not block login */ }
       await client.query("INSERT INTO google_login_handoffs (token_hash, user_id, transport, expires_at) VALUES ($1, $2, $3, now() + interval '60 seconds')", [hashToken(handoff), user.id, state.transport]);
       return;
     }

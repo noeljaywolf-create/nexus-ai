@@ -9,16 +9,56 @@ import { getApprovalRequest, markApprovalExecuted } from "./approvals.service.js
  * Uses scaffold/log execution where live provider connectors are not configured.
  */
 export async function executeApprovedRequest(organizationId: string, userId: string, approvalId: string): Promise<{ request: any; result: Record<string, unknown> }> {
-  const req = await getApprovalRequest(organizationId, userId, approvalId);
-  if (req.status !== "approved") throw badRequest(`Approval request must be approved before execution (current: ${req.status})`);
+  const req = await withTenantTransaction(organizationId, userId, async (client) => {
+    const cur = await client.query(`SELECT * FROM approval_requests WHERE id = $1 FOR UPDATE`, [approvalId]);
+    if (!cur.rows[0]) throw notFound("Approval request not found");
+    const row = cur.rows[0];
+    if (row.status === "executed") {
+      return { kind: "already_executed" as const, row };
+    }
+    if (row.status === "executing") {
+      throw badRequest("Approval request is already executing; refusing to double-execute");
+    }
+    if (row.status !== "approved") {
+      throw badRequest(`Approval request must be approved before execution (current: ${row.status})`);
+    }
+    const claimed = await client.query(
+      `UPDATE approval_requests SET status = 'executing', updated_at = now() WHERE id = $1 AND status = 'approved' RETURNING *`,
+      [approvalId],
+    );
+    if (!claimed.rows[0]) throw badRequest("Approval request state changed; please retry");
+    return { kind: "claimed" as const, row: claimed.rows[0] };
+  });
+
+  if (req.kind === "already_executed") {
+    const existing = req.row;
+    return {
+      request: await getApprovalRequest(organizationId, userId, approvalId),
+      result: (existing.result as Record<string, unknown> | null) ?? { status: "already_executed" },
+    };
+  }
+
+  const claimedReq = await getApprovalRequest(organizationId, userId, approvalId);
 
   try {
-    const result = await dispatchExecution(organizationId, userId, req);
+    const result = await dispatchExecution(organizationId, userId, claimedReq);
     const updated = await markApprovalExecuted(organizationId, userId, approvalId, result, false);
     return { request: updated, result };
   } catch (err: any) {
     const failure = { error: err?.message ?? "Execution failed" };
-    await markApprovalExecuted(organizationId, userId, approvalId, failure, true).catch(() => {});
+    try {
+      await markApprovalExecuted(organizationId, userId, approvalId, failure, true);
+    } catch (markError) {
+      const markErr = markError instanceof Error ? markError : new Error(String(markError));
+      console.error("[approvals.executor] failed to record execution failure", {
+        organizationId,
+        userId,
+        approvalId,
+        executionError: err?.message ?? String(err),
+        markError: markErr.message,
+        markStack: markErr.stack,
+      });
+    }
     throw err;
   }
 }

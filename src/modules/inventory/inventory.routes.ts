@@ -1,8 +1,11 @@
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
 import { requireAuth, requireOrgMembership } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
 import { inventoryItemSchema, listInventoryQuerySchema, updateInventoryItemSchema } from "./inventory.schemas.js";
 import * as service from "./inventory.service.js";
+
+const inventoryIdParamsSchema = z.object({ id: z.uuid() });
 
 export async function inventoryRoutes(app: FastifyInstance): Promise<void> {
   app.addHook("preHandler", requireAuth);
@@ -20,18 +23,18 @@ export async function inventoryRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/inventory/:id", { preHandler: [requirePermission("inventory:read")] }, async (request) => {
-    const { id } = request.params as { id: string };
+    const { id } = inventoryIdParamsSchema.parse(request.params);
     return { item: await service.getInventoryItem(request.orgId!, request.authUser!.id, id) };
   });
 
   app.patch("/inventory/:id", { preHandler: [requirePermission("inventory:manage")] }, async (request) => {
-    const { id } = request.params as { id: string };
+    const { id } = inventoryIdParamsSchema.parse(request.params);
     const input = updateInventoryItemSchema.parse(request.body);
     return { item: await service.updateInventoryItem(request.orgId!, request.authUser!.id, id, input) };
   });
 
   app.delete("/inventory/:id", { preHandler: [requirePermission("inventory:manage")] }, async (request, reply) => {
-    const { id } = request.params as { id: string };
+    const { id } = inventoryIdParamsSchema.parse(request.params);
     await service.deleteInventoryItem(request.orgId!, request.authUser!.id, id);
     return reply.code(204).send();
   });

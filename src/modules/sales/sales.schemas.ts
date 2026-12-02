@@ -33,7 +33,7 @@ export const listOpportunitiesQuerySchema = z.object({
   offset: z.coerce.number().int().min(0).default(0),
 });
 
-export const quoteStatusSchema = z.enum(["draft", "pending_approval", "approved", "sent", "accepted", "rejected", "expired", "cancelled"]);
+export const quoteStatusSchema = z.enum(["draft", "pending_approval", "approved", "send_recorded", "accepted", "rejected", "expired", "cancelled"]);
 
 export const quoteItemSchema = z.object({
   inventoryItemId: z.string().uuid().nullable().optional(),

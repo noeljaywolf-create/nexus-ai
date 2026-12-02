@@ -19,7 +19,7 @@ export async function intelligenceRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(201).send({ item: await createIntelItem(request.orgId!, request.authUser!.id, input) });
   });
 
-  app.delete("/intelligence/items/:id", { preHandler: [requirePermission("campaign:create")] }, async (request) => {
+  app.delete("/intelligence/items/:id", { preHandler: [requirePermission("campaign:delete")] }, async (request) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     return deleteIntelItem(request.orgId!, request.authUser!.id, id);
   });

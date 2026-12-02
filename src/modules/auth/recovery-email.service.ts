@@ -96,7 +96,15 @@ export async function drainRecoveryEmailQueue(limit = 10): Promise<number> {
          WHERE j.id = $1 AND j.lease_token = $2 AND j.status = 'processing'
            AND t.used_at IS NULL AND t.expires_at > now()`, [job.id, job.lease_token],
       );
-      if (!valid.rows[0]) continue;
+      if (!valid.rows[0]) {
+        await pool.query(
+          `UPDATE auth_email_jobs SET status = 'cancelled', encrypted_payload = NULL,
+             lease_token = NULL, leased_until = NULL, last_error = 'Token invalid or expired'
+           WHERE id = $1 AND lease_token = $2 AND status = 'processing'`,
+          [job.id, job.lease_token],
+        );
+        continue;
+      }
       const payload = JSON.parse(decryptSecret(job.encrypted_payload as string)) as RecoveryMail;
       await deliver(job.id as string, payload);
       await pool.query(
@@ -166,7 +174,15 @@ export async function drainEmailChangeQueue(limit = 10): Promise<number> {
          WHERE j.id=$1 AND j.lease_token=$2 AND j.status='processing'
            AND t.used_at IS NULL AND t.expires_at>now()`, [job.id, job.lease_token],
       );
-      if (!valid.rows[0]) continue;
+      if (!valid.rows[0]) {
+        await pool.query(
+          `UPDATE email_change_jobs SET status='cancelled', encrypted_payload=NULL,
+             lease_token=NULL, leased_until=NULL, last_error='Token invalid or expired'
+           WHERE id=$1 AND lease_token=$2 AND status='processing'`,
+          [job.id, job.lease_token],
+        );
+        continue;
+      }
       const payload = JSON.parse(decryptSecret(job.encrypted_payload as string)) as { to: string; confirmUrl: string };
       if (env.EMAIL_SEND_MODE === "log") {
         console.log(`[email-change:log] job=${job.id} (no network; link omitted)`);

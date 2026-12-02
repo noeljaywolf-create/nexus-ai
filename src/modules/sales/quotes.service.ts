@@ -4,6 +4,7 @@ import { withTenantTransaction } from "../../db.js";
 import { badRequest, conflict, forbidden, notFound } from "../../errors.js";
 import { recordAudit } from "../audit/audit.service.js";
 import { createApprovalRequest, evaluateAction } from "../approvals/approvals.service.js";
+import { agentIdForConversationAccess } from "../whatsapp/conversation-authorization.js";
 import type { CreateQuoteInput, UpdateQuoteInput } from "./sales.schemas.js";
 
 export interface QuoteItemDto {
@@ -174,8 +175,16 @@ export async function createQuote(orgId: string, userId: string | null, input: C
 
 export async function listQuotes(orgId: string, userId: string | null, q: { status?: string | undefined; opportunityId?: string | undefined; contactId?: string | undefined; q?: string | undefined; limit: number; offset: number }) {
   return withTenantTransaction(orgId, userId, async (client) => {
+    const agentId = await agentIdForConversationAccess(client, orgId, userId);
     const params: unknown[] = [];
     const where: string[] = [];
+    if (agentId) {
+      params.push(agentId);
+      // Defense-in-depth: agents only see quotes they created, or tied to assigned conversations / owned opportunities.
+      where.push(`(created_by_user_id = $${params.length}
+        OR conversation_id IN (SELECT id FROM conversations WHERE organization_id = current_setting('app.current_org_id', true)::uuid AND assigned_user_id = $${params.length})
+        OR opportunity_id IN (SELECT id FROM opportunities WHERE organization_id = current_setting('app.current_org_id', true)::uuid AND owner_user_id = $${params.length}))`);
+    }
     if (q.status) { params.push(q.status); where.push(`status=$${params.length}`); }
     if (q.opportunityId) { params.push(q.opportunityId); where.push(`opportunity_id=$${params.length}`); }
     if (q.contactId) { params.push(q.contactId); where.push(`contact_id=$${params.length}`); }
@@ -192,7 +201,16 @@ export async function listQuotes(orgId: string, userId: string | null, q: { stat
 
 export async function getQuote(orgId: string, userId: string | null, id: string): Promise<QuoteDto> {
   return withTenantTransaction(orgId, userId, async (client) => {
-    const { rows } = await client.query("SELECT * FROM quotes WHERE id=$1", [id]);
+    const agentId = await agentIdForConversationAccess(client, orgId, userId);
+    const params: unknown[] = [id];
+    let scope = "";
+    if (agentId) {
+      params.push(agentId);
+      scope = ` AND (created_by_user_id = $2
+        OR conversation_id IN (SELECT id FROM conversations WHERE organization_id = current_setting('app.current_org_id', true)::uuid AND assigned_user_id = $2)
+        OR opportunity_id IN (SELECT id FROM opportunities WHERE organization_id = current_setting('app.current_org_id', true)::uuid AND owner_user_id = $2))`;
+    }
+    const { rows } = await client.query(`SELECT * FROM quotes WHERE id=$1${scope}`, params);
     if (!rows[0]) throw notFound("Quote not found");
     return toDto(rows[0], await loadItems(client, id));
   });
@@ -203,10 +221,12 @@ export async function updateQuote(orgId: string, userId: string | null, id: stri
     const existing = await client.query("SELECT * FROM quotes WHERE id=$1 FOR UPDATE", [id]);
     if (!existing.rows[0]) throw notFound("Quote not found");
     const cur = existing.rows[0];
-    if (["sent", "accepted"].includes(cur.status) && (input.items || input.taxCents !== undefined || input.currency || input.status === "draft")) {
-      throw badRequest("Sent/accepted quotes cannot be edited into a draft; create a new quote instead");
+    if (["send_recorded", "accepted"].includes(cur.status) && (input.items || input.taxCents !== undefined || input.currency || input.status === "draft")) {
+      throw badRequest("Send-recorded/accepted quotes cannot be edited into a draft; create a new quote instead");
     }
-    if (cur.status === "pending_approval") throw badRequest("Quote is pending approval; wait for decision before editing");
+    if (cur.status === "pending_approval" || cur.status === "approved") {
+      throw badRequest(`Quote is ${cur.status.replace(/_/g, " ")}; resolve the approval flow before editing`);
+    }
     const refs = await resolveRefs(client, orgId, {
       opportunityId: input.opportunityId === undefined ? cur.opportunity_id : input.opportunityId,
       contactId: input.contactId === undefined ? cur.contact_id : input.contactId,
@@ -238,14 +258,75 @@ export async function updateQuote(orgId: string, userId: string | null, id: stri
   });
 }
 
+async function findActiveQuoteSendApproval(client: pg.PoolClient, orgId: string, quoteId: string) {
+  const { rows } = await client.query(
+    `SELECT * FROM approval_requests
+     WHERE organization_id = $1 AND resource_type = 'quote' AND resource_id = $2 AND action_type = 'quote.send'
+       AND status IN ('pending', 'approved', 'executing')
+     ORDER BY created_at DESC, id DESC
+     LIMIT 1`,
+    [orgId, quoteId],
+  );
+  return rows[0] ?? null;
+}
+
 export async function requestQuoteSend(orgId: string, userId: string, id: string, reason?: string): Promise<{ quote: QuoteDto; approval: any; created: boolean }> {
   return withTenantTransaction(orgId, userId, async (client) => {
     const { rows } = await client.query("SELECT * FROM quotes WHERE id=$1 FOR UPDATE", [id]);
     if (!rows[0]) throw notFound("Quote not found");
     const cur = rows[0];
-    if (cur.status === "sent") throw badRequest("Quote already sent");
-    if (cur.status === "cancelled" || cur.status === "rejected") throw badRequest(`Quote is ${cur.status} and cannot be sent`);
+    if (cur.status === "send_recorded") throw badRequest("Quote send is already recorded");
+    if (cur.status === "accepted" || cur.status === "cancelled" || cur.status === "rejected" || cur.status === "expired") {
+      throw badRequest(`Quote is ${cur.status} and cannot be sent`);
+    }
+
     const items = await loadItems(client, id);
+
+    // Idempotency / duplicate-approval guard: reuse an active approval instead of creating duplicates.
+    const active = await findActiveQuoteSendApproval(client, orgId, id);
+    if (active) {
+      const approval = {
+        id: active.id,
+        actionType: active.action_type,
+        riskLevel: active.risk_level,
+        status: active.status,
+        title: active.title,
+        reason: active.reason ?? null,
+        resourceType: active.resource_type ?? null,
+        resourceId: active.resource_id ?? null,
+        payload: (active.payload as Record<string, unknown>) ?? {},
+        result: (active.result as Record<string, unknown> | null) ?? null,
+        requestedByUserId: active.requested_by_user_id ?? null,
+        requestedBySource: active.requested_by_source,
+        decidedByUserId: active.decided_by_user_id ?? null,
+        decisionReason: active.decision_reason ?? null,
+        decidedAt: active.decided_at ? (active.decided_at as Date).toISOString() : null,
+        executedAt: active.executed_at ? (active.executed_at as Date).toISOString() : null,
+        expiresAt: active.expires_at ? (active.expires_at as Date).toISOString() : null,
+        createdAt: (active.created_at as Date).toISOString(),
+        updatedAt: (active.updated_at as Date).toISOString(),
+      };
+
+      // Keep quote status aligned with the active approval.
+      if (active.status === "pending" && cur.status !== "pending_approval") {
+        await client.query("UPDATE quotes SET status='pending_approval', approval_request_id=$2, updated_at=now() WHERE id=$1", [id, active.id]);
+      } else if (active.status === "approved" && cur.status !== "approved") {
+        await client.query("UPDATE quotes SET status='approved', approval_request_id=$2, updated_at=now() WHERE id=$1", [id, active.id]);
+      } else if (active.status === "executing" && cur.approval_request_id !== active.id) {
+        await client.query("UPDATE quotes SET approval_request_id=$2, updated_at=now() WHERE id=$1", [id, active.id]);
+      }
+
+      const updated = await client.query("SELECT * FROM quotes WHERE id=$1", [id]);
+      return { quote: toDto(updated.rows[0], items), approval, created: false };
+    }
+
+    // Stranded state repair: pending_approval with no active approval -> return to draft before creating a new request.
+    if (cur.status === "pending_approval") {
+      await client.query("UPDATE quotes SET status='draft', approval_request_id=NULL, updated_at=now() WHERE id=$1", [id]);
+      cur.status = "draft";
+      cur.approval_request_id = null;
+    }
+
     const evaluation = await evaluateAction(orgId, userId, {
       actionType: "quote.send",
       riskLevel: "high",
@@ -257,16 +338,45 @@ export async function requestQuoteSend(orgId: string, userId: string, id: string
       requestedBySource: "user",
     }, client);
     if (evaluation.decision === "blocked") throw forbidden(evaluation.reason);
-    const approval = await createApprovalRequest(orgId, userId, {
-      actionType: "quote.send",
-      riskLevel: evaluation.riskLevel,
-      title: `Send quote ${cur.quote_number}`,
-      reason: reason ?? evaluation.reason,
-      resourceType: "quote",
-      resourceId: id,
-      payload: { quoteId: id, quoteNumber: cur.quote_number, totalCents: Number(cur.total_cents), currency: cur.currency, itemCount: items.length },
-      requestedBySource: "user",
-    }, client);
+
+    let approval: any;
+    try {
+      await client.query("SAVEPOINT quote_send_approval");
+      approval = await createApprovalRequest(orgId, userId, {
+        actionType: "quote.send",
+        riskLevel: evaluation.riskLevel,
+        title: `Send quote ${cur.quote_number}`,
+        reason: reason ?? evaluation.reason,
+        resourceType: "quote",
+        resourceId: id,
+        payload: { quoteId: id, quoteNumber: cur.quote_number, totalCents: Number(cur.total_cents), currency: cur.currency, itemCount: items.length },
+        requestedBySource: "user",
+      }, client);
+      await client.query("RELEASE SAVEPOINT quote_send_approval");
+    } catch (e: any) {
+      await client.query("ROLLBACK TO SAVEPOINT quote_send_approval").catch(() => undefined);
+      if (e?.code === "23505") {
+        const existing = await findActiveQuoteSendApproval(client, orgId, id);
+        if (existing) {
+          const mapped = {
+            id: existing.id, actionType: existing.action_type, riskLevel: existing.risk_level, status: existing.status,
+            title: existing.title, reason: existing.reason ?? null, resourceType: existing.resource_type ?? null, resourceId: existing.resource_id ?? null,
+            payload: (existing.payload as Record<string, unknown>) ?? {}, result: (existing.result as Record<string, unknown> | null) ?? null,
+            requestedByUserId: existing.requested_by_user_id ?? null, requestedBySource: existing.requested_by_source,
+            decidedByUserId: existing.decided_by_user_id ?? null, decisionReason: existing.decision_reason ?? null,
+            decidedAt: existing.decided_at ? (existing.decided_at as Date).toISOString() : null,
+            executedAt: existing.executed_at ? (existing.executed_at as Date).toISOString() : null,
+            expiresAt: existing.expires_at ? (existing.expires_at as Date).toISOString() : null,
+            createdAt: (existing.created_at as Date).toISOString(), updatedAt: (existing.updated_at as Date).toISOString(),
+          };
+          await client.query("UPDATE quotes SET status='pending_approval', approval_request_id=$2, updated_at=now() WHERE id=$1", [id, existing.id]);
+          const updated = await client.query("SELECT * FROM quotes WHERE id=$1", [id]);
+          return { quote: toDto(updated.rows[0], await loadItems(client, id)), approval: mapped, created: false };
+        }
+      }
+      throw e;
+    }
+
     await client.query("UPDATE quotes SET status='pending_approval', approval_request_id=$2, updated_at=now() WHERE id=$1", [id, approval.id]);
     await recordAudit({ organizationId: orgId, actorUserId: userId, action: "sales.quote_send_requested", resourceType: "quote", resourceId: id, metadata: { approvalRequestId: approval.id } }, client);
     const updated = await client.query("SELECT * FROM quotes WHERE id=$1", [id]);
@@ -274,26 +384,40 @@ export async function requestQuoteSend(orgId: string, userId: string, id: string
   });
 }
 
-export async function executeApprovedQuoteSend(orgId: string, userId: string, quoteId: string, payload: Record<string, unknown>, approvalId: string) {
+export async function executeApprovedQuoteSend(orgId: string, userId: string, quoteId: string, _payload: Record<string, unknown>, approvalId: string) {
   return withTenantTransaction(orgId, userId, async (client) => {
     const { rows } = await client.query("SELECT * FROM quotes WHERE id=$1 FOR UPDATE", [quoteId]);
     if (!rows[0]) throw notFound("Quote not found");
     const cur = rows[0];
-    if (cur.status === "sent") return { status: "already_sent", quoteId, quoteNumber: cur.quote_number };
-    if (cur.status === "cancelled" || cur.status === "rejected") throw badRequest(`Quote is ${cur.status} and cannot be sent`);
-    // Stage 4: record approved send. External channel delivery is environment-dependent and must be explicitly configured/verified.
+
+    // Idempotent: already recorded as sent (manual/external delivery not automatic).
+    if (cur.status === "send_recorded") {
+      return { status: "already_send_recorded", quoteId, quoteNumber: cur.quote_number, delivery: "recorded_no_automatic_external_send" };
+    }
+    if (cur.status === "cancelled" || cur.status === "rejected" || cur.status === "expired") {
+      throw badRequest(`Quote is ${cur.status} and cannot be sent`);
+    }
+    if (cur.approval_request_id && cur.approval_request_id !== approvalId) {
+      throw badRequest("Quote is linked to a different approval request");
+    }
+    if (cur.status !== "approved" && cur.status !== "pending_approval") {
+      throw badRequest(`Quote status ${cur.status} is not eligible for approved send execution`);
+    }
+
+    // Honest state: we record that an approved send was manually recorded.
+    // We DO NOT claim automatic external delivery.
     await client.query(
-      "UPDATE quotes SET status='sent', sent_at=COALESCE(sent_at, now()), approval_request_id=$2, updated_at=now() WHERE id=$1",
+      "UPDATE quotes SET status='send_recorded', sent_at=COALESCE(sent_at, now()), approval_request_id=$2, updated_at=now() WHERE id=$1",
       [quoteId, approvalId]
     );
     await recordAudit({
       organizationId: orgId,
       actorUserId: userId,
-      action: "sales.quote_sent_recorded",
+      action: "sales.quote_send_recorded",
       resourceType: "quote",
       resourceId: quoteId,
-      metadata: { approvalId, quoteNumber: cur.quote_number, delivery: "recorded_no_automatic_external_send" },
+      metadata: { approvalId, quoteNumber: cur.quote_number, delivery: "recorded_no_automatic_external_send", honestState: "send_recorded" },
     }, client);
-    return { status: "sent_recorded", quoteId, quoteNumber: cur.quote_number, delivery: "recorded_no_automatic_external_send" };
+    return { status: "send_recorded", quoteId, quoteNumber: cur.quote_number, delivery: "recorded_no_automatic_external_send" };
   });
 }

@@ -135,6 +135,7 @@ export async function login(
     );
     const user = rows[0];
     if (!user || !verifyPassword(input.password, user.password_hash as string)) {
+      console.warn(JSON.stringify({ event: "auth.login_failed", email }));
       throw unauthorized("Invalid email or password");
     }
     return { user, session: await sessions.createSession(user.id as string, client) };

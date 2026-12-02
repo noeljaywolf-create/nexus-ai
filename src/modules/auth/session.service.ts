@@ -44,6 +44,10 @@ export async function createSession(
  *
  * Rotation means a stolen refresh token only works once — after the
  * legitimate client refreshes, the stolen copy is already revoked.
+ *
+ * Reuse detection: if a previously-rotated (replaced) refresh token is
+ * presented again, we treat it as replay/theft and revoke the entire
+ * session family. This requires migration 0038 (family_id + history).
  */
 export async function rotateSession(
   refreshToken: string,
@@ -60,24 +64,75 @@ export async function rotateSession(
   // Extend lifetime on each successful refresh (sliding window).
   const expiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_MS);
 
-  const { rows } = await pool.query(
-    `UPDATE sessions
-     SET refresh_token_hash = $1,
-         expires_at = $2,
-         last_used_at = now()
-      WHERE refresh_token_hash = $3 AND revoked_at IS NULL AND expires_at > now()
-      RETURNING id, user_id`,
-    [newHash, expiresAt, refreshTokenHash],
-  );
-  const session = rows[0];
-  if (!session) throw unauthorized("Invalid or expired refresh token");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
 
-  return {
-    sessionId: session.id as string,
-    userId: session.user_id as string,
-    refreshToken: newRefreshToken,
-    refreshExpiresAt: expiresAt,
-  };
+    const { rows } = await client.query(
+      `UPDATE sessions
+       SET refresh_token_hash = $1,
+           expires_at = $2,
+           last_used_at = now()
+        WHERE refresh_token_hash = $3 AND revoked_at IS NULL AND expires_at > now()
+        RETURNING id, user_id, family_id`,
+      [newHash, expiresAt, refreshTokenHash],
+    );
+    const session = rows[0];
+
+    if (session) {
+      // Record the replaced hash so a later replay can be detected.
+      await client.query(
+        `INSERT INTO session_refresh_token_history (token_hash, session_id, family_id, user_id)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (token_hash) DO NOTHING`,
+        [refreshTokenHash, session.id, session.family_id, session.user_id],
+      );
+      await client.query("COMMIT");
+      return {
+        sessionId: session.id as string,
+        userId: session.user_id as string,
+        refreshToken: newRefreshToken,
+        refreshExpiresAt: expiresAt,
+      };
+    }
+
+    // Not active. A previously-rotated hash means replay/theft: revoke family.
+    const reuse = await client.query(
+      `SELECT family_id, user_id, session_id
+       FROM session_refresh_token_history
+       WHERE token_hash = $1
+       LIMIT 1`,
+      [refreshTokenHash],
+    );
+    const reused = reuse.rows[0];
+    if (reused?.family_id) {
+      await client.query(
+        `UPDATE sessions
+         SET revoked_at = now()
+         WHERE family_id = $1 AND revoked_at IS NULL`,
+        [reused.family_id],
+      );
+      await client.query("COMMIT");
+      console.warn(
+        JSON.stringify({
+          event: "auth.refresh_token_reuse_detected",
+          userId: reused.user_id,
+          sessionId: reused.session_id,
+          familyId: reused.family_id,
+        }),
+      );
+      throw unauthorized("Invalid or expired refresh token");
+    }
+
+    await client.query("ROLLBACK");
+    throw unauthorized("Invalid or expired refresh token");
+  } catch (error) {
+    // ROLLBACK is harmless after COMMIT; ensures cleanup on unexpected errors.
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 /** Revokes one session by id. Idempotent: revoking twice is fine. */

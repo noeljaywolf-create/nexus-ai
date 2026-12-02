@@ -60,84 +60,105 @@ export async function processFollowupsForOrg(organizationId: string, limit = 20)
 
     let queued = 0;
     for (const row of candidates.rows) {
-      const waId = row.wa_id as string | null;
-      const accountId = row.whatsapp_account_id as string | null;
-      if (!waId || !accountId) continue;
-      const lastInboundAt = row.last_inbound_at ? new Date(row.last_inbound_at as string | Date) : null;
-      const canText = windowOpen(lastInboundAt) && Boolean(cfg.followup_text);
-      const canTemplate = Boolean(cfg.followup_template_name) && row.consent_status === "opted_in";
-      if (!canText && !canTemplate) continue;
-
-      const mode = canText ? "text" : "template";
-      // Approval/policy gate: follow-ups are autonomous by default, but org may require approval or block.
-      const evaluation = await evaluateAction(organizationId, null, {
-        actionType: "conversation.followup",
-        riskLevel: "low",
-        title: `Follow-up conversation ${String(row.id).slice(0, 8)}`,
-        reason: "Automated follow-up to re-engage an unanswered/stale conversation",
-        resourceType: "conversation",
-        resourceId: row.id as string,
-        payload: { mode, attempt: Number(row.followup_count ?? 0) + 1 },
-        requestedBySource: "system",
-      }, client);
-      if (evaluation.decision === "blocked") {
-        await client.query(`UPDATE conversations SET next_followup_at = now() + make_interval(mins => $2), updated_at = now() WHERE id = $1`, [row.id, delayMinutes]);
-        await recordAudit({ organizationId, actorUserId: null, action: "conversation.followup_blocked", resourceType: "conversation", resourceId: row.id as string, metadata: { mode, reason: evaluation.reason } }, client);
-        continue;
-      }
-      if (evaluation.decision === "require_approval") {
-        // Avoid duplicate pending requests per conversation/action while one is pending.
-        const existing = await client.query(`SELECT id FROM approval_requests WHERE organization_id = $1 AND resource_type='conversation' AND resource_id=$2 AND action_type='conversation.followup' AND status='pending' LIMIT 1`, [organizationId, row.id]);
-        if (!existing.rows[0]) {
-          await createApprovalRequest(organizationId, null, {
-            actionType: "conversation.followup",
-            riskLevel: evaluation.riskLevel,
-            title: `Approve follow-up for ${row.name ?? waId}`,
-            reason: evaluation.reason,
-            resourceType: "conversation",
-            resourceId: row.id as string,
-            payload: { mode, attempt: Number(row.followup_count ?? 0) + 1, waId },
-            requestedBySource: "system",
-          }, client);
+      await client.query("SAVEPOINT followup_candidate");
+      try {
+        const waId = row.wa_id as string | null;
+        const accountId = row.whatsapp_account_id as string | null;
+        if (!waId || !accountId) {
+          await client.query("RELEASE SAVEPOINT followup_candidate");
+          continue;
         }
-        await client.query(`UPDATE conversations SET next_followup_at = now() + make_interval(mins => $2), updated_at = now() WHERE id = $1`, [row.id, delayMinutes]);
-        await recordAudit({ organizationId, actorUserId: null, action: "conversation.followup_approval_requested", resourceType: "conversation", resourceId: row.id as string, metadata: { mode } }, client);
-        continue;
+        const lastInboundAt = row.last_inbound_at ? new Date(row.last_inbound_at as string | Date) : null;
+        const canText = windowOpen(lastInboundAt) && Boolean(cfg.followup_text);
+        const canTemplate = Boolean(cfg.followup_template_name) && row.consent_status === "opted_in";
+        if (!canText && !canTemplate) {
+          await client.query("RELEASE SAVEPOINT followup_candidate");
+          continue;
+        }
+
+        const mode = canText ? "text" : "template";
+        // Approval/policy gate: follow-ups are autonomous by default, but org may require approval or block.
+        const evaluation = await evaluateAction(organizationId, null, {
+          actionType: "conversation.followup",
+          riskLevel: "low",
+          title: `Follow-up conversation ${String(row.id).slice(0, 8)}`,
+          reason: "Automated follow-up to re-engage an unanswered/stale conversation",
+          resourceType: "conversation",
+          resourceId: row.id as string,
+          payload: { mode, attempt: Number(row.followup_count ?? 0) + 1 },
+          requestedBySource: "system",
+        }, client);
+        if (evaluation.decision === "blocked") {
+          await client.query(`UPDATE conversations SET next_followup_at = now() + make_interval(mins => $2), updated_at = now() WHERE id = $1`, [row.id, delayMinutes]);
+          await recordAudit({ organizationId, actorUserId: null, action: "conversation.followup_blocked", resourceType: "conversation", resourceId: row.id as string, metadata: { mode, reason: evaluation.reason } }, client);
+          await client.query("RELEASE SAVEPOINT followup_candidate");
+          continue;
+        }
+        if (evaluation.decision === "require_approval") {
+          // Avoid duplicate pending requests per conversation/action while one is pending.
+          const existing = await client.query(`SELECT id FROM approval_requests WHERE organization_id = $1 AND resource_type='conversation' AND resource_id=$2 AND action_type='conversation.followup' AND status='pending' LIMIT 1`, [organizationId, row.id]);
+          if (!existing.rows[0]) {
+            await createApprovalRequest(organizationId, null, {
+              actionType: "conversation.followup",
+              riskLevel: evaluation.riskLevel,
+              title: `Approve follow-up for ${row.name ?? waId}`,
+              reason: evaluation.reason,
+              resourceType: "conversation",
+              resourceId: row.id as string,
+              payload: { mode, attempt: Number(row.followup_count ?? 0) + 1, waId },
+              requestedBySource: "system",
+            }, client);
+          }
+          await client.query(`UPDATE conversations SET next_followup_at = now() + make_interval(mins => $2), updated_at = now() WHERE id = $1`, [row.id, delayMinutes]);
+          await recordAudit({ organizationId, actorUserId: null, action: "conversation.followup_approval_requested", resourceType: "conversation", resourceId: row.id as string, metadata: { mode } }, client);
+          await client.query("RELEASE SAVEPOINT followup_candidate");
+          continue;
+        }
+
+        const text = canText ? (cfg.followup_text as string) : `[template:${cfg.followup_template_name}]`;
+        const payload = canText
+          ? { kind: "text" as const, text: cfg.followup_text as string }
+          : { kind: "template" as const, input: { name: cfg.followup_template_name as string, languageCode: cfg.followup_template_language || "en_US" } };
+        const messageType = canText ? "text" : "template";
+
+        const { rows: msgRows } = await client.query(
+          `INSERT INTO messages
+             (organization_id, conversation_id, direction, sender, provider_message_id, type, body, status, metadata)
+           VALUES ($1,$2,'outbound','system',NULL,$3,$4,'queued',$5)
+           RETURNING id`,
+          [organizationId, row.id, messageType, text, JSON.stringify({ followup: true, attempt: Number(row.followup_count ?? 0) + 1, mode: canText ? "text" : "template" })],
+        );
+        const messageId = msgRows[0].id as string;
+        await enqueueOutbound(client, { organizationId, messageId, accountId, recipient: waId, payload });
+
+        await client.query(
+          `UPDATE conversations
+           SET followup_count = followup_count + 1,
+               last_followup_at = now(),
+               next_followup_at = now() + make_interval(mins => $2),
+               last_message_at = now(),
+               updated_at = now()
+           WHERE id = $1`,
+          [row.id, delayMinutes],
+        );
+
+        await recordAudit({
+          organizationId, actorUserId: null, action: "conversation.followup_queued",
+          resourceType: "conversation", resourceId: row.id as string,
+          metadata: { messageId, attempt: Number(row.followup_count ?? 0) + 1, mode: canText ? "text" : "template", policyDecision: evaluation.decision },
+        }, client);
+        queued++;
+        await client.query("RELEASE SAVEPOINT followup_candidate");
+      } catch (error) {
+        await client.query("ROLLBACK TO SAVEPOINT followup_candidate").catch(() => {});
+        const err = error instanceof Error ? error : new Error(String(error));
+        console.error("[followup] candidate failed", {
+          organizationId,
+          conversationId: row.id,
+          message: err.message,
+          stack: err.stack,
+        });
       }
-
-      const text = canText ? (cfg.followup_text as string) : `[template:${cfg.followup_template_name}]`;
-      const payload = canText
-        ? { kind: "text" as const, text: cfg.followup_text as string }
-        : { kind: "template" as const, input: { name: cfg.followup_template_name as string, languageCode: cfg.followup_template_language || "en_US" } };
-      const messageType = canText ? "text" : "template";
-
-      const { rows: msgRows } = await client.query(
-        `INSERT INTO messages
-           (organization_id, conversation_id, direction, sender, provider_message_id, type, body, status, metadata)
-         VALUES ($1,$2,'outbound','system',NULL,$3,$4,'queued',$5)
-         RETURNING id`,
-        [organizationId, row.id, messageType, text, JSON.stringify({ followup: true, attempt: Number(row.followup_count ?? 0) + 1, mode: canText ? "text" : "template" })],
-      );
-      const messageId = msgRows[0].id as string;
-      await enqueueOutbound(client, { organizationId, messageId, accountId, recipient: waId, payload });
-
-      await client.query(
-        `UPDATE conversations
-         SET followup_count = followup_count + 1,
-             last_followup_at = now(),
-             next_followup_at = now() + make_interval(mins => $2),
-             last_message_at = now(),
-             updated_at = now()
-         WHERE id = $1`,
-        [row.id, delayMinutes],
-      );
-
-      await recordAudit({
-        organizationId, actorUserId: null, action: "conversation.followup_queued",
-        resourceType: "conversation", resourceId: row.id as string,
-        metadata: { messageId, attempt: Number(row.followup_count ?? 0) + 1, mode: canText ? "text" : "template", policyDecision: evaluation.decision },
-      }, client);
-      queued++;
     }
     return queued;
   });
@@ -148,7 +169,13 @@ export async function drainFollowups(limit = 50): Promise<number> {
   let total = 0;
   for (const row of rows) {
     if (total >= limit) break;
-    total += await processFollowupsForOrg(row.organization_id as string, Math.max(1, limit - total));
+    const organizationId = row.organization_id as string;
+    try {
+      total += await processFollowupsForOrg(organizationId, Math.max(1, limit - total));
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
+      console.error("[followup] org drain failed", { organizationId, message: err.message, stack: err.stack });
+    }
   }
   return total;
 }

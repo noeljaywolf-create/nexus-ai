@@ -3,6 +3,30 @@ import { drainWebhookQueue } from "../modules/webhooks/webhook-queue.service.js"
 import { drainOutboundQueue } from "../modules/whatsapp/outbound.service.js";
 import { drainFollowups } from "../modules/whatsapp/followup.service.js";
 
+const DRAIN_TIMEOUT_MS = 60_000;
+
+async function withDrainTimeout<T>(label: string, promise: Promise<T>, ms = DRAIN_TIMEOUT_MS): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function logDrainError(label: string, error: unknown): void {
+  const err = error instanceof Error ? error : new Error(String(error));
+  console.error(`[webhook-worker] ${label} failed`, {
+    message: err.message,
+    stack: err.stack,
+  });
+}
+
 /**
  * In-process drain loop. Safe to run on every API instance: the queue uses
  * SKIP LOCKED and renewable leases prevent concurrent active claims.
@@ -21,23 +45,41 @@ export function startWebhookWorker(): () => Promise<void> {
     if (running || stopped) return;
     running = true;
     try {
-      const result = await drainWebhookQueue(1);
-      const outbound = await drainOutboundQueue(10);
+      let processed = 0;
+      let retried = 0;
+      let dead = 0;
+      let outbound = 0;
       let followups = 0;
-      if (Date.now() - lastFollowup > 60_000) {
-        followups = await drainFollowups(20);
-        lastFollowup = Date.now();
+
+      try {
+        const result = await withDrainTimeout("webhook-queue.drain", drainWebhookQueue(1));
+        processed = result.processed;
+        retried = result.retried;
+        dead = result.dead;
+      } catch (error) {
+        logDrainError("webhook-queue.drain", error);
       }
-      if (result.processed + result.retried + result.dead + outbound + followups > 0) {
+
+      try {
+        outbound = await withDrainTimeout("outbound.drain", drainOutboundQueue(10));
+      } catch (error) {
+        logDrainError("outbound.drain", error);
+      }
+
+      if (Date.now() - lastFollowup > 60_000) {
+        try {
+          followups = await withDrainTimeout("followups.drain", drainFollowups(20));
+          lastFollowup = Date.now();
+        } catch (error) {
+          logDrainError("followups.drain", error);
+        }
+      }
+
+      if (processed + retried + dead + outbound + followups > 0) {
         console.log(
-          `[delivery-worker] inbound=${result.processed} retried=${result.retried} dead=${result.dead} outbound=${outbound} followups=${followups}`,
+          `[delivery-worker] inbound=${processed} retried=${retried} dead=${dead} outbound=${outbound} followups=${followups}`,
         );
       }
-    } catch (error) {
-      console.error(
-        "[webhook-worker] drain failed:",
-        (error as Error).message,
-      );
     } finally {
       running = false;
     }
