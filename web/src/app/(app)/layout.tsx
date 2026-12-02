@@ -86,7 +86,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         <span className="ws-truncate">{org?.organizationName}</span><span className="ws-crumb" aria-hidden="true">/</span><strong>{title}</strong>
       </header>
       <div id="main-content" tabIndex={-1} key={org?.organizationId}
-        className={isInbox ? "ws-inbox-host" : isOverview ? "ws-overview-host" : "min-w-0 p-4 sm:p-8"}>{children}</div>
+        className={isInbox ? "ws-inbox-host" : isOverview ? "ws-overview-host" : "ws-legacy-host min-w-0 p-4 sm:p-8"}>{children}</div>
     </main>
   </div>;
 }

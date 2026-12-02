@@ -36,6 +36,7 @@ export function Empty({ title, description }: { title: string; description: stri
 
 export function Time({ date, short }: { date: string; short?: boolean }) {
   const value = new Date(date);
+  if (Number.isNaN(value.getTime())) return <time dateTime={date}>{date || "—"}</time>;
   const today = new Date().toDateString() === value.toDateString();
   return <time dateTime={date} title={value.toLocaleString()}>{short
     ? today ? value.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
@@ -44,8 +45,14 @@ export function Time({ date, short }: { date: string; short?: boolean }) {
 }
 
 export function explicitMoney(totalCents: number | string, currency: string) {
-  const cents = BigInt(totalCents);
-  const scale = BigInt(100);
-  const whole = new Intl.NumberFormat().format(cents / scale);
-  return `${currency} ${whole}.${(cents % scale).toString().padStart(2, "0")}`;
+  try {
+    const cents = typeof totalCents === "number" ? BigInt(Math.trunc(totalCents)) : BigInt(totalCents);
+    const scale = BigInt(100);
+    const sign = cents < BigInt(0) ? "-" : "";
+    const abs = cents < BigInt(0) ? -cents : cents;
+    const whole = new Intl.NumberFormat().format(abs / scale);
+    return `${sign}${currency} ${whole}.${(abs % scale).toString().padStart(2, "0")}`;
+  } catch {
+    return `${currency} ${totalCents}`;
+  }
 }

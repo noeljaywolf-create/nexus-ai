@@ -57,7 +57,7 @@ export function CustomerPanel({ thread, orders, canManage, signal, refresh }: {
       {error && <ErrorState error={error}/>}
       {notice && <p role="status">{notice}</p>}
       {orders.data?.orders.map(order => <div className="ws-linked-order" key={order.id}>
-        <Link href={`/orders?orderId=${order.id}`}>{order.items.map(item => item.name).join(", ") || `Order ${order.id.slice(0, 8)}`}</Link>
+        <Link href={`/orders?orderId=${order.id}`}>{(order.items ?? []).map(item => item.name).join(", ") || `Order ${order.id.slice(0, 8)}`}</Link>
         <div><strong>{explicitMoney(order.totalCents, order.currency)}</strong><Status value={order.status}/></div>
         {canManage && <form onSubmit={event => {
           event.preventDefault();

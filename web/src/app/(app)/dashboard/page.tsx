@@ -12,7 +12,11 @@ type Performance = { activity: Point[]; conversations: number; orders: { currenc
 type Activity = { id: string; customer: string; event: string; status: string; time: string; kind: "conversation" | "order" | "approval"; target: string };
 
 const activityLinks = { conversation: "/inbox?conversationId=", order: "/orders?orderId=", approval: "/approvals?approvalId=" };
-const dayLabel = (day: string) => new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(day));
+const dayLabel = (day: string) => {
+  const date = new Date(day);
+  if (Number.isNaN(date.getTime())) return day;
+  return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" }).format(date);
+};
 
 function Metric({ icon, label, children }: { icon: AppIconName; label: string; children: React.ReactNode }) {
   return <div className="ws-metric"><span><AppIcon name={icon}/>{label}</span><div>{children}</div></div>;

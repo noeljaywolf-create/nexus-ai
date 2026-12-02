@@ -267,7 +267,7 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
             {busy === "assist" && <p role="status">Generating assistance…</p>}
             {assist && <>
               <dl><dt>Summary</dt><dd>{assist.summary}</dd><dt>Next action</dt><dd>{assist.nextBestAction}</dd></dl>
-              {canWrite && assist.suggestedReplies.map((text, index) => <div className="ws-suggestion" key={index}>
+              {canWrite && (assist.suggestedReplies ?? []).map((text, index) => <div className="ws-suggestion" key={index}>
                 <p>{text}</p><button className="ws-control" type="button" disabled={!!busy} onClick={() => placeDraft(text, { text, index, snapshotId: assist.snapshotId })}>Use draft</button>
               </div>)}
               {assist.snapshotId && canWrite && <div className="ws-rating"><span>{rated ? "Feedback saved" : "Was this helpful?"}</span>
