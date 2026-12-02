@@ -349,7 +349,7 @@ export default function AnalysisPage() {
     <div className="space-y-6">
       <PageHeader
         title="Analysis & conversions"
-        description="Track leads, conversions, revenue, campaign/ad performance, SLA/response, AI handling, and Google Analytics (GA4) metrics from your connected property. GA4 dashboard data requires read access to your GA4 reports."
+        description="Workspace performance, customer response, conversions, and connected analytics. Provider data appears only when reporting access is working."
         actions={
           <div className="flex flex-wrap gap-2 items-center">
             <label className="text-sm text-slate-600" htmlFor="analysis-days">Period:</label>
@@ -563,8 +563,13 @@ function Ga4Section({ ga4, days }: { ga4?: Ga4Data; days: number }) {
       <section className="card p-5 space-y-3 border-amber-200 bg-amber-50/40">
         <div className="flex items-center justify-between gap-3 flex-wrap"><h2 className="text-lg font-semibold">Google Analytics (GA4) metrics</h2><Link href="/ads/configuration" className="btn-primary text-sm">Connect GA4 read access</Link></div>
         <p className="text-sm text-slate-700">{ga4.message || "Google Analytics data is not available."}</p>
-        <p className="text-sm font-medium text-amber-900">Read access to your GA4 reports is required to show Google Analytics metrics in the NEXUS dashboard.</p>
-        {Array.isArray(ga4.errors) && ga4.errors.length > 0 && <ul className="text-xs text-rose-700 list-disc pl-5 space-y-1">{ga4.errors.map((e, i) => <li key={i}>{e}</li>)}</ul>}
+        <p className="text-sm font-medium text-amber-900">{ga4.connected
+          ? "GA4 is configured, but reports could not be retrieved. Check provider connectivity or reconnect if access expired. No GA4 metrics are shown as live data."
+          : "Connect GA4 with read access to display real reports. No GA4 metrics are shown as live data."}</p>
+        {Array.isArray(ga4.errors) && ga4.errors.length > 0 && <details className="rounded-lg border border-rose-200 bg-white p-3 text-sm text-rose-800">
+          <summary className="cursor-pointer font-medium">View {ga4.errors.length} report {ga4.errors.length === 1 ? "error" : "errors"}</summary>
+          <ul className="mt-2 max-h-44 list-disc space-y-1 overflow-y-auto pl-5 text-xs">{ga4.errors.map((e, i) => <li key={i}>{e}</li>)}</ul>
+        </details>}
       </section>
     );
   }

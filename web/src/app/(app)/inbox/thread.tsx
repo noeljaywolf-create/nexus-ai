@@ -280,7 +280,11 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
           </section>}
           {error && <ErrorState error={error}/>}
           <div className="sr-only" role="status">{busy ? `Working on ${busy}…` : notice}</div>
-          {replyBlock && <p className="ws-restriction">{replyBlock}{canWrite && !thread.sending.templateBlocked && " You can send an approved template."}</p>}
+          {replyBlock && <p id="reply-restriction" className="ws-restriction" role="status">
+            <strong>Reply unavailable.</strong> {replyBlock}
+            {replyBlock === "WhatsApp service window closed." && " Free-form replies require an inbound message within 24 hours."}
+            {canWrite && !thread.sending.templateBlocked && " Choose Templates above to use an approved message instead."}
+          </p>}
           {replyBlock && canWrite && thread.sending.templateBlocked && thread.sending.templateBlocked !== replyBlock &&
             <p className="ws-restriction">{thread.sending.templateBlocked}</p>}
           {canWrite && <form onSubmit={event => { event.preventDefault(); send(); }} className="ws-send-form">
@@ -297,7 +301,9 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
               <textarea ref={composer} className="ws-control" rows={2} aria-label="WhatsApp reply" maxLength={4000}
                 placeholder="Write a WhatsApp reply…" value={draft.text} readOnly={busy === "send"}
                 onChange={event => onDraft({ ...draft, text: event.target.value })}/>
-              <button className="ws-control ws-primary" type="submit" disabled={!!busy || !draft.text.trim() || !!replyBlock}>Send <span aria-hidden="true">↗</span></button>
+              <button className="ws-control ws-primary" type="submit" aria-describedby={replyBlock ? "reply-restriction" : undefined}
+                title={replyBlock || (!draft.text.trim() ? "Write a reply to enable Send" : undefined)}
+                disabled={!!busy || !draft.text.trim() || !!replyBlock}>Send <span aria-hidden="true">↗</span></button>
             </>}
           </form>}
         </div>

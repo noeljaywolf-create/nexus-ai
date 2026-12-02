@@ -51,7 +51,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     </Link>
   );
   const sidebar = (id: string) => <>
-    <div className="ws-brand"><span className="ws-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65"><path d="M5 18V6l14 12V6M11 6h8v7M5 11v7h8"/></svg></span><strong>Nexus AI</strong></div>
+    <div className="ws-brand"><span className="ws-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m12 3 8 5v8l-8 5-8-5V8l8-5Z"/><path d="m8 10 4-2.5 4 2.5v4l-4 2.5L8 14v-4Z"/><path d="M12 7.5V3m4 7 4-2.5M8 10 4 8m8 8.5V21m-4-7-4 2"/></svg></span><strong>NEXUS <span>AI</span></strong></div>
     <div className="ws-switcher">
       <label htmlFor={id}>Workspace</label>
       <select id={id} className="ws-control" value={org?.organizationId ?? ""} onChange={event => switchOrg(event.target.value)}>
