@@ -24,6 +24,8 @@ export interface AgentInput {
 }
 
 export interface AgentDecision {
+  /** The actual source, not the requested provider; fallback must never masquerade as an LLM. */
+  source?: "llm" | "fallback";
   reply: string;
   intent: string;
   qualified: boolean;
@@ -129,10 +131,11 @@ function extractRelevantSnippets(text: string | null | undefined, question: stri
 export function ruleBasedDecision(input: AgentInput): AgentDecision {
   const text = input.latestMessage.toLowerCase();
 
-  const asksHuman = /(human|real person|agent|manager|supervisor|speak to|talk to|call me)/.test(text);
-  const sensitive = /(refund|complaint|angry|disappointed|cancel|scam|fraud|legal|sue)/.test(text);
+  const asksHuman = /\b(human|real person|agent|manager|supervisor|speak to|talk to|call me)\b/.test(text);
+  const sensitive = /\b(refund|complaint|angry|disappointed|cancel|scam|fraud|legal|sue|are you crazy)\b/.test(text);
+  const partnership = /\b(partnership|partnering|collaboration|collaborate|business partner)\b/.test(text);
   const buyingIntent = /(price|pricing|cost|how much|buy|purchase|order|demo|trial|subscribe|subscription|plan|quote|interested|offer|book|appointment|reserve)/.test(text);
-  const availability = /(available|stock|in stock|have|do you have|delivery|ship|shipping)/.test(text);
+  const availability = /\b(available|stock|in stock|have|do you have|delivery|ship|shipping)\b/.test(text);
   const sharedContact = /(\+?\d[\d\s\-()]{7,})|[\w.+-]+@[\w-]+\.[\w.]+/.test(text);
   const greeting = /^(hi|hello|hey|salam|hola|good (morning|afternoon|evening)|how are you)\b/.test(text.trim());
   const stop = /\b(stop|unsubscribe|opt out|remove me)\b/.test(text);
@@ -141,7 +144,7 @@ export function ruleBasedDecision(input: AgentInput): AgentDecision {
   const negative = sensitive;
   const sentiment = negative ? "negative" : (qualified || greeting) ? "positive" : "neutral";
   const urgency = sensitive ? "high" : (buyingIntent || asksHuman) ? "medium" : "low";
-  const handoff = asksHuman || sensitive;
+  const handoff = asksHuman || sensitive || partnership;
   const score = handoff ? 30 : qualified ? 78 : greeting ? 25 : 35;
 
   const firstName = input.contactName?.split(" ")[0] ?? null;
@@ -162,7 +165,9 @@ export function ruleBasedDecision(input: AgentInput): AgentDecision {
   if (stop) {
     reply = `Understood${lead}. I can help stop further messages. If you'd like, tell me "STOP" to confirm opt-out, or let me know how I can assist now.`;
   } else if (handoff) {
-    reply = `Of course${lead} — I can connect you with a teammate who can help with this personally. Could you share a bit more detail so we can assist you quickly?`;
+    reply = partnership
+      ? `Thanks for your interest in a partnership${lead}. I'll pass this to the team so a person can discuss the opportunity with you.`
+      : `I hear you${lead}. I'll pass this to a person on our team so they can help you directly.`;
     if (hasContext) reply += `\n\nWhat I can confirm from our info:\n${contextBlock()}`;
   } else if (greeting) {
     if (knowledgeSnippets.length) {
@@ -194,7 +199,7 @@ export function ruleBasedDecision(input: AgentInput): AgentDecision {
     }
   }
 
-  const intent = stop ? "opt_out" : handoff ? "handoff_request" : buyingIntent ? "purchase_intent" : availability ? "availability" : greeting ? "greeting" : "general_inquiry";
+  const intent = stop ? "opt_out" : partnership ? "partnership" : handoff ? "handoff_request" : buyingIntent ? "purchase_intent" : availability ? "availability" : greeting ? "greeting" : "general_inquiry";
   const entities = [buyingIntent ? "buying_intent" : null, availability ? "availability" : null, sharedContact ? "contact_shared" : null].filter(Boolean) as string[];
   const nextActions = handoff
     ? ["Acknowledge and collect details", "Escalate to a human owner", "Resolve within SLA and record outcome"]
@@ -218,7 +223,7 @@ export function ruleBasedDecision(input: AgentInput): AgentDecision {
     qualified,
     score,
     handoff,
-    handoffReason: handoff ? (sensitive ? "Sensitive issue/complaint detected" : "Customer requested a human") : null,
+    handoffReason: handoff ? (partnership ? "Partnership requires human review" : sensitive ? "Sensitive issue/complaint detected" : "Customer requested a human") : null,
     sentiment,
     urgency,
     entities,
@@ -267,7 +272,7 @@ function parseJsonObject(text: string): unknown {
 
 export async function decideReply(input: AgentInput): Promise<AgentDecision> {
   if (input.config.provider === "fallback") {
-    return ruleBasedDecision(input);
+    return { ...ruleBasedDecision(input), source: "fallback" };
   }
 
   try {
@@ -284,6 +289,7 @@ export async function decideReply(input: AgentInput): Promise<AgentDecision> {
 
     const parsed = decisionSchema.parse(parseJsonObject(result.text));
     return {
+      source: "llm",
       reply: parsed.reply,
       intent: parsed.intent,
       qualified: parsed.qualified,
@@ -300,6 +306,14 @@ export async function decideReply(input: AgentInput): Promise<AgentDecision> {
     };
   } catch (error) {
     console.warn(`[ai] provider "${input.config.provider}" failed, using rule-based fallback: ${(error as Error).message}`);
-    return ruleBasedDecision(input);
+    return { ...ruleBasedDecision(input), source: "fallback" };
   }
+}
+
+/** Only a working LLM may speak automatically; sensitive/repeated replies need a person. */
+export function needsHumanReview(latestMessage: string, decision: AgentDecision, history: LlmMessage[]): boolean {
+  if (decision.handoff || decision.source !== "llm") return true;
+  if (/\b(partnership|partnering|collaboration|collaborate|are you crazy)\b|\bi said\b/i.test(latestMessage)) return true;
+  const normalize = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
+  return history.some((message) => message.role === "assistant" && normalize(message.content) === normalize(decision.reply));
 }

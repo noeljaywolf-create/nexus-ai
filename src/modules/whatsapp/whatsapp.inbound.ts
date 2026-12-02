@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { pool, withTenantTransaction } from "../../db.js";
 import { recordAudit } from "../audit/audit.service.js";
-import { decideReply } from "../ai/agent.js";
+import { decideReply, needsHumanReview } from "../ai/agent.js";
 import { getAiConfigRow, toAgentConfig } from "../ai/ai.service.js";
 import { getActiveLearnedKnowledgeContext } from "../learning/learning.service.js";
 import { enqueueOutbound, recordDeliveryReceipt, type DeliveryReceipt } from "./outbound.service.js";
@@ -291,11 +291,13 @@ async function loadHistory(
 ): Promise<Array<{ role: "user" | "assistant"; content: string }>> {
   const { rows } = await client.query(
     `SELECT direction, body FROM (
-       SELECT direction, body, created_at, provider_message_id
-       FROM messages
-       WHERE conversation_id = $1
-         AND body IS NOT NULL
-         AND provider_message_id IS DISTINCT FROM $2
+        SELECT direction, body, created_at, provider_message_id
+        FROM messages
+        WHERE conversation_id = $1
+          AND body IS NOT NULL
+          AND provider_message_id IS DISTINCT FROM $2
+          AND (direction = 'inbound' OR status IN ('sent','delivered','read'))
+          AND (direction = 'inbound' OR (provider_message_id IS NOT NULL AND provider_message_id NOT LIKE 'log_%'))
        ORDER BY created_at DESC
        LIMIT 20
      ) recent
@@ -551,9 +553,14 @@ async function maybeReplyWithAi(
     return;
   }
 
+  // A failed provider must not silently fall back to generic live replies.
+  // Repeated answers, partnership requests, and frustrated customers require a human.
+  const handoff = decision.handoff || (effectiveAutoReply && needsHumanReview(params.latestMessage, decision, history));
+  const handoffReason = decision.handoffReason ?? (handoff ? decision.source === 'fallback'
+    ? 'AI provider unavailable; automatic fallback blocked' : 'Conversation needs human review' : null);
   let status = "draft";
 
-  if (effectiveAutoReply && !decision.handoff && contact.wa_id && conversation.last_inbound_at &&
+  if (effectiveAutoReply && !handoff && contact.wa_id && conversation.last_inbound_at &&
       Date.now() - conversation.last_inbound_at.getTime() < env.WHATSAPP_SERVICE_WINDOW_HOURS * 3_600_000) {
     status = "queued";
   }
@@ -574,9 +581,10 @@ async function maybeReplyWithAi(
         intent: decision.intent,
         score: decision.score,
         qualified: decision.qualified,
-        handoff: decision.handoff,
-        handoffReason: decision.handoffReason,
-        provider: config.provider,
+        handoff,
+        handoffReason,
+        provider: decision.source === 'llm' ? config.provider : 'fallback',
+        requestedProvider: config.provider,
         autoReply: effectiveAutoReply,
         whatsappAccountId: account.id,
         phoneNumberId: account.phone_number_id,
@@ -584,11 +592,11 @@ async function maybeReplyWithAi(
     ],
   );
 
-  if (decision.handoff) {
+  if (handoff) {
     await cancelUnsent(client, { conversationId: conversation.id }, true, "AI_PAUSED");
   }
 
-  if (status === "queued" && contact.wa_id && !decision.handoff) {
+  if (status === "queued" && contact.wa_id && !handoff) {
     await enqueueOutbound(client, {
       organizationId, messageId: queuedMessage.rows[0].id as string,
       accountId: account.id, recipient: contact.wa_id,
@@ -597,7 +605,7 @@ async function maybeReplyWithAi(
     });
   }
 
-  const conversationStatus = decision.handoff
+  const conversationStatus = handoff
     ? "handoff"
     : status === "queued"
       ? "open"
@@ -610,11 +618,11 @@ async function maybeReplyWithAi(
          automation_revision = CASE WHEN $3::boolean THEN automation_revision + 1 ELSE automation_revision END,
          last_message_at = now(), updated_at = now()
      WHERE id = $1`,
-    [conversation.id, conversationStatus, decision.handoff],
+    [conversation.id, conversationStatus, handoff],
   );
 
   if (params.campaignId) {
-    const leadStatus = decision.handoff
+    const leadStatus = handoff
       ? "handoff"
       : decision.qualified
         ? "qualified"
@@ -640,14 +648,14 @@ async function maybeReplyWithAi(
         metadata: { score: decision.score, intent: decision.intent },
       });
     }
-    if (decision.handoff) {
+    if (handoff) {
       await recordTrackingEvent(client, {
         organizationId,
         campaignId: params.campaignId,
         contactId: contact.id,
         eventType: "handoff",
         externalId: `${params.providerMessageId}:handoff`,
-        metadata: { reason: decision.handoffReason },
+        metadata: { reason: handoffReason },
       });
     }
   }
@@ -656,7 +664,7 @@ async function maybeReplyWithAi(
     {
       organizationId,
       actorUserId: null,
-      action: decision.handoff
+      action: handoff
         ? "ai.handoff"
         : status === "queued"
           ? "ai.reply_queued"
@@ -667,8 +675,9 @@ async function maybeReplyWithAi(
         intent: decision.intent,
         score: decision.score,
         qualified: decision.qualified,
-        handoff: decision.handoff,
-        provider: config.provider,
+        handoff,
+        provider: decision.source === 'llm' ? config.provider : 'fallback',
+        requestedProvider: config.provider,
       },
     },
     client,

@@ -348,7 +348,11 @@ export async function testAi(organizationId: string, userId: string | null, mess
     const contentCap = caps.find((c) => c.capability === "content_text");
     const useCap = capability === "content_text" ? (contentCap || chatCap) : chatCap;
     const fallbackCap: ResolvedCapability = { capability: "chat", provider: "fallback", model: null, apiKey: null, baseUrl: null, enabled: true, source: "default" };
-    const config = resolvedToAgentConfig(configRow, useCap || fallbackCap);
+    // The default test must exercise the same legacy chat provider used by
+    // inbound WhatsApp, not a separately resolved capability or fallback.
+    const config = !capability && configRow
+      ? toAgentConfig(configRow)
+      : resolvedToAgentConfig(configRow, useCap || fallbackCap);
 
     let organizationName = "this business";
     try {
