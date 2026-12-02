@@ -54,10 +54,8 @@ export class WhatsAppSendError extends Error {
 }
 
 function logModeSummary(kind: string, input: { phoneNumberId: string; to: string; sendMode?: 'log' | 'live' }): void {
-  if ((input.sendMode ?? env.WHATSAPP_SEND_MODE) !== "log") return;
-  console.log(
-    `[whatsapp:log] kind=${kind} phone=${input.phoneNumberId} to=${input.to}`,
-  );
+  if (env.WHATSAPP_SEND_MODE !== "log" && input.sendMode !== "log") return;
+  console.log(`[whatsapp:log] kind=${kind}`);
 }
 
 async function postMessage(
@@ -66,7 +64,9 @@ async function postMessage(
   payload: Record<string, unknown>,
   mode: 'log' | 'live' = env.WHATSAPP_SEND_MODE,
 ): Promise<SendResult> {
-  if (mode === "log") {
+  // The environment is a hard kill switch: a stale per-workspace live setting
+  // must never turn a log-mode demo into a real provider call.
+  if (env.WHATSAPP_SEND_MODE === "log" || mode === "log") {
     return { providerMessageId: `log_${randomUUID()}`, mode: "log" };
   }
 
