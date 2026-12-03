@@ -45,6 +45,8 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
   const [error, setError] = useState("");
   const [assist, setAssist] = useState<Assist | null>(null);
   const [assistOpen, setAssistOpen] = useState(false);
+  const [assistForMessage, setAssistForMessage] = useState<string | null>(null);
+  const [showSystemEvents, setShowSystemEvents] = useState(false);
   const [rated, setRated] = useState(false);
   const [templateMode, setTemplateMode] = useState(false);
   const [templateId, setTemplateId] = useState("");
@@ -72,13 +74,18 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
   const orders = useWorkspaceQuery<{ orders: LinkedOrder[] }>(roleHasPermission(role, "inventory:read") ? `${base}/orders` : null, ordersRevision, 15000);
   const templates = useWorkspaceQuery<{ items: Template[] }>(canWrite && templateMode ? "/whatsapp/reply-templates" : null, revision);
   const thread = detail.data?.conversation;
+  const threadId = thread?.id;
   const ownership = confirmed ?? thread;
   const cursor = older ? older.cursor : thread?.nextCursor;
   const serverMessages = thread?.messages;
   const localOnly = localMessages.filter(message => !serverMessages?.some(server => server.id === message.id));
   const recent = [...localOnly, ...(serverMessages ?? [])];
-  const messages = [...recent, ...(older?.messages.filter(message => !recent.some(other => other.id === message.id)) ?? [])]
+  const allMessages = [...recent, ...(older?.messages.filter(message => !recent.some(other => other.id === message.id)) ?? [])]
     .reverse().filter(message => message.type === "note" || message.status !== "draft");
+  const systemEventCount = allMessages.filter(message => message.type === "note").length;
+  const messages = showSystemEvents ? allMessages : allMessages.filter(message => message.type !== "note");
+  const latestCustomerMessage = serverMessages?.find(message => message.direction === "inbound")?.id ?? "none";
+  const freshAssist = assistForMessage === latestCustomerMessage ? assist : null;
   const saved = currentAiDraft(serverMessages ?? []);
   const replyBlock = canWrite ? thread?.sending.replyBlocked : "You have read-only access to this conversation.";
   const deliveryReady = delivery.data?.sendMode === "log" || delivery.data?.sendMode === "live";
@@ -171,14 +178,23 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
     requestAnimationFrame(() => composer.current?.focus());
   }
 
-  function toggleAssist() {
-    if (assistOpen) { setAssistOpen(false); return; }
-    setAssistOpen(true);
-    if (!assist) void action("assist", async signal => {
+  function toggleAssist() { setAssistOpen(value => !value); }
+
+  useEffect(() => {
+    if (!assistOpen || !threadId || busy || assistForMessage === latestCustomerMessage) return;
+    setAssist(null);
+    setAssistForMessage(latestCustomerMessage);
+    void action("assist", async signal => {
       const data = await api<{ assist: Assist }>(`${base}/assist`, { signal });
       if (!signal.aborted) { setAssist(data.assist); setRated(false); }
     });
-  }
+  }, [assistOpen, threadId, base, latestCustomerMessage, assistForMessage, busy]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 6000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   function workflow(operation: "handoff" | "resume" | "close") {
     void action(operation, async signal => {
@@ -232,9 +248,10 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
           {canWrite && ownership?.status !== "closed" && <button type="button" className="ws-control" disabled={!!busy}
             onClick={() => workflow(ownership?.automationPaused ? "resume" : "handoff")}
             >{ownership?.automationPaused ? "Resume AI" : "Take over"}</button>}
-          {canWrite && ownership?.status !== "closed" && <button type="button" className="ws-control ws-close-thread" disabled={!!busy} onClick={() => workflow("close")}>Close conversation</button>}
+           {canWrite && ownership?.status !== "closed" && <button type="button" className="ws-control ws-close-thread" disabled={!!busy} onClick={() => workflow("close")}>Close conversation</button>}
+           {systemEventCount > 0 && <button className="ws-control ws-events-toggle" type="button" aria-expanded={showSystemEvents} onClick={() => setShowSystemEvents(value => !value)}>{showSystemEvents ? "Hide" : "Show"} {systemEventCount} system {systemEventCount === 1 ? "event" : "events"}</button>}
         </div>
-        <div className="ws-messages" ref={scroller} onScroll={event => {
+         <div className="ws-messages" ref={scroller} onScroll={event => {
           const target = event.currentTarget;
           nearBottom.current = target.scrollHeight - target.scrollTop - target.clientHeight < 100;
         }} aria-label="Message history" tabIndex={0}>
@@ -262,31 +279,34 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
           {delivery.error && <ErrorState error={`Delivery mode unavailable: ${delivery.error}`}/>}
           {!deliveryReady && !delivery.error && <p className="ws-loading" role="status">Checking delivery mode before enabling replies…</p>}
           {delivery.data?.sendMode === "log" && <p className="ws-delivery-notice" role="status"><strong>Test mode — no WhatsApp delivery.</strong> Replies are recorded in NEXUS only.</p>}
-          <div className="ws-compose-tools">
+           <div className="ws-compose-tools">
             <button type="button" className="ws-control ws-assist-toggle" aria-expanded={assistOpen} aria-controls="ai-assist" disabled={!!busy} onClick={toggleAssist}>
               <AppIcon name="learning"/>AI Assist
             </button>
             {canWrite && !thread.sending.templateBlocked && <button type="button" className="ws-control" disabled={!!busy} onClick={() => setTemplateMode(value => !value)}>
               {templateMode ? "Write reply" : "Templates"}
             </button>}
-          </div>
-          {assistOpen && <section id="ai-assist" className="ws-assist" aria-label="AI Assist">
+           </div>
+           {saved?.body && canWrite && !templateMode && <div className="ws-latest-draft"><div><strong>Draft for the latest customer message</strong><p>{saved.body}</p><small>Review and edit before sending. A draft is not a sent reply.</small></div><button type="button" className="ws-control" onClick={() => placeDraft(saved.body!)} disabled={!!busy}>Use draft</button></div>}
+           {assistOpen && <section id="ai-assist" className="ws-assist" aria-label="AI Assist">
             {busy === "assist" && <p role="status">Generating assistance…</p>}
-            {assist && <>
-              <dl><dt>Summary</dt><dd>{assist.summary}</dd><dt>Next action</dt><dd>{assist.nextBestAction}</dd></dl>
-              {canWrite && (assist.suggestedReplies ?? []).map((text, index) => <div className="ws-suggestion" key={index}>
-                <p>{text}</p><button className="ws-control" type="button" disabled={!!busy} onClick={() => placeDraft(text, { text, index, snapshotId: assist.snapshotId })}>Use draft</button>
-              </div>)}
-              {assist.snapshotId && canWrite && <div className="ws-rating"><span>{rated ? "Feedback saved" : "Was this helpful?"}</span>
-                {!rated && ["helpful", "not_helpful"].map(value => <button type="button" key={value} className="ws-control" disabled={!!busy} onClick={() => void action("rate", async signal => {
-                  await api("/learning/feedback", { method: "POST", signal, body: JSON.stringify({ conversationId: id, kind: "assist_rating", signal: value, assistSnapshotId: assist.snapshotId }) });
+              {!freshAssist && busy !== "assist" && !error && <p role="status">Preparing suggestions for the latest customer message…</p>}
+             {error && <button className="ws-control" type="button" onClick={() => { setError(""); setAssistForMessage(null); }}>Retry suggestions</button>}
+             {freshAssist && <>
+               <dl><dt>Summary</dt><dd>{freshAssist.summary}</dd><dt>Next action</dt><dd>{freshAssist.nextBestAction}</dd></dl>
+               {canWrite && (freshAssist.suggestedReplies ?? []).map((text, index) => <div className="ws-suggestion" key={index}>
+                 <p>{text}</p><button className="ws-control" type="button" disabled={!!busy} onClick={() => placeDraft(text, { text, index, snapshotId: freshAssist.snapshotId })}>Use draft</button>
+               </div>)}
+               {freshAssist.snapshotId && canWrite && <div className="ws-rating"><span>{rated ? "Feedback saved" : "Was this helpful?"}</span>
+                 {!rated && ["helpful", "not_helpful"].map(value => <button type="button" key={value} className="ws-control" disabled={!!busy} onClick={() => void action("rate", async signal => {
+                   await api("/learning/feedback", { method: "POST", signal, body: JSON.stringify({ conversationId: id, kind: "assist_rating", signal: value, assistSnapshotId: freshAssist.snapshotId }) });
                   if (!signal.aborted) setRated(true);
                 })}>{value === "helpful" ? "Yes" : "No"}</button>)}</div>}
             </>}
-            {saved?.body && canWrite && <button type="button" className="ws-control" disabled={!!busy} onClick={() => placeDraft(saved.body!)}>Use saved AI draft</button>}
           </section>}
           {error && <ErrorState error={error}/>}
-          <div className="sr-only" role="status">{busy ? `Working on ${busy}…` : notice}</div>
+           {notice && <div className="ws-action-toast" role="status"><span>{notice}</span><button className="ws-control" type="button" onClick={() => setNotice("")} aria-label="Dismiss notification">Dismiss</button></div>}
+           <div className="sr-only" role="status">{busy ? `Working on ${busy}…` : ""}</div>
           {replyBlock && <p id="reply-restriction" className="ws-restriction" role="status">
             <strong>Reply unavailable.</strong> {replyBlock}
             {replyBlock === "WhatsApp service window closed." && " Free-form replies require an inbound message within 24 hours."}

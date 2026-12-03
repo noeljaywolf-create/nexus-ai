@@ -1,5 +1,5 @@
 "use client";
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { api, formatDate, formatMoney } from "@/lib/api";
 import { formatAnalyticsDimension, formatAnalyticsMetric } from "@/lib/analytics-format";
@@ -168,6 +168,7 @@ interface Ga4Data {
   propertyId?: string;
   measurementId?: string;
   periodDays?: number;
+  detailLevel?: "summary" | "full";
   fetchedAt?: string;
   cached?: boolean;
   latestReportedDate?: string;
@@ -252,24 +253,35 @@ export default function AnalysisPage() {
   const [conversations, setConversations] = useState<ConversationsResponse>({ conversations: [], total: 0 });
   const [attention, setAttention] = useState<AttentionData | null>(null);
   const [metaAds, setMetaAds] = useState<MetaAdsData | null>(null);
+  const [ga4Data, setGa4Data] = useState<Ga4Data | null>(null);
+  const [searchData, setSearchData] = useState<SearchConsoleData | null>(null);
+  const [providerErrors, setProviderErrors] = useState<{ga4?: string; search?: string; meta?: string}>({});
+  const [providerRevision, setProviderRevision] = useState(0);
+  const [fullGa4Days, setFullGa4Days] = useState<number | null>(null);
+  const [ga4DetailLoading, setGa4DetailLoading] = useState(false);
+  const loadController = useRef<AbortController | null>(null);
   const [expandedCampaign, setExpandedCampaign] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
 
   const load = useCallback(async (d: number, refresh = false) => {
+    loadController.current?.abort();
+    const controller = new AbortController();
+    loadController.current = controller;
     setLoading(true); setErr(null);
+    setReport(null); setOverview(null); setAdPlans([]); setOrders({orders:[],total:0}); setConversations({conversations:[],total:0}); setAttention(null);
     try {
-      const [r, o, p, i, _a, ord, conv, att, meta] = await Promise.allSettled([
-        api<{ report?: OptimizationReport } | OptimizationReport>(`/optimization/report?days=${d}&refresh=${refresh}`),
-        api<{ overview?: CampaignOverview } | CampaignOverview>(`/campaigns/overview?days=${d}`),
-        api<{ plans?: AdPlan[] }>("/ads/plans"),
-        api<AdIntegrations>("/ads/integrations"),
-        api<{ accounts?: unknown[] }>("/ads/accounts"),
-        api<OrdersResponse>("/orders?limit=50"),
-        api<ConversationsResponse>("/conversations?limit=50"),
-        api<{ attention?: AttentionData } | AttentionData>("/operations/attention?limit=30"),
-        api<{ metaAds?: MetaAdsData } | MetaAdsData>(`/ads/meta/report?days=${d}`),
+      const opts = {signal:controller.signal};
+      const [r, o, p, i, ord, conv, att] = await Promise.allSettled([
+        api<{ report?: OptimizationReport } | OptimizationReport>(`/optimization/report?days=${d}&refresh=${refresh}&external=false`,opts),
+        api<{ overview?: CampaignOverview } | CampaignOverview>(`/campaigns/overview?days=${d}`,opts),
+        api<{ plans?: AdPlan[] }>("/ads/plans",opts),
+        api<AdIntegrations>("/ads/integrations",opts),
+        api<OrdersResponse>("/orders?limit=50",opts),
+        api<ConversationsResponse>("/conversations?limit=50",opts),
+        api<{ attention?: AttentionData } | AttentionData>("/operations/attention?limit=30",opts),
       ]);
+      if(controller.signal.aborted) return;
       if (r.status === "fulfilled") { const v = r.value; setReport(("report" in (v as object) ? (v as { report?: OptimizationReport }).report : v) as OptimizationReport | null); }
       if (o.status === "fulfilled") { const v = o.value; setOverview(("overview" in (v as object) ? (v as { overview?: CampaignOverview }).overview : v) as CampaignOverview | null); }
       if (p.status === "fulfilled") setAdPlans((p.value as { plans?: AdPlan[] })?.plans || []);
@@ -277,17 +289,34 @@ export default function AnalysisPage() {
       if (ord.status === "fulfilled") setOrders(ord.value);
       if (conv.status === "fulfilled") setConversations(conv.value);
       if (att.status === "fulfilled") { const v = att.value; setAttention(("attention" in (v as object) ? (v as { attention?: AttentionData }).attention : v) as AttentionData | null); }
-      if (meta.status === "fulfilled") { const v = meta.value; setMetaAds(("metaAds" in (v as object) ? (v as { metaAds?: MetaAdsData }).metaAds : v) as MetaAdsData | null); }
-      const failed = [r, o, p, i, _a, ord, conv, att, meta].filter((x) => x.status === "rejected").length;
+      const failed = [r, o, p, i, ord, conv, att].filter((x) => x.status === "rejected").length;
       if (failed) setErr(`Some data sources could not load (${failed}). Showing available data.`);
     } catch (e: unknown) {
       setErr(getErrorMessage(e));
     } finally {
-      setLoading(false);
+      if(!controller.signal.aborted) setLoading(false);
     }
   }, []);
 
-  useEffect(() => { void load(days); }, [days, load]);
+  useEffect(() => { void load(days); return () => loadController.current?.abort(); }, [days, load]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const full = fullGa4Days === days;
+    if (!full) setGa4Data(null);
+    setGa4DetailLoading(full); setSearchData(null); setMetaAds(null); setProviderErrors({});
+    const opts={signal:controller.signal};
+    void api<{ga4:Ga4Data}>(`/analytics/ga4?days=${days}&refresh=${providerRevision > 0}&detail=${full ? "full" : "summary"}`,opts)
+      .then(v=>{if(!controller.signal.aborted)setGa4Data(v.ga4);})
+      .catch(e=>{if(!controller.signal.aborted)setProviderErrors(old=>({...old,ga4:getErrorMessage(e)}));})
+      .finally(()=>{if(!controller.signal.aborted)setGa4DetailLoading(false);});
+    void api<{searchConsole:SearchConsoleData}>(`/analytics/search-console?days=${days}`,opts)
+      .then(v=>{if(!controller.signal.aborted)setSearchData(v.searchConsole);})
+      .catch(e=>{if(!controller.signal.aborted)setProviderErrors(old=>({...old,search:getErrorMessage(e)}));});
+    void api<{metaAds:MetaAdsData}>(`/ads/meta/report?days=${days}`,opts)
+      .then(v=>{if(!controller.signal.aborted)setMetaAds(v.metaAds);})
+      .catch(e=>{if(!controller.signal.aborted)setProviderErrors(old=>({...old,meta:getErrorMessage(e)}));});
+    return ()=>controller.abort();
+  },[days,providerRevision,fullGa4Days]);
 
   const campaigns = report?.campaigns || [];
   const ops = report?.operations || {};
@@ -353,13 +382,16 @@ export default function AnalysisPage() {
         actions={
           <div className="flex flex-wrap gap-2 items-center">
             <label className="text-sm text-slate-600" htmlFor="analysis-days">Period:</label>
-            <select id="analysis-days" className="input py-1.5 text-sm w-28" value={days} onChange={(e) => setDays(Number(e.target.value))}>
+             <select id="analysis-days" className="input py-1.5 text-sm w-28" value={days} onChange={(e) => {
+               setReport(null); setOverview(null); setGa4Data(null); setSearchData(null); setMetaAds(null);
+               setDays(Number(e.target.value));
+             }}>
               <option value={1}>Today</option>
               <option value={7}>7 days</option>
               <option value={30}>30 days</option>
               <option value={90}>90 days</option>
             </select>
-            <button className="btn-secondary" disabled={loading} onClick={() => void load(days, true)}>Refresh</button>
+             <button className="btn-secondary" disabled={loading} onClick={() => {void load(days, true);setProviderRevision(v=>v+1);}}>Refresh</button>
             <button className="btn-secondary" onClick={exportCsv} disabled={loading}>Export CSV</button>
             <Link href="/ads" className="btn-secondary">Ads</Link>
             <Link href="/ads/configuration" className="btn-secondary">Connect analytics &amp; ads</Link>
@@ -523,9 +555,11 @@ export default function AnalysisPage() {
         </section>
       </div>
 
-      <Ga4Section ga4={report?.ga4} days={days} />
-      <SearchConsoleSection sc={report?.searchConsole} days={days} />
-      <MetaAdsSection meta={metaAds} days={days} />
+       {providerErrors.ga4 && <Alert variant="warning" title="GA4 temporarily unavailable">{providerErrors.ga4} <button type="button" className="underline" onClick={()=>setProviderRevision(v=>v+1)}>Retry GA4</button></Alert>}
+       {ga4Data ? <Ga4Section ga4={ga4Data} days={days} loadingDetails={ga4DetailLoading} onDetails={()=>setFullGa4Days(days)} /> : !providerErrors.ga4 && <div className="card p-5"><LoadingState label="Loading Google Analytics separately…" /></div>}
+       {providerErrors.search ? <Alert variant="warning" title="Search Console unavailable">{providerErrors.search} <button type="button" className="underline" onClick={()=>setProviderRevision(v=>v+1)}>Retry</button></Alert> : searchData ? <SearchConsoleSection sc={searchData} days={days} /> : <div className="card p-5"><LoadingState label="Loading Search Console separately…" /></div>}
+       {providerErrors.meta && <Alert variant="warning">Meta Ads read report is temporarily unavailable: {providerErrors.meta}</Alert>}
+       <MetaAdsSection meta={metaAds} days={days} />
 
       <section className="card p-4 text-sm text-slate-600 bg-slate-50/60">
         <b>About this analysis (international):</b> Metrics shown are based on data captured in your NEXUS workspace (campaigns/leads/conversions, tracked events, conversations, and orders) and, when connected with read access, Google Analytics (GA4) report metrics for the connected property. AI containment and response times are indicative metrics derived from tracked messages (last 30 days). Attributed campaign values are event-based cents; order revenue is shown by order currency for multi-market clarity. Live Meta/Google Ads spend, clicks/impressions, and platform-side conversion sync require separate provider integrations. Actions affecting spend or publishing remain approval-gated by policy.
@@ -541,7 +575,7 @@ function ga4Fmt(v: unknown, type?: string) {
 }
 function Ga4Table({ report, max = 20 }: { report?: Ga4Report; max?: number }) {
   const [shown, setShown] = useState(max);
-  if (!report) return <div className="text-sm text-slate-500">No data available.</div>;
+  if (!report) return <div className="text-sm text-amber-900">This report could not be loaded. Other reports may still be available.</div>;
   const dims = (report.dimensionHeaders || []).map((h) => h.name);
   const mets = (report.metricHeaders || []).map((h) => h.name);
   const rows = (report.rows || []).slice(0, shown);
@@ -549,22 +583,22 @@ function Ga4Table({ report, max = 20 }: { report?: Ga4Report; max?: number }) {
   const columns = [...dims, ...mets];
   return (
     <div className="overflow-auto">
-      <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr>{columns.map((h) => <th key={h} className="p-2 whitespace-nowrap">{h}</th>)}</tr></thead>
+      <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-600 text-left"><tr>{columns.map((h) => <th key={h} className="p-2 whitespace-nowrap">{h.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, char => char.toUpperCase())}</th>)}</tr></thead>
         <tbody>{rows.map((r, i) => <tr key={i} className="border-t">{columns.map((h) => <td key={h} className="p-2 align-top break-all max-w-[260px]">{dims.includes(h) ? formatAnalyticsDimension(h, r[h]) : ga4Fmt(r[h], h === "engagementRate" ? "percent" : undefined)}</td>)}</tr>)}</tbody></table>
       {(report.rows || []).length > rows.length && <button type="button" className="btn-secondary text-xs mt-2" onClick={() => setShown((n) => n + max)}>Show more rows</button>}
       {(report.rowCount ?? 0) > rows.length && <div className="text-xs text-slate-500 mt-1">Showing {rows.length} of {report.rowCount} rows.</div>}
     </div>
   );
 }
-function Ga4Section({ ga4, days }: { ga4?: Ga4Data; days: number }) {
+function Ga4Section({ ga4, days, loadingDetails, onDetails }: { ga4?: Ga4Data; days: number; loadingDetails: boolean; onDetails: () => void }) {
   if (!ga4) return null;
-  if (!ga4.connected || ga4.reports == null || (ga4.errors?.length && !ga4.reports?.overview)) {
+  if (!ga4.connected || !ga4.reportingAvailable || !ga4.reports?.overview) {
     return (
       <section className="card p-5 space-y-3 border-amber-200 bg-amber-50/40">
-        <div className="flex items-center justify-between gap-3 flex-wrap"><h2 className="text-lg font-semibold">Google Analytics (GA4) metrics</h2><Link href="/ads/configuration" className="btn-primary text-sm">Connect GA4 read access</Link></div>
+        <div className="flex items-center justify-between gap-3 flex-wrap"><h2 className="text-lg font-semibold">Google Analytics (GA4)</h2><Link href="/ads/configuration" className="btn-secondary text-sm">{ga4.connected ? "Manage GA4 connection" : "Connect GA4"}</Link></div>
         <p className="text-sm text-slate-700">{ga4.message || "Google Analytics data is not available."}</p>
         <p className="text-sm font-medium text-amber-900">{ga4.connected
-          ? "GA4 is configured, but reports could not be retrieved. Check provider connectivity or reconnect if access expired. No GA4 metrics are shown as live data."
+           ? "GA4 is configured, but reports could not be retrieved. Retry first; reconnect only if Google confirms access has expired. No metrics are shown as live data."
           : "Connect GA4 with read access to display real reports. No GA4 metrics are shown as live data."}</p>
         {Array.isArray(ga4.errors) && ga4.errors.length > 0 && <details className="rounded-lg border border-rose-200 bg-white p-3 text-sm text-rose-800">
           <summary className="cursor-pointer font-medium">View {ga4.errors.length} report {ga4.errors.length === 1 ? "error" : "errors"}</summary>
@@ -573,13 +607,14 @@ function Ga4Section({ ga4, days }: { ga4?: Ga4Data; days: number }) {
       </section>
     );
   }
+  if (!ga4.reports.overview.rows?.length) return <section className="card p-5"><h2 className="text-lg font-semibold">Google Analytics (GA4)</h2><p className="mt-2 text-sm text-slate-600">Google returned no overview rows for this period. No totals are available to display.</p></section>;
   const ov = ga4.reports?.overview?.rows?.[0] || {};
   const prev = ga4.reports?.overviewPrevious?.rows?.[0] || {};
   const cards: Array<[string, unknown, unknown, string?]> = [
-    ["Total users", ov.totalUsers, prev.totalUsers], ["New users", ov.newUsers, prev.newUsers], ["Active users", ov.activeUsers, prev.activeUsers], ["Sessions", ov.sessions, prev.sessions],
-    ["Engaged sessions", ov.engagedSessions, prev.engagedSessions], ["Engagement rate", ov.engagementRate, prev.engagementRate, "percent"], ["Avg session duration (s)", ov.averageSessionDuration, prev.averageSessionDuration],
+    ["Sessions", ov.sessions, prev.sessions], ["Active users", ov.activeUsers, prev.activeUsers], ["Engagement rate", ov.engagementRate, prev.engagementRate, "percent"], ["Conversions (GA4 events)", ov.conversions, prev.conversions],
+    ["Total users", ov.totalUsers, prev.totalUsers], ["New users", ov.newUsers, prev.newUsers], ["Engaged sessions", ov.engagedSessions, prev.engagedSessions], ["Avg session duration (s)", ov.averageSessionDuration, prev.averageSessionDuration],
     ["Page/screen views", ov.screenPageViews, prev.screenPageViews], ["Views per session", ov.screenPageViewsPerSession, prev.screenPageViewsPerSession], ["Event count", ov.eventCount, prev.eventCount],
-    ["Conversions", ov.conversions, prev.conversions], ["Total revenue", ov.totalRevenue, prev.totalRevenue],
+    ["Total revenue", ov.totalRevenue, prev.totalRevenue],
   ];
   const tables: Array<[string, string]> = [
     ["Daily trend", "daily"], ["Traffic channels", "channels"], ["Traffic sources / medium", "sources"],
@@ -591,6 +626,10 @@ function Ga4Section({ ga4, days }: { ga4?: Ga4Data; days: number }) {
   const googleTrafficRows = Array.isArray(ga4.reports?.googleTrafficSummary?.rows) ? ga4.reports.googleTrafficSummary.rows : [];
   const googleTrafficReport: Ga4Report | undefined = googleTrafficRows.length ? { dimensionHeaders: [{ name: "sessionSource" }, { name: "sessionMedium" }], metricHeaders: [{ name: "totalUsers" }, { name: "sessions" }, { name: "conversions" }, { name: "totalRevenue" }], rows: googleTrafficRows, rowCount: googleTrafficRows.length } : undefined;
   const reportsForRender: Record<string, Ga4Report | undefined> = { ...(ga4.reports || {}), googleTrafficSummaryReport: googleTrafficReport };
+  const daily = ga4.reports?.daily?.rows ?? [];
+  const channels = (ga4.reports?.channels?.rows ?? []).slice(0, 6);
+  const peak = Math.max(1, ...daily.map(row => ga4Num(row.sessions)));
+  const maxChannel = Math.max(1, ...channels.map(row => ga4Num(row.sessions)));
   return (
     <section className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
@@ -603,19 +642,29 @@ function Ga4Section({ ga4, days }: { ga4?: Ga4Data; days: number }) {
         <Link href="/ads/configuration" className="btn-secondary text-sm">Manage GA4 connection</Link>
       </div>
       {Array.isArray(ga4.errors) && ga4.errors.length > 0 && <Alert variant="warning">Some GA4 reports could not load: {ga4.errors.join(" | ")}</Alert>}
-      <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-        {cards.map(([label, val, prevVal, type]) => {
-          const cur = ga4Num(val), p = ga4Num(prevVal);
-          const delta = p ? Math.round(((cur - p) / p) * 1000) / 10 : null;
-          return <div key={label} className="card p-4"><div className="text-sm text-slate-600">{label}</div><div className="text-xl font-semibold mt-1">{ga4Fmt(val, type)}</div>{delta != null && <div className={`text-xs mt-1 ${delta >= 0 ? "text-emerald-700" : "text-rose-700"}`}>{delta >= 0 ? "▲" : "▼"} {Math.abs(delta)}% vs previous period</div>}</div>;
-        })}
+      <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3">
+        {cards.slice(0, 4).map(([label, val, prevVal, type]) => {
+           const cur = ga4Num(val), p = ga4Num(prevVal);
+           const delta = p ? Math.round(((cur - p) / p) * 1000) / 10 : null;
+           return <div key={label} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="text-xs font-semibold uppercase tracking-wide text-slate-600">{label}</div><div className="mt-3 text-3xl font-semibold tracking-tight text-slate-950">{ga4Fmt(val, type)}</div>{delta != null && <div className="mt-2 text-xs text-slate-600">{delta >= 0 ? "+" : ""}{delta}% vs previous period</div>}</div>;
+         })}
       </div>
-      {ga4.reports?.googleTrafficSummary?.note && <div className="text-xs text-slate-500">{ga4.reports.googleTrafficSummary.note}</div>}
-      {tables.map(([title, key]) => (
-        <section key={key} className="card p-5 space-y-3">
-          <h3 className="font-semibold">{title}</h3>
-          <Ga4Table report={reportsForRender?.[key]} max={key === "daily" ? 31 : 25} />
+      <div className="grid gap-4 lg:grid-cols-[1.35fr_1fr]">
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm" aria-label="Daily sessions"><h3 className="font-semibold">Sessions over time</h3><p className="mt-1 text-xs text-slate-600">Daily processed GA4 sessions · property time zone</p>
+          {ga4.reports?.daily ? daily.length ? <div className="mt-5 flex h-36 items-end gap-1 border-b border-slate-200" role="img" aria-label={`${daily.length} days of GA4 sessions; details available in the daily report below`}>{daily.map((row,i)=><div key={String(row.date ?? i)} className="min-w-0 flex-1 rounded-t bg-teal-600" title={`${formatAnalyticsDimension("date",row.date)}: ${ga4Fmt(row.sessions)} sessions`} style={{height:`${Math.max(3,ga4Num(row.sessions)/peak*100)}%`}}/>)}</div> : <p className="mt-6 text-sm text-slate-600">No daily rows in this period.</p> : <p className="mt-6 text-sm text-amber-900">Daily report unavailable; totals above may still be valid.</p>}
         </section>
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm" aria-label="Top traffic channels"><h3 className="font-semibold">Traffic channels</h3><p className="mt-1 text-xs text-slate-600">Sessions by channel · top six</p>
+          {ga4.reports?.channels ? channels.length ? <ol className="mt-5 space-y-3">{channels.map((row,i)=><li key={`${row.sessionDefaultChannelGroup}-${i}`}><div className="flex justify-between gap-2 text-sm"><span className="truncate">{String(row.sessionDefaultChannelGroup ?? "Unassigned")}</span><strong>{ga4Fmt(row.sessions)}</strong></div><div className="mt-1 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-teal-600" style={{width:`${Math.max(2,ga4Num(row.sessions)/maxChannel*100)}%`}}/></div></li>)}</ol> : <p className="mt-6 text-sm text-slate-600">No channel rows in this period.</p> : <p className="mt-6 text-sm text-amber-900">Channel report unavailable.</p>}
+        </section>
+      </div>
+      <details className="rounded-2xl border border-slate-200 bg-white p-5"><summary className="cursor-pointer font-semibold">More GA4 metrics</summary><div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{cards.slice(4).map(([label,val])=><div key={label} className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-slate-600">{label}</div><strong className="mt-1 block text-xl">{ga4Fmt(val,label === "Engagement rate" ? "percent" : undefined)}</strong></div>)}</div></details>
+      {ga4.reports?.googleTrafficSummary?.note && <div className="text-xs text-slate-500">{ga4.reports.googleTrafficSummary.note}</div>}
+      <div className="flex flex-wrap items-center justify-between gap-3"><h3 className="text-lg font-semibold">Explore report details</h3>{ga4.detailLevel !== "full" && <button type="button" className="btn-secondary" disabled={loadingDetails} onClick={onDetails}>{loadingDetails ? "Loading detailed reports…" : "Load detailed reports"}</button>}</div>
+      {(ga4.detailLevel === "full" ? tables : tables.filter(([,key])=>key === "daily" || key === "channels")).map(([title, key]) => (
+        <details key={key} className="rounded-2xl border border-slate-200 bg-white p-5">
+          <summary className="cursor-pointer font-semibold">{title}{!reportsForRender?.[key] ? " · unavailable" : ""}</summary><div className="mt-4">
+          <Ga4Table report={reportsForRender?.[key]} max={key === "daily" ? 31 : 25} />
+          </div></details>
       ))}
       {ga4.available && (
         <section className="card p-5 space-y-3">

@@ -1,4 +1,4 @@
-type DraftMessage = {id: string; sender: string; status: string; body?: string | null; createdAt: string};
+type DraftMessage = {id: string; sender: string; status: string; body?: string | null; createdAt: string; direction?: string; type?: string};
 
 /** Messages are returned newest first. Never auto-load a draft for an older turn. */
 export function currentAiDraft<T extends DraftMessage>(messages: T[]): T | null {
@@ -6,5 +6,8 @@ export function currentAiDraft<T extends DraftMessage>(messages: T[]): T | null 
   if (!draft) return null;
   const draftedAt = new Date(draft.createdAt).getTime();
   if (!Number.isFinite(draftedAt)) return null;
-  return messages.some(m => m.id !== draft.id && m.status !== 'draft' && new Date(m.createdAt).getTime() > draftedAt) ? null : draft;
+  // Internal workflow notes are not customer turns and should not hide a valid draft.
+  return messages.some(m => m.id !== draft.id && m.type !== 'note' && m.status !== 'draft'
+    && (m.direction === 'inbound' || m.direction === 'outbound')
+    && new Date(m.createdAt).getTime() > draftedAt) ? null : draft;
 }

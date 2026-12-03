@@ -14,6 +14,7 @@ assert.equal(formatAnalyticsMetric(undefined), '—');
 const originalConnect = pool.connect;
 const originalFetch = globalThis.fetch;
 const requests: any[] = [];
+let failDaily = false;
 const org = '00000000-0000-4000-8000-000000000123';
 const row = { revision: 1, config: { propertyId: '123', measurementId: 'G-TEST', mappings: [] }, secrets_encrypted: encryptSecret(JSON.stringify({ accessToken: 'mock-only' })) };
 (pool as any).connect = async () => ({ query: async (sql: string) => ({ rows: sql.includes('SELECT * FROM marketing_integrations') ? [row] : [] }), release() {} });
@@ -21,6 +22,7 @@ globalThis.fetch = async (input, init) => {
   assert.equal(new URL(String(input)).origin, 'https://analyticsdata.googleapis.com');
   if (String(input).endsWith('/metadata')) return Response.json({ metrics: [], dimensions: [] });
   const body = JSON.parse(String(init?.body)); requests.push(body);
+  if (failDaily && body.dimensions?.some((d: any) => d.name === 'date')) return Response.json({ error: { status: 'RESOURCE_EXHAUSTED' } }, { status: 429 });
   return Response.json({ dimensionHeaders: body.dimensions || [], metricHeaders: body.metrics,
     rows: [{ dimensionValues: (body.dimensions || []).map((d: any) => ({ value: d.name === 'date' ? '20261125' : 'Home page' })), metricValues: body.metrics.map(() => ({ value: '2' })) }], rowCount: 1 });
 };
@@ -38,7 +40,24 @@ try {
   await getGa4DashboardReport(org, null, 7);
   assert.deepEqual(requests[0].dateRanges, [{ startDate: '6daysAgo', endDate: 'today' }]);
   assert.ok(requests.every(r => r.metrics.length <= 10));
-  console.log('PASS: GA4 text/date formatting, exact periods, cache bypass, metric limits (mocked)');
+  requests.length = 0;
+  const summary = await getGa4DashboardReport(org, null, 30, false, 'summary');
+  assert.equal(summary.detailLevel, 'summary');
+  assert.equal(summary.reportingAvailable, true);
+  assert.ok(summary.reports.daily && summary.reports.channels);
+  assert.equal(summary.reports.pages, undefined);
+  assert.ok(!requests.some(r => r.dimensions?.some((d: any) => d.name === 'pagePath')));
+  const summaryCount = requests.length;
+  assert.equal((await getGa4DashboardReport(org, null, 30, false, 'summary')).cached, true);
+  assert.equal(requests.length, summaryCount);
+  failDaily = true;
+  const partial = await getGa4DashboardReport(org, null, 90, false, 'summary');
+  assert.equal(partial.reportingAvailable, true);
+  assert.equal(partial.reports.daily, null);
+  assert.ok(partial.errors.some((error: string) => error.includes('daily:')));
+  failDaily = false;
+  assert.ok((await getGa4DashboardReport(org, null, 30, false, 'full')).reports.pages);
+  console.log('PASS: GA4 summary/full, partial failure, periods, cache, metric limits (mocked)');
 } finally {
   pool.connect = originalConnect; globalThis.fetch = originalFetch;
   invalidateGa4ReportCache(org); await pool.end();

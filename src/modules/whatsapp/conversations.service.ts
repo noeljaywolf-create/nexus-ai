@@ -660,7 +660,8 @@ export async function getConversationAssist(
     const messages = await client.query(
       `SELECT direction, sender, type, body, created_at
        FROM messages
-       WHERE conversation_id = $1 AND body IS NOT NULL AND status != 'cancelled'
+        WHERE conversation_id = $1 AND body IS NOT NULL AND direction IN ('inbound','outbound')
+          AND type <> 'note' AND status NOT IN ('draft','cancelled')
        ORDER BY created_at DESC, id DESC
        LIMIT 40`,
       [conversationId],

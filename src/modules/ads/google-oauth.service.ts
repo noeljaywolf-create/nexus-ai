@@ -161,7 +161,9 @@ export async function getGoogleAccessTokenFromSecrets(config: Record<string, any
     if (!res.ok) {
       const err = body?.error || "";
       if (err === "invalid_grant") throw new Error("Google access expired or was revoked. Reconnect Google access to continue.");
-      throw new Error("Could not refresh Google access. Please reconnect Google access and try again.");
+       if (err === "invalid_client") throw new Error("Google OAuth app credentials were rejected. Ask the platform operator to review the app configuration.");
+       if (res.status === 429 || res.status >= 500) throw new Error("Google token service is temporarily unavailable. Retry shortly; reconnection is not required yet.");
+       throw new Error("Could not refresh Google access. Check the connection or OAuth app settings before reconnecting.");
     }
     if (typeof body?.access_token !== "string" || !body.access_token) throw new Error("Google access could not be refreshed. Reconnect Google access and try again.");
     return body.access_token;

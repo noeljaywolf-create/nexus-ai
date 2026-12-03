@@ -22,11 +22,18 @@ export function invalidateGa4ReportCache(organizationId: string) { for (const k 
 
 async function ga4Fetch(url: string, init: RequestInit): Promise<any> {
   let response: Response;
-  try { response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(15000) }); }
-  catch { throw new Error("Could not reach Google Analytics. Check your internet connection and try again."); }
+   try { response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(15000) }); }
+   catch { throw new Error("Google reporting is temporarily unreachable or timed out. Retry shortly; reconnecting is not required for a network failure."); }
   let body: any;
   try { body = await response.json(); } catch { throw new Error("Google Analytics returned an unreadable response."); }
   if (!response.ok) {
+    if (url.endsWith('/token')) {
+      if (body?.error === 'invalid_grant') throw new Error('Google refresh access was rejected (invalid_grant). Reconnect Google access to continue.');
+      if (body?.error === 'invalid_client') throw new Error('Google OAuth app credentials were rejected. Ask the platform operator to check the app configuration.');
+      throw new Error(response.status === 429 || response.status >= 500
+        ? 'Google token service is temporarily unavailable. Retry shortly; no reconnection is needed yet.'
+        : 'Google access could not be refreshed. Review the OAuth app and connection settings.');
+    }
     const code = body?.error?.status || body?.error?.code;
     const msg = body?.error?.message || "";
     if (response.status === 401 || code === "UNAUTHENTICATED") throw new Error("Google Analytics access expired or is not valid. Reconnect read access to keep GA4 data showing in the dashboard.");
@@ -104,7 +111,7 @@ function isGoogleSource(value: string) {
   return s.includes("google") || s.includes("youtube") || s.includes("gmail") || s.includes("adwords") || s === "cpc" || s.includes("paid search");
 }
 
-export async function getGa4DashboardReport(organizationId: string, userId: string | null, days = 30, refresh = false) {
+export async function getGa4DashboardReport(organizationId: string, userId: string | null, days = 30, refresh = false, detail: 'summary' | 'full' = 'full') {
   const normalizedDays = Math.max(1, Math.min(365, Math.floor(days)));
   const row = await withTenantTransaction(organizationId, userId, async (c) => (await c.query("SELECT * FROM marketing_integrations WHERE organization_id=$1 AND provider='ga4'", [organizationId])).rows[0]);
   if (!row) return { connected: false, required: true, reportingAvailable: false, message: "Google Analytics is not connected. Connect it and grant read access to show GA4 data in the dashboard (required).", reports: {}, available: null, errors: [] as string[], capabilities: { googleConnectAvailable: true, readAccess: false } };
@@ -114,7 +121,7 @@ export async function getGa4DashboardReport(organizationId: string, userId: stri
   let secrets: Record<string, string> = {};
   try { secrets = JSON.parse(decryptSecret(row.secrets_encrypted)); } catch { secrets = {}; }
   const propertyId = String(config.propertyId);
-  const cacheKey = `ga4:report:${organizationId}:${propertyId}:${row.revision}:${normalizedDays}:${new Date().toISOString().slice(0, 10)}`;
+  const cacheKey = `ga4:report:${organizationId}:${propertyId}:${row.revision}:${normalizedDays}:${detail}:${new Date().toISOString().slice(0, 10)}`;
   const cached = refresh ? null : cacheGet<any>(cacheKey);
   if (cached) return { ...cached, cached: true, cache: { hit: true, ttlSeconds: Math.round(REPORT_TTL_MS / 1000) } };
 
@@ -128,23 +135,26 @@ export async function getGa4DashboardReport(organizationId: string, userId: stri
   const reports: Record<string, any> = {};
   let available: any = null;
 
-  try {
+  const metadataJob = (async () => { try {
     const metaKey = `ga4:meta:${organizationId}:${propertyId}`;
     available = cacheGet<any>(metaKey);
-    if (!available) {
+    if (!available && detail === 'full') {
       available = await ga4Fetch(`https://analyticsdata.googleapis.com/v1beta/properties/${propertyId}/metadata`, { headers: { authorization: `Bearer ${accessToken}` } });
       cacheSet(metaKey, available, META_TTL_MS);
     }
-  } catch (e) { errors.push(`metadata: ${e instanceof Error ? e.message : "Could not load available metrics/dimensions"}`); }
+  } catch (e) { errors.push(`metadata: ${e instanceof Error ? e.message : "Could not load available metrics/dimensions"}`); } })();
 
   const overviewMetrics = ["totalUsers", "newUsers", "activeUsers", "sessions", "engagedSessions", "engagementRate", "averageSessionDuration", "screenPageViews", "screenPageViewsPerSession", "eventCount", "conversions", "totalRevenue"];
-  const jobs = [
+  const coreJobs = [
     safeReport(accessToken, propertyId, "overview", { dateRanges: [dateRange], metrics: overviewMetrics.map((name) => ({ name })) }, reports, errors),
     safeReport(accessToken, propertyId, "overviewPrevious", { dateRanges: [prevRange], metrics: overviewMetrics.map((name) => ({ name })) }, reports, errors),
     safeReport(accessToken, propertyId, "daily", { dateRanges: [dateRange], dimensions: [{ name: "date" }], metrics: [{ name: "totalUsers" }, { name: "sessions" }, { name: "engagedSessions" }, { name: "screenPageViews" }, { name: "eventCount" }, { name: "conversions" }], orderBys: [{ dimension: { dimensionName: "date" } }] }, reports, errors),
+    safeReport(accessToken, propertyId, "channels", { dateRanges: [dateRange], dimensions: [{ name: "sessionDefaultChannelGroup" }], metrics: [{ name: "totalUsers" }, { name: "sessions" }, { name: "engagedSessions" }, { name: "conversions" }, { name: "totalRevenue" }], orderBys: [{ metric: { metricName: "sessions" }, desc: true }], limit: 30 }, reports, errors),
+  ];
+  await Promise.all(coreJobs);
+  const detailJobs = detail === 'full' ? [
     safeReport(accessToken, propertyId, "events", { dateRanges: [dateRange], dimensions: [{ name: "eventName" }], metrics: [{ name: "eventCount" }, { name: "totalUsers" }, { name: "conversions" }, { name: "totalRevenue" }], orderBys: [{ metric: { metricName: "eventCount" }, desc: true }], limit: 50 }, reports, errors),
     safeReport(accessToken, propertyId, "pages", { dateRanges: [dateRange], dimensions: [{ name: "pagePath" }, { name: "pageTitle" }], metrics: [{ name: "screenPageViews" }, { name: "totalUsers" }, { name: "engagedSessions" }, { name: "conversions" }], orderBys: [{ metric: { metricName: "screenPageViews" }, desc: true }], limit: 50 }, reports, errors),
-    safeReport(accessToken, propertyId, "channels", { dateRanges: [dateRange], dimensions: [{ name: "sessionDefaultChannelGroup" }], metrics: [{ name: "totalUsers" }, { name: "sessions" }, { name: "engagedSessions" }, { name: "conversions" }, { name: "totalRevenue" }], orderBys: [{ metric: { metricName: "sessions" }, desc: true }], limit: 30 }, reports, errors),
     safeReport(accessToken, propertyId, "sources", { dateRanges: [dateRange], dimensions: [{ name: "sessionSource" }, { name: "sessionMedium" }], metrics: [{ name: "totalUsers" }, { name: "sessions" }, { name: "conversions" }, { name: "totalRevenue" }], orderBys: [{ metric: { metricName: "sessions" }, desc: true }], limit: 50 }, reports, errors),
     safeReport(accessToken, propertyId, "countries", { dateRanges: [dateRange], dimensions: [{ name: "country" }], metrics: [{ name: "totalUsers" }, { name: "sessions" }, { name: "engagedSessions" }, { name: "conversions" }], orderBys: [{ metric: { metricName: "totalUsers" }, desc: true }], limit: 30 }, reports, errors),
     safeReport(accessToken, propertyId, "devices", { dateRanges: [dateRange], dimensions: [{ name: "deviceCategory" }], metrics: [{ name: "totalUsers" }, { name: "sessions" }, { name: "engagedSessions" }, { name: "conversions" }], orderBys: [{ metric: { metricName: "totalUsers" }, desc: true }], limit: 20 }, reports, errors),
@@ -154,14 +164,15 @@ export async function getGa4DashboardReport(organizationId: string, userId: stri
     safeReport(accessToken, propertyId, "campaigns", { dateRanges: [dateRange], dimensions: [{ name: "sessionCampaignName" }, { name: "sessionSourceMedium" }], metrics: [{ name: "totalUsers" }, { name: "sessions" }, { name: "engagedSessions" }, { name: "conversions" }, { name: "totalRevenue" }], orderBys: [{ metric: { metricName: "sessions" }, desc: true }], limit: 50 }, reports, errors),
     safeReport(accessToken, propertyId, "googleAdsCampaigns", { dateRanges: [dateRange], dimensions: [{ name: "sessionGoogleAdsCampaignName" }, { name: "sessionSourceMedium" }], metrics: [{ name: "totalUsers" }, { name: "sessions" }, { name: "conversions" }, { name: "totalRevenue" }], orderBys: [{ metric: { metricName: "sessions" }, desc: true }], limit: 50 }, reports, errors),
     safeReport(accessToken, propertyId, "landingPageSourceMedium", { dateRanges: [dateRange], dimensions: [{ name: "landingPagePlusQueryString" }, { name: "sessionSource" }, { name: "sessionMedium" }], metrics: [{ name: "sessions" }, { name: "totalUsers" }, { name: "engagedSessions" }, { name: "conversions" }], orderBys: [{ metric: { metricName: "sessions" }, desc: true }], limit: 50 }, reports, errors),
-  ];
-  await Promise.all(jobs);
+  ] : [];
+  await Promise.all(detailJobs);
+  await metadataJob;
 
   const sourceRows = reports.sources?.rows ?? [];
-  const googleTrafficSummary = {
+  const googleTrafficSummary = detail === 'full' ? {
     rows: sourceRows.filter((r: any) => isGoogleSource(r.sessionSource) || isGoogleSource(r.sessionMedium)),
     note: "Filtered from GA4 source/medium report for rows that look like Google traffic. Use channels/sources for full context.",
-  };
+  } : null;
 
   const availableMetrics = (available?.metrics ?? []).map((m: any) => ({ apiName: m.apiName, uiName: m.uiName, description: m.description, category: m.category, type: m.type }));
   const availableDimensions = (available?.dimensions ?? []).map((d: any) => ({ apiName: d.apiName, uiName: d.uiName, description: d.description, category: d.category }));
@@ -174,12 +185,13 @@ export async function getGa4DashboardReport(organizationId: string, userId: stri
     measurementId: config.measurementId,
     propertyDisplayName: config.propertyDisplayName ?? null,
     periodDays: normalizedDays,
+    detailLevel: detail,
     dateRange,
     latestReportedDate: reports.daily?.rows?.at(-1)?.date ?? null,
     fetchedAt: new Date().toISOString(),
     cached: false,
     cache: { hit: false, ttlSeconds: Math.round(REPORT_TTL_MS / 1000) },
-    reports: { ...reports, googleTrafficSummary },
+    reports: { ...reports, ...(googleTrafficSummary ? { googleTrafficSummary } : {}) },
     available: available ? { metrics: availableMetrics, dimensions: availableDimensions, metricCount: availableMetrics.length, dimensionCount: availableDimensions.length } : null,
     errors,
     capabilities: {

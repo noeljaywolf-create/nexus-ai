@@ -4,7 +4,7 @@ import { getSearchConsoleReport } from "../ads/search-console.service.js";
 import { getMetaAdsReport } from "../ads/meta-insights.service.js";
 import { metaAdvisory } from "./meta-advice.js";
 
-export async function getOptimizationReport(organizationId: string, userId: string | null, days = 30, refresh = false) {
+export async function getOptimizationReport(organizationId: string, userId: string | null, days = 30, refresh = false, includeExternal = true) {
   const report = await withTenantTransaction(organizationId, userId, async (client) => {
     const campaigns = await client.query(`SELECT c.id, c.name, c.status,
         (SELECT count(*)::int FROM campaign_leads l WHERE l.campaign_id=c.id) AS leads,
@@ -121,11 +121,6 @@ export async function getOptimizationReport(organizationId: string, userId: stri
     if (openCount >= 15) recommendations.push({ type: "ops", priority: "medium", message: `${openCount} open/pending conversations in queue.`, why: "Volume may outpace response capacity.", impact: "Medium: slower replies can reduce conversion.", suggestedActions: ["Triage by intent/urgency, use AI assist drafts, and prioritize hot leads/handoffs"] });
     if (pendingApprovals > 0) recommendations.push({ type: "approvals", priority: "medium", message: `${pendingApprovals} important action(s) waiting for approval.`, why: "Governed actions (publish/broadcast/ads/spend) pause until reviewed.", impact: "Medium: delays execution of planned work.", suggestedActions: ["Review approval queue, inspect why/impact/preview, then approve & execute or reject with guidance"] });
 
-    let ga4: any = null;
-    try { ga4 = await getGa4DashboardReport(organizationId, userId, days, refresh); } catch { ga4 = { connected: false, required: true, reportingAvailable: false, message: "Could not load Google Analytics data right now.", reports: {}, available: null, errors: ["Could not load Google Analytics data"] }; }
-    let searchConsole: any = null;
-    try { searchConsole = await getSearchConsoleReport(organizationId, userId, days); } catch { searchConsole = { connected: false, required: false, reportingAvailable: false, message: "Could not load Search Console data right now.", reports: {}, errors: ["Could not load Search Console data"] }; }
-
     return {
       generatedAt: new Date().toISOString(),
       summary: {
@@ -164,8 +159,6 @@ export async function getOptimizationReport(organizationId: string, userId: stri
         },
       },
       ordersByCurrency: ordersByCurrency.rows.map((r: any) => ({ currency: r.currency || "USD", total: Number(r.total), paidCents: Number(r.paid_cents) })),
-      ga4,
-      searchConsole,
       recommendations,
       notes: [
         "Internal campaign advice uses NEXUS tracking events; Meta Ads account advice is shown separately when a live read-only report is available. These sources must not be added together as unique conversions.",
@@ -177,7 +170,15 @@ export async function getOptimizationReport(organizationId: string, userId: stri
       ],
     };
   });
-  let metaAds: Awaited<ReturnType<typeof getMetaAdsReport>> | null = null;
-  try { metaAds = await getMetaAdsReport(organizationId, userId, days); } catch { /* Provider unavailable; internal advice remains available. */ }
-  return { ...report, metaAds, recommendations: [...report.recommendations, ...(metaAds ? metaAdvisory(metaAds) : [])] };
+  if (!includeExternal) return { ...report, ga4: null, searchConsole: null, metaAds: null };
+  // Provider HTTP must never hold a tenant DB transaction open. Fetch independently.
+  const [ga4Result, searchResult, metaResult] = await Promise.allSettled([
+    getGa4DashboardReport(organizationId, userId, days, refresh),
+    getSearchConsoleReport(organizationId, userId, days),
+    getMetaAdsReport(organizationId, userId, days),
+  ]);
+  const ga4 = ga4Result.status === 'fulfilled' ? ga4Result.value : { connected: undefined, required: true, reportingAvailable: false, message: 'Google Analytics status could not be verified. Retry; a new connection is not automatically required.', reports: {}, errors: ['Google Analytics request failed'] };
+  const searchConsole = searchResult.status === 'fulfilled' ? searchResult.value : { connected: undefined, required: false, reportingAvailable: false, message: 'Search Console status could not be verified. Retry; a new connection is not automatically required.', reports: {}, errors: ['Search Console request failed'] };
+  const metaAds = metaResult.status === 'fulfilled' ? metaResult.value : null;
+  return { ...report, ga4, searchConsole, metaAds, recommendations: [...report.recommendations, ...(metaAds ? metaAdvisory(metaAds) : [])] };
 }

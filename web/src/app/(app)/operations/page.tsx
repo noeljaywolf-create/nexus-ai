@@ -43,9 +43,10 @@ export default function OperationsPage() {
         <button type="button" disabled={loading} onClick={() => setRefresh(value => value + 1)} className="btn-primary cursor-pointer disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-teal-600">{loading ? "Refreshing…" : "Refresh evidence"}</button></div>
     </header>
 
-    <Alert variant="warning" title="Uncertain is not failed">
-      An unknown send may already have reached the customer. Reconcile delivery before considering another send. Human handoffs stay under human control; there are no resend or resume shortcuts here.
-    </Alert>
+    <details className="rounded-xl border border-amber-200 bg-amber-50/50 px-4 py-3 text-sm text-slate-700">
+      <summary className="font-medium text-amber-900">Delivery safety guidance</summary>
+      <p className="mt-2">An unknown send may already have reached the customer. Reconcile delivery before considering another send. Human handoffs stay under human control; there are no resend or resume shortcuts here.</p>
+    </details>
 
     <section aria-label="Filter exceptions" className="card flex flex-col gap-4 p-4 sm:flex-row sm:flex-wrap sm:items-end">
       <label className="flex min-w-0 flex-1 flex-col gap-1 text-sm font-medium sm:min-w-48">What needs attention
@@ -77,6 +78,7 @@ export default function OperationsPage() {
               <div className="mt-2 flex flex-wrap gap-2">{item.signals.map(value => <span key={value} className="rounded-full border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700">{signalNames[value]}</span>)}</div></div>
             <span className={`rounded-full px-3 py-1 text-xs font-semibold ${item.priority === "high" ? "bg-rose-100 text-rose-900" : item.priority === "medium" ? "bg-amber-100 text-amber-950" : "bg-slate-100 text-slate-800"}`}>{item.priority} priority</span>
           </div>
+          {item.signals.includes("delivery_unknown") && <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">Delivery uncertain: this message may already have reached the customer. Inspect provider evidence before considering another send.</p>}
           <h3 className="mt-4 text-sm font-semibold">Why this surfaced</h3><p className="mt-1 text-sm leading-relaxed text-slate-700">{item.reason}</p>
           {item.sla.ageMinutes !== null && <p className="mt-2 text-sm text-slate-600">At least {item.sla.ageMinutes} minutes since the latest customer message · reply target {item.sla.state === "overdue" ? "exceeded" : item.sla.state === "due_soon" ? "due soon" : "not yet due"}</p>}
           <div className="mt-4 rounded-lg border border-teal-100 bg-teal-50 p-3"><h3 className="text-sm font-semibold text-teal-950">Safe next step</h3><p className="mt-1 text-sm text-teal-950">{item.suggestedAction}</p></div>
