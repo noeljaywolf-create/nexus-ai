@@ -4,7 +4,14 @@
 
 NEXUS brings customer messages, AI assistance, human handoffs, inventory, orders, campaigns, and connected analytics into one multi-tenant application. Its core principle is simple: automate routine work without losing control of customer data or external actions.
 
-> **Project status:** active development. Core CRM and WhatsApp workflows are implemented; live delivery requires eligible provider accounts and deployment configuration. GA4, Search Console, and Meta Ads have read-only connectors. Several other integrations remain explicit scaffolds—not production-complete connectors.
+> **Project status:** active development, **not a production-ready autonomous chatbot**. Core CRM and WhatsApp workflows are implemented; live delivery requires eligible provider accounts, explicit workspace controls, and deployment configuration. GA4, Search Console, and Meta Ads have read-only connectors. Several other integrations remain explicit scaffolds—not production-complete connectors.
+
+### What is real, and what is not
+
+- The Shared Inbox, tenant-scoped conversations, assignments, order links, and guarded WhatsApp processing are application workflows. Their existence does **not** prove an AI provider can reply accurately or within the inbound deadline.
+- The **retailer story** at `/inbox?demo=retailer` is an explicitly fictional, browser-session fixture inside the Inbox. It does not create a tenant, send WhatsApp messages, reserve stock, save an order, or transmit analytics. Its backup screenshots in [`demo-artifacts/`](demo-artifacts/README.md) were captured with a local mock-auth test proxy, not a real customer account. Do not present this story or its screenshots as a live sale.
+- **Current local AI finding (2026-12-03):** workspace `12345` has Ollama `qwen2.5:3b` selected and auto-reply **off**. An application dry-run exceeded the provider's 30-second timeout; inbound processing has a 12-second AI deadline. A direct Ollama probe took about 37 seconds and falsely asserted stock status when stock was unknown. The previously saved OpenAI key returned HTTP 401. None of these results qualifies as a reliable live chatbot. A smaller model was being provisioned, but no successful app-level dry-run or activation was established here.
+- Incoming stock, price, reservation, delivery, and refund enquiries require human review even if an LLM returns valid JSON. That guard is not a substitute for verified inventory grounding, latency testing, and repeatable factual evaluation. **Do not enable live auto-reply merely because a model is installed.**
 
 ## The problem
 
@@ -139,7 +146,7 @@ The role setup script uses a **development placeholder password**. Change it loc
 npm run migrate
 ```
 
-Migrations are versioned through `0034_email_change` and recorded in `schema_migrations`. Do not point migrations at a different database or grant schema-changing permissions to the runtime role.
+Migrations are versioned through `0046_meta_publishing_controls` and recorded in `schema_migrations`. Do not point migrations at a different database or grant schema-changing permissions to the runtime role.
 
 ### 3. Start both services
 
