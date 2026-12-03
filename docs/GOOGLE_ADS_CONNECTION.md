@@ -1,0 +1,9 @@
+# Google Ads connection (read-only account onboarding)
+
+NEXUS owns the hard configuration. The platform operator supplies `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, a registered redirect URI, and an approved `GOOGLE_ADS_DEVELOPER_TOKEN` **on the server**. Users never need to paste the developer token or an account ID. A platform developer token may require Google Ads API Basic/Standard access, consent-screen configuration and an eligible Google Ads manager account; these cannot be manufactured by a UI button. If absent, the UI reports the exact blocker.
+
+In **Ads → Connect analytics & ad accounts → Google Ads**, the user clicks Connect with Google (the separate `adwords` OAuth scope), then selects an advertiser from server-side read-only discovery. Directly accessible accounts and immediate manager-account advertiser clients are listed, bounded to 30 direct accounts and 100 children per manager. Selection is revalidated server-side against the connected identity and a revision check. The API never guesses an account ID or silently changes the connected tenant. Check connection uses the platform developer token and existing read-only Google Ads query. Token refresh credentials are encrypted per workspace.
+
+The OAuth grant allows Ads API operations, but **NEXUS has no Google Ads publishing executor or activation endpoint**. Selection, read access, a draft, or approval cannot create a campaign or spend money. Search, Display and Performance Max have different specs, policy needs and provider workflows; a future publishing implementation needs separately approved scope, finite budget, PAUSED checkpoints, provider IDs and reconciliation, then a separate activation/spend approval. Do not present connection as ad publication or enable a fake launch button.
+
+No live Google Ads API call or campaign creation was performed during code rollout. Platform credentials were not requested in chat.

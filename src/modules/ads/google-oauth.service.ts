@@ -5,7 +5,7 @@ import { encryptSecret, decryptSecret } from "../../utils/crypto.js";
 import { badRequest } from "../../errors.js";
 import { recordAudit } from "../audit/audit.service.js";
 
-export type GoogleOAuthProvider = "ga4" | "search_console";
+export type GoogleOAuthProvider = "ga4" | "search_console" | "google_ads";
 type OAuthState = { orgId: string; userId: string; provider: GoogleOAuthProvider; purpose: "connect"; nonce: string; exp: number; returnTo?: string };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -49,13 +49,13 @@ export function verifyOAuthState(raw: string): OAuthState {
   if (a.length !== b.length || !timingSafeEqual(a, b)) throw badRequest("Invalid or expired Google connection request. Please try again.");
   let state: OAuthState;
   try { state = JSON.parse(fromB64url(body)); } catch { throw badRequest("Invalid or expired Google connection request. Please try again."); }
-  if (!state?.orgId || !state?.userId || !["ga4", "search_console"].includes(state.provider) || state.purpose !== "connect") throw badRequest("Invalid Google connection request. Please try again.");
+  if (!state?.orgId || !state?.userId || !["ga4", "search_console", "google_ads"].includes(state.provider) || state.purpose !== "connect") throw badRequest("Invalid Google connection request. Please try again.");
   if (!state.exp || Date.now() > state.exp) throw badRequest("Google connection request expired. Please try again.");
   return state;
 }
 
 export function scopeForGoogleProvider(provider: GoogleOAuthProvider) {
-  return provider === "search_console"
+  return provider === "google_ads" ? "https://www.googleapis.com/auth/adwords" : provider === "search_console"
     ? "https://www.googleapis.com/auth/webmasters.readonly"
     : "https://www.googleapis.com/auth/analytics.readonly";
 }
@@ -104,6 +104,8 @@ async function exchangeCode(code: string, redirectUri: string) {
 export async function completeGoogleConnect(input: { code: string; state: string; redirectUri: string }) {
   const state = verifyOAuthState(input.state);
   const tokens = await exchangeCode(input.code, input.redirectUri);
+  if (state.provider === 'google_ads' && !tokens.scope?.split(/\s+/).includes(scopeForGoogleProvider(state.provider)))
+    throw badRequest('Google did not grant the requested access. No connection was saved. Reconnect and review consent.');
   const refreshToken = tokens.refresh_token;
   if (!refreshToken) {
     // Can happen if user previously consented without prompt=consent honored in some cases; ask to retry.
@@ -120,7 +122,7 @@ export async function completeGoogleConnect(input: { code: string; state: string
     const existingConfig = old?.config && typeof old.config === "object" ? old.config : {};
     const config = { mappings: [], ...existingConfig };
     const { rows } = await client.query(`INSERT INTO marketing_integrations (organization_id,provider,config,secrets_encrypted) VALUES ($1,$2,$3,$4)
-      ON CONFLICT (organization_id,provider) DO UPDATE SET secrets_encrypted=$4, revision=marketing_integrations.revision+1,
+      ON CONFLICT (organization_id,provider) DO UPDATE SET config=EXCLUDED.config,secrets_encrypted=$4, revision=marketing_integrations.revision+1,
       verified_at=NULL,last_checked_at=NULL,verification=NULL,updated_at=now() RETURNING *`, [state.orgId, state.provider, JSON.stringify(config), encryptSecret(JSON.stringify(secrets))]);
     await recordAudit({ organizationId: state.orgId, actorUserId: state.userId, action: "marketing.google_connected", resourceType: "marketing_integration", metadata: { provider: state.provider, revision: rows[0].revision, via: "oauth", scope: tokens.scope ?? scopeForGoogleProvider(state.provider) } }, client);
   });

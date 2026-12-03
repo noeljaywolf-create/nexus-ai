@@ -69,10 +69,13 @@ export async function verifyMarketingAccess(provider:MarketingProvider, config:R
       check('Property and measurement ID match',found,pageToken && !found ? 'Could not confirm the measurement ID for this property. Double-check the property number and measurement ID (G-...).' : 'The measurement ID must belong to a website data stream in this property. Double-check the numbers and that the account has access.');
       checks[checks.length-1]!.detail='Property access confirmed and the measurement ID matches a website stream. Website tracking installation, consent, and actual event delivery were not checked.';
     } else if (provider === 'google_ads') {
-      check('Read-only access details',Boolean(config.clientId && secrets.clientSecret && secrets.refreshToken && secrets.developerToken),'Automatic check needs one-time connection details from a technical helper (Google sign-in and Ads API access). You can save your account numbers without this and add it later.');
-      const auth=await providerJson('https://oauth2.googleapis.com/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:config.clientId,client_secret:secrets.clientSecret!,refresh_token:secrets.refreshToken!,grant_type:'refresh_token'})});
+      const clientId=config.clientId || env.GOOGLE_OAUTH_CLIENT_ID;
+      const clientSecret=secrets.clientSecret || env.GOOGLE_OAUTH_CLIENT_SECRET;
+      const developerToken=process.env.GOOGLE_ADS_DEVELOPER_TOKEN || secrets.developerToken;
+      check('Platform and account access',Boolean(clientId && clientSecret && secrets.refreshToken && developerToken),'Connect with Google and select an advertiser account. The NEXUS operator must configure its Google Ads developer token; do not ask the user to enter one.');
+      const auth=await providerJson('https://oauth2.googleapis.com/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:clientId!,client_secret:clientSecret!,refresh_token:secrets.refreshToken!,grant_type:'refresh_token'})});
       check('Sign-in connection',typeof auth.access_token==='string' && !!auth.access_token,'Google did not confirm the saved sign-in details. A technical helper may need to refresh them.');
-      const headers:Record<string,string>={authorization:`Bearer ${auth.access_token}`,'developer-token':secrets.developerToken!,'content-type':'application/json'};
+      const headers:Record<string,string>={authorization:`Bearer ${auth.access_token}`,'developer-token':developerToken!,'content-type':'application/json'};
       if(config.loginCustomerId) headers['login-customer-id']=config.loginCustomerId;
       const query=await providerJson(`https://googleads.googleapis.com/${config.apiVersion}/customers/${config.customerId}/googleAds:search`,{method:'POST',headers,body:JSON.stringify({query:'SELECT customer.id, customer.manager, customer.conversion_tracking_setting.google_ads_conversion_customer FROM customer WHERE customer.manager = FALSE LIMIT 1'})});
       const customer=query.results?.[0]?.customer;

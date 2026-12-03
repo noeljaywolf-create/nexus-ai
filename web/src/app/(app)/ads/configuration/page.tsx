@@ -24,7 +24,9 @@ type Integration = {
   capabilities?: Record<string, unknown>;
 };
 
-type AdsConfigResponse = { integrations?: Integration[]; googleConnectAvailable?: boolean; metaConnectAvailable?: boolean };
+type AdsConfigResponse = { integrations?: Integration[]; googleConnectAvailable?: boolean; googleAdsPlatformReady?: boolean; metaConnectAvailable?: boolean };
+type GoogleAdAccount = {customerId:string;name:string;currency:string|null;loginCustomerId:string|null};
+type GoogleAdAccountsResponse = {accounts:GoogleAdAccount[];truncated:boolean;note:string};
 type WaHealthResponse = { accounts?: { verified?: number; active?: number }; notes?: string[] };
 type ChannelAccount = { channel?: string };
 type ChannelAccountsResponse = { accounts?: ChannelAccount[]; items?: ChannelAccount[] };
@@ -42,7 +44,7 @@ type PreviewResponse = { valid: boolean; message: string; issues?: PreviewIssue[
 
 const providerMeta: Record<Provider, { title: string; short: string; outcome: string; icon: string; optional?: boolean; advanced?: boolean }> = {
   ga4: { title: "Website analytics (Google Analytics)", short: "Google Analytics", outcome: "See website visits, traffic sources, and which pages or campaigns bring results. Read access is required for GA4 dashboard metrics.", icon: "GA" },
-  google_ads: { title: "Google Ads", short: "Google Ads", outcome: "Connect your Google ad account for setup and safe checks. Live ad reporting is not enabled yet.", icon: "G" },
+  google_ads: { title: "Google Ads", short: "Google Ads", outcome: "Sign in with Google, then choose your advertiser account. NEXUS handles the developer setup; connecting never creates an ad or authorizes spend.", icon: "G" },
   meta_ads: { title: "Meta (Facebook & Instagram) Ads", short: "Meta Ads", outcome: "Connect your Meta ad account to see read-only performance reporting in NEXUS. Ad publishing, budget changes, and conversion uploads are not enabled.", icon: "M" },
   search_console: { title: "Google Search (Search Console)", short: "Search Console", outcome: "Optional: see search queries, clicks, impressions, CTR, and position for your site.", icon: "SC", optional: true },
   bigquery: { title: "BigQuery (Advanced / enterprise)", short: "BigQuery", outcome: "Advanced scaffold for raw warehouse analysis. Not enabled for normal users and no live querying in this build.", icon: "BQ", advanced: true },
@@ -73,6 +75,7 @@ function MarketingConfigurationContent() {
   const [records, setRecords] = useState<Integration[]>([]);
   const [selected, setSelected] = useState<Provider | null>(null);
   const [googleConnectAvailable, setGoogleConnectAvailable] = useState<boolean | null>(null);
+  const [googleAdsPlatformReady,setGoogleAdsPlatformReady]=useState<boolean|null>(null);
   const [metaConnectAvailable, setMetaConnectAvailable] = useState<boolean | null>(null);
   const [waHealth, setWaHealth] = useState<WaHealthResponse | null>(null);
   const [channelAccounts, setChannelAccounts] = useState<ChannelAccount[]>([]);
@@ -113,6 +116,7 @@ function MarketingConfigurationContent() {
       if (r.status === "fulfilled") {
         setRecords(r.value.integrations ?? []);
         setGoogleConnectAvailable(!!r.value.googleConnectAvailable);
+        setGoogleAdsPlatformReady(!!r.value.googleAdsPlatformReady);
         setMetaConnectAvailable(!!r.value.metaConnectAvailable);
       } else {
         const reason = r.reason as { name?: string; message?: string } | null;
@@ -142,6 +146,7 @@ function MarketingConfigurationContent() {
       setWaHealth(null);
       setChannelAccounts([]);
       setGoogleConnectAvailable(null);
+      setGoogleAdsPlatformReady(null);
       setMetaConnectAvailable(null);
     }
   }, [orgId]);
@@ -155,8 +160,8 @@ function MarketingConfigurationContent() {
     const reason = searchParams.get("reason");
     if (provider && ["ga4", "google_ads", "meta_ads", "search_console", "bigquery"].includes(provider)) setSelected(provider);
     if (google === "connected") {
-      const label = provider === "search_console" ? "Search Console" : "Google Analytics";
-      setNotice(`Google account connected. Read access for ${label} was saved. ${provider === "search_console" ? "Pick your site if needed, then run \"Check read access\"." : "Pick/save your property details if needed, then run \"Check read access\"."}`);
+       const label = provider === "search_console" ? "Search Console" : provider === "google_ads" ? "Google Ads" : "Google Analytics";
+       setNotice(`Google account connected. Access for ${label} was saved. ${provider === "google_ads" ? "Choose an ad account below. No ad was created and no spend was authorized." : provider === "search_console" ? "Pick your site if needed, then run \"Check read access\"." : "Pick/save your property details if needed, then run \"Check read access\"."}`);
       setError("");
     }
     if (google === "error") { setError(reason || "Google sign-in could not be completed. Please try again."); setNotice(""); }
@@ -251,6 +256,7 @@ function MarketingConfigurationContent() {
           provider={selected}
           record={current}
           googleConnectAvailable={googleConnectAvailable}
+          googleAdsPlatformReady={googleAdsPlatformReady}
           metaConnectAvailable={metaConnectAvailable}
           onBack={() => { setSelected(null); void load(); }}
           onSaved={(r) => setRecords((old) => {
@@ -315,7 +321,7 @@ function MetaHub({ metaAds, metaConnectAvailable, waHealth, channelAccounts, onC
   );
 }
 
-function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectAvailable, onBack, onSaved }: { provider: Provider; record?: Integration; googleConnectAvailable: boolean | null; metaConnectAvailable: boolean | null; onBack: () => void; onSaved: (r: Integration) => void }) {
+function ProviderWizard({ provider, record, googleConnectAvailable, googleAdsPlatformReady, metaConnectAvailable, onBack, onSaved }: { provider: Provider; record?: Integration; googleConnectAvailable: boolean | null; googleAdsPlatformReady:boolean|null; metaConnectAvailable: boolean | null; onBack: () => void; onSaved: (r: Integration) => void }) {
   const meta = providerMeta[provider];
   const status = record?.status ?? "not_configured";
   const sm = statusMeta[status];
@@ -352,6 +358,7 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
   const [ga4Props, setGa4Props] = useState<Ga4PropertiesResponse | null>(null);
   const [scSites, setScSites] = useState<ScSitesResponse | null>(null);
   const [metaAccounts, setMetaAccounts] = useState<MetaAccountsResponse | null>(null);
+  const [googleAdAccounts,setGoogleAdAccounts]=useState<GoogleAdAccountsResponse|null>(null);
 
   const markDirty = () => { setDirty(true); setPreview(null); setMsg(""); };
   const setCfg = (k: string, v: string) => { setConfig((c) => ({ ...c, [k]: v })); markDirty(); };
@@ -386,7 +393,7 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
     finally { setBusy(""); }
   };
 
-  const connectGoogle = async (p: "ga4" | "search_console" = "ga4") => {
+  const connectGoogle = async (p: "ga4" | "search_console" | "google_ads" = "ga4") => {
     setBusy("connect"); setError(""); setMsg("");
     try {
       const r = await api<OAuthStartResponse>(`/ads/oauth/google/start?provider=${p}&returnTo=${encodeURIComponent("/ads/configuration")}`);
@@ -395,6 +402,23 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(""); }
   };
+
+  const loadGoogleAdsAccounts=useCallback(async()=>{
+    setBusy('googleAdAccounts');setError('');
+    try {const r=await api<GoogleAdAccountsResponse>('/ads/google/ads/accounts',{signal:AbortSignal.timeout(90000)});setGoogleAdAccounts(r);if(!r.accounts.length)setMsg('No advertiser accounts found for this Google login. Check account access or ask your manager-account administrator.');}
+    catch(e){setError(errorMessage(e));}finally{setBusy('');}
+  },[]);
+  const selectGoogleAdsAccount=async(account:GoogleAdAccount)=>{
+    setBusy('selectGoogleAds');setError('');setMsg('');
+    try {
+      const r=await api<{message:string}>('/ads/google/ads/select',{method:'POST',body:JSON.stringify({customerId:account.customerId,loginCustomerId:account.loginCustomerId})});
+      const cfg=await api<AdsConfigResponse>('/ads/configuration');const rec=cfg.integrations?.find(i=>i.provider==='google_ads');
+      if(rec)onSaved(rec);setConfig(c=>({...c,customerId:account.customerId,...(account.loginCustomerId?{loginCustomerId:account.loginCustomerId}:{})}));setDirty(false);
+      setMsg(`${r.message} Run Check connection for a fresh read-only confirmation.`);
+    }catch(e){setError(errorMessage(e));}finally{setBusy('');}
+  };
+
+  useEffect(()=>{if(provider==='google_ads' && googleAdsPlatformReady && record?.hasSecrets?.refreshToken)void loadGoogleAdsAccounts();},[provider,googleAdsPlatformReady,record?.hasSecrets?.refreshToken,loadGoogleAdsAccounts]);
 
   const connectMeta = async () => {
     setBusy("connectMeta"); setError(""); setMsg("");
@@ -503,7 +527,7 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
     // Discover sites after Google sign-in without requiring manual URL entry.
   }, [provider, record?.hasSecrets?.refreshToken, record?.hasSecrets?.accessToken, loadScSites]);
 
-  const hasReadAccess = (provider === "ga4" || provider === "search_console" || provider === "meta_ads") && (record?.hasSecrets?.refreshToken || record?.hasSecrets?.accessToken);
+  const hasReadAccess = (provider === "ga4" || provider === "search_console" || provider === "meta_ads" || provider === 'google_ads') && (record?.hasSecrets?.refreshToken || record?.hasSecrets?.accessToken);
   const helperNeededHint = provider === "ga4"
     ? (googleConnectAvailable
       ? "To show Google Analytics data in the NEXUS dashboard, read access is required. Connect with Google once (recommended) or add read access details with a technical helper."
@@ -513,7 +537,7 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
       ? "Search Console is optional. Connect with Google to read search query performance, or add read access details with a technical helper."
       : "Search Console is optional. One-click Google Connect is not set up on this server yet; a technical helper can add read access details below.")
     : provider === "google_ads"
-    ? "Automatic checking needs one-time technical setup (connection details from your Google Ads/MCC admin). You can still save your account details now. Live Google Ads reporting is not enabled in this build."
+    ? "NEXUS handles the developer token and OAuth application at the platform level. Sign in with Google and choose your advertiser account; no API tokens or account-number copy/paste needed. Google Ads campaign publishing is not enabled yet."
     : provider === "meta_ads"
     ? (metaConnectAvailable
       ? "Connect with Meta for read-only ad reporting (recommended). If you can't use Connect with Meta, a technical helper can add a read-only access token below."
@@ -544,7 +568,12 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
       <section className="card p-5 space-y-4">
         <StepHeader n={1} title={provider === "bigquery" ? "Advanced warehouse details (optional scaffold)" : "Add your account details"} subtitle={provider === "bigquery" ? "BigQuery is for advanced/enterprise raw-data analysis. It is not enabled for live querying in this build." : provider === "meta_ads" ? "Add your Meta ad account details — or connect with Meta for read-only reporting." : "Just the basics — or connect and pick from a list where available."} />
         {provider === "ga4" && <Ga4Fields config={config} setCfg={setCfg} busy={!!busy} />}
-        {provider === "google_ads" && <GoogleAdsFields config={config} setCfg={setCfg} busy={!!busy} />}
+        {provider === "google_ads" && <div className="space-y-3">
+          <p className="text-sm text-slate-700">{config.customerId?`Selected advertiser: ${config.customerId}${config.loginCustomerId?` (via manager ${config.loginCustomerId})`:''}`:'Connect with Google, then pick an advertiser from accounts you can access.'}</p>
+          {googleAdAccounts?.truncated && <Alert variant="warning">{googleAdAccounts.note}</Alert>}
+          {googleAdAccounts?.accounts.map(a=><div key={`${a.loginCustomerId||'direct'}:${a.customerId}`} className="rounded-lg border bg-white p-3 flex flex-wrap gap-3 justify-between items-center"><div><div className="font-medium">{a.name}</div><div className="text-xs text-slate-600">{a.customerId}{a.currency?` · ${a.currency}`:''}{a.loginCustomerId?` · via manager ${a.loginCustomerId}`:''}</div></div><button className="btn-secondary text-xs" type="button" disabled={!!busy||dirty} onClick={()=>selectGoogleAdsAccount(a)}>{config.customerId===a.customerId?'Select again':'Use this account'}</button></div>)}
+          <details><summary className="cursor-pointer text-sm text-slate-600">Advanced account numbers (platform admin)</summary><div className="pt-3"><GoogleAdsFields config={config} setCfg={setCfg} busy={!!busy} /></div></details>
+        </div>}
         {provider === "meta_ads" && <div className="space-y-3">
           {!hasReadAccess ? <p className="text-sm text-slate-600">Connect with Meta below, then choose an ad account from your list.</p> : <>
             <p className="text-sm text-slate-600">Choose the ad account whose performance you want to see. NEXUS will check read access automatically.</p>
@@ -629,6 +658,18 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
           </div>
         )}
 
+        {provider === 'google_ads' && <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-4 space-y-3">
+          <p className="font-medium text-teal-900">Connect Google Ads in two clicks</p>
+          <p className="text-sm text-slate-700">1. Sign in and grant Google Ads access. 2. Choose a discovered advertiser account. NEXUS holds the platform developer token; you never need to paste one. Account access is read-only here, not ad publishing.</p>
+          <div className="flex flex-wrap gap-2">
+            <button className="btn-primary" type="button" disabled={!!busy || !googleConnectAvailable || !googleAdsPlatformReady} onClick={()=>connectGoogle('google_ads')}>{busy==='connect'?'Opening Google…':hasReadAccess?'Reconnect Google Ads':'Connect with Google'}</button>
+            {hasReadAccess && <button className="btn-secondary" type="button" disabled={!!busy||!googleAdsPlatformReady} onClick={loadGoogleAdsAccounts}>{busy==='googleAdAccounts'?'Checking…':'Refresh accounts'}</button>}
+          </div>
+          {!googleConnectAvailable && <Alert variant="warning">Platform setup required: the operator must configure the Google OAuth app. This is not a user credential.</Alert>}
+          {!googleAdsPlatformReady && <Alert variant="warning">Platform setup required: the operator must obtain and configure a Google Ads API developer token. No Google Ads connection or publishing can be claimed until it is available.</Alert>}
+          {googleAdAccounts?.accounts.length===0 && <Alert variant="warning">No accessible advertiser accounts returned. Try a Google login with access to an enabled Ads account or its manager account.</Alert>}
+        </div>}
+
         {provider === "meta_ads" && (
           <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4 space-y-3">
             <p className="font-medium text-blue-900">{hasReadAccess ? "Meta read access connected" : "Connect Meta for read-only ad reporting"}</p>
@@ -653,18 +694,18 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
           </div>
         )}
 
-        {provider !== "ga4" && provider !== "search_console" && provider !== "bigquery" && provider !== "meta_ads" && (
+        {provider !== "ga4" && provider !== "search_console" && provider !== "bigquery" && provider !== "meta_ads" && provider !== 'google_ads' && (
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700 space-y-2"><p>{helperNeededHint}</p></div>
         )}
 
-        {provider !== "bigquery" && (
+        {provider !== "bigquery" && provider !== 'google_ads' && (
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700 space-y-2">
             <button type="button" className="text-teal-700 underline font-medium" onClick={() => setShowHelper((v) => !v)}>
               {showHelper ? "Hide technical helper setup" : (provider === "ga4" || provider === "search_console") ? "Advanced: manual read access details (technical helper)" : "I have a technical helper / connection details"}
             </button>
           </div>
         )}
-        {showHelper && provider !== "bigquery" && <HelperSection provider={provider} config={config} setCfg={setCfg} secrets={secrets} setSec={setSec} clearSecrets={clearSecrets} toggleClear={toggleClear} hasSecrets={record?.hasSecrets || {}} busy={!!busy} googleConnectAvailable={googleConnectAvailable} />}
+        {showHelper && provider !== "bigquery" && provider !== 'google_ads' && <HelperSection provider={provider} config={config} setCfg={setCfg} secrets={secrets} setSec={setSec} clearSecrets={clearSecrets} toggleClear={toggleClear} hasSecrets={record?.hasSecrets || {}} busy={!!busy} googleConnectAvailable={googleConnectAvailable} />}
         {!dirty && record?.verification && <VerificationResult verification={record.verification} friendly={friendlyVerifyMessage(provider, record.verification.message, record)} />}
       </section>
 
@@ -677,8 +718,8 @@ function ProviderWizard({ provider, record, googleConnectAvailable, metaConnectA
       )}
 
       <div className="flex flex-wrap gap-3 items-center">
-        <button className="btn-primary" onClick={save} disabled={!!busy}>{busy === "save" ? "Saving…" : "Save details"}</button>
-        <button className="btn-secondary" onClick={verify} disabled={!!busy || dirty || !record?.revision || (provider === "meta_ads" && !record?.config?.adAccountId) || (provider === "search_console" && !record?.config?.siteUrl)}>{busy === "verify" ? "Checking…" : provider === "ga4" || provider === "search_console" || provider === "meta_ads" ? "Check read access" : provider === "bigquery" ? "Check scaffold" : "Check connection"}</button>
+         <button className="btn-primary" onClick={save} disabled={!!busy || (provider==='google_ads' && !config.customerId)}>{busy === "save" ? "Saving…" : "Save details"}</button>
+         <button className="btn-secondary" onClick={verify} disabled={!!busy || dirty || !record?.revision || (provider === "meta_ads" && !record?.config?.adAccountId) || (provider === "search_console" && !record?.config?.siteUrl) || (provider==='google_ads' && !record?.config?.customerId)}>{busy === "verify" ? "Checking…" : provider === "ga4" || provider === "search_console" || provider === "meta_ads" || provider==='google_ads' ? "Check read access" : provider === "bigquery" ? "Check scaffold" : "Check connection"}</button>
         {dirty && <span className="text-sm text-amber-800">Save your changes before checking.</span>}
       </div>
 

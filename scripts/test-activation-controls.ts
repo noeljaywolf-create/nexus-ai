@@ -32,6 +32,16 @@ try {
   const status=await app.inject({method:'GET',url:'/api/v1/ads/meta/publishing-controls',headers});
   assert.equal(status.statusCode,200,status.body);
   assert.equal(status.json().workspaceEnabled,false);
+  const priorGoogleToken=process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
+  try {
+    delete process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
+    const google=await app.inject({method:'GET',url:'/api/v1/ads/google/ads/accounts',headers});
+    assert.equal(google.statusCode,400,'Missing platform Google Ads token must not start discovery');
+    assert.match(google.body,/users should not enter one/);
+  } finally {
+    if(priorGoogleToken===undefined)delete process.env.GOOGLE_ADS_DEVELOPER_TOKEN;
+    else process.env.GOOGLE_ADS_DEVELOPER_TOKEN=priorGoogleToken;
+  }
   console.log('PASS activation buttons fail closed and expose actionable API errors (no provider calls)');
 } finally {
   if(orgId && userId){

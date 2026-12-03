@@ -6,6 +6,7 @@ import { adActionSchema, createAdAccountSchema, createAdPlanSchema } from "./ads
 import { createAdAccount, createAdPlan, getAdInsights, getAdsIntegrationStatus, listAdAccounts, listAdPlans, performAdAction, previewMetaAdPlan, syncAdsData } from "./ads.service.js";
 import { metaAdSpecSchema } from "./meta-publisher.js";
 import { getMetaPublishingControls, listMetaPublications, requestPausedMetaPublication, setMetaPublishingControls } from "./meta-publication.service.js";
+import { discoverGoogleAdAccounts, googleAdsPlatformReady, selectGoogleAdAccount } from './google-ads-discovery.service.js';
 import { forbidden } from '../../errors.js';
 import { marketingProvider, marketingSaveSchema, conversionPreviewSchema } from './marketing.schemas.js';
 import { listMarketingConfigurations, saveMarketingConfiguration, verifyMarketingConfiguration, previewMarketingConversion } from './marketing.service.js';
@@ -24,8 +25,8 @@ export async function adsRoutes(app: FastifyInstance): Promise<void> {
     const q = z.object({ code: z.string().optional(), state: z.string().optional(), error: z.string().optional() }).parse(request.query ?? {});
     const frontend = (env.APP_PUBLIC_URL || 'http://localhost:3001').replace(/\/$/, '');
     const to = (path: string) => reply.redirect(`${frontend}${path}`);
-    let provider: "ga4" | "search_console" = "ga4";
-    try { if (q.state) { const parsed = JSON.parse(Buffer.from(String(q.state).split(".")[0] || "", "base64url").toString("utf8")); if (parsed?.provider === "search_console") provider = "search_console"; } } catch {}
+     let provider: "ga4" | "search_console" | "google_ads" = "ga4";
+     try { if (q.state) { const parsed = JSON.parse(Buffer.from(String(q.state).split(".")[0] || "", "base64url").toString("utf8")); if (parsed?.provider === "search_console" || parsed?.provider === "google_ads") provider = parsed.provider; } } catch {}
     if (q.error) return to(`/ads/configuration?provider=${provider}&google=error&reason=${encodeURIComponent('Google sign-in was cancelled or not completed.')}`);
     if (!q.code || !q.state) return to(`/ads/configuration?provider=${provider}&google=error&reason=${encodeURIComponent('Google sign-in could not be completed. Please try again.')}`);
     try {
@@ -35,9 +36,11 @@ export async function adsRoutes(app: FastifyInstance): Promise<void> {
       const sep = back.includes('?') ? '&' : '?';
       return to(`${back}${sep}provider=${encodeURIComponent(state.provider)}&google=connected`);
     } catch (e: any) {
-      const message = e?.code === '23514' && e?.constraint === 'marketing_integrations_provider_check'
-        ? 'This connection needs a NEXUS database update. Ask your platform administrator to apply migration 0033 to the application database, then reconnect.'
-        : 'Google sign-in could not be completed. Please try again.';
+       const safe = typeof e?.message === 'string' && /^(Google did not grant the requested access|Google did not provide ongoing access|Google rejected NEXUS's app credentials|The Google callback URL does not match)/.test(e.message);
+       const message = e?.code === '23514' && e?.constraint === 'marketing_integrations_provider_check'
+         ? 'This connection needs a NEXUS database update. Ask your platform administrator to apply migration 0033 to the application database, then reconnect.'
+         : safe ? e.message
+         : 'Google sign-in could not be completed. Please try again.';
       return to(`/ads/configuration?provider=${provider}&google=error&reason=${encodeURIComponent(message)}`);
     }
   });
@@ -70,12 +73,12 @@ export async function adsRoutes(app: FastifyInstance): Promise<void> {
     authed.get('/ads/configuration', {preHandler:admin}, async (request,reply) => {
       reply.header('Cache-Control','no-store');
       const result = await listMarketingConfigurations(request.orgId!,request.authUser!.id);
-      return { ...result, googleConnectAvailable: googleConnectAvailable(), metaConnectAvailable: metaConnectAvailable() };
+       return { ...result, googleConnectAvailable: googleConnectAvailable(), googleAdsPlatformReady:googleAdsPlatformReady(), metaConnectAvailable: metaConnectAvailable() };
     });
     authed.get('/ads/oauth/google/start', {preHandler:admin}, async (request,reply) => {
       if (!googleConnectAvailable()) throw forbidden('Google Connect is not set up on this server yet. A one-time platform setup is required.');
       const q = z.object({ provider: marketingProvider.default('ga4'), returnTo: z.string().optional() }).parse(request.query ?? {});
-      if (q.provider !== 'ga4' && q.provider !== 'search_console') throw forbidden('Google Connect is currently available for Google Analytics and Search Console.');
+       if (q.provider !== 'ga4' && q.provider !== 'search_console' && q.provider !== 'google_ads') throw forbidden('Unsupported Google connection type.');
       const redirectUri = googleRedirectUri(request.headers.host, request.protocol);
       const { url } = buildGoogleAuthUrl({ orgId: request.orgId!, userId: request.authUser!.id, redirectUri, returnTo: safeReturnTo(q.returnTo), provider: q.provider });
       reply.header('Cache-Control','no-store');
@@ -118,6 +121,15 @@ export async function adsRoutes(app: FastifyInstance): Promise<void> {
     authed.get('/ads/google/search-console/sites', {preHandler:admin}, async (request,reply) => {
       reply.header('Cache-Control','no-store');
       return listSearchConsoleSites(request.orgId!, request.authUser!.id);
+    });
+    authed.get('/ads/google/ads/accounts',{preHandler:admin},async(request,reply)=>{
+      reply.header('Cache-Control','no-store');
+      return discoverGoogleAdAccounts(request.orgId!,request.authUser!.id);
+    });
+    authed.post('/ads/google/ads/select',{preHandler:admin},async(request,reply)=>{
+      const {customerId,loginCustomerId}=z.object({customerId:z.string().regex(/^\d{10}$/),loginCustomerId:z.string().regex(/^\d{10}$/).nullable().default(null)}).strict().parse(request.body);
+      reply.header('Cache-Control','no-store');
+      return selectGoogleAdAccount(request.orgId!,request.authUser!.id,customerId,loginCustomerId);
     });
     authed.post('/ads/google/search-console/select', {preHandler:admin}, async (request,reply) => {
       const body = z.object({ siteUrl: z.string().min(1), displayName: z.string().optional() }).parse(request.body ?? {});
