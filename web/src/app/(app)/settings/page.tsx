@@ -277,10 +277,15 @@ export default function SettingsPage() {
   };
 
   const useOllama = async () => {
-    const localOllamaRec = asRec(asRec(localAi).ollama); if (!localOllamaRec.available) return;
+    const localOllamaRec = asRec(asRec(localAi).ollama);
+    const models = asArr(localOllamaRec.models);
+    if (!localOllamaRec.available || !models.length) {
+      setSimpleErr("Ollama is running but has no installed model. Ask the platform operator to install a model, then check again. No provider change was saved.");
+      return;
+    }
     setSimpleErr(null); setSimpleMsg(null); setSavingSimple(true);
     try {
-      const localOllamaRec2 = asRec(asRec(localAi).ollama); const model = asStr((asArr(localOllamaRec2.models)[0] as unknown), "llama3.1") || "llama3.1";
+      const localOllamaRec2 = asRec(asRec(localAi).ollama); const model = asStr(models[0]);
        const r = await api<JsonRecord>("/ai/config", { method: "PUT", body: JSON.stringify({ provider: "ollama", model, baseUrl: asStr(localOllamaRec2.baseUrl), enabled: true }) });
       setAi(asRec(r.config) && Object.keys(asRec(r.config)).length ? asRec(r.config) : r);
        setSimpleMsg(`Ollama model "${model}" saved. Automatic replies remain off until you check the provider and enable them above.`);
@@ -559,9 +564,10 @@ export default function SettingsPage() {
           <p className="text-sm text-slate-600">If an <b>Ollama</b> server is reachable from this NEXUS deployment, NEXUS can use it for more natural replies. This check detects Ollama running on the <b>same server/environment as NEXUS</b>. For cloud-hosted NEXUS, Ollama on your personal device is not reachable unless you run a self-hosted Ollama endpoint that this server can access (configure its URL in Advanced AI options). Consumer chat subscriptions (ChatGPT Plus/Claude Pro/etc.) are not API connections.</p>
           <div className="flex flex-wrap gap-2 items-center">
             <button className="btn-secondary" onClick={detectLocal} disabled={checkingLocal}>{checkingLocal ? "Checking..." : "Check for Ollama on this server"}</button>
-            {asRec(asRec(localAi).ollama).available ? <button className="btn-primary" onClick={useOllama} disabled={savingSimple}>Use detected Ollama</button> : null}
+             {asRec(asRec(localAi).ollama).available && asArr(asRec(asRec(localAi).ollama).models).length > 0 ? <button className="btn-primary" onClick={useOllama} disabled={savingSimple}>Use installed Ollama model</button> : null}
+             {asRec(asRec(localAi).ollama).available && asArr(asRec(asRec(localAi).ollama).models).length === 0 ? <span className="text-sm text-amber-800">Ollama is running, but no model is installed. The platform operator must install one before you can select local AI. Automatic replies remain off.</span> : null}
             {localAi && !asRec(asRec(localAi).ollama).available ? <span className="text-sm text-slate-500">No Ollama detected on this NEXUS server. You can keep using the built-in assistant, connect a provider API, or point to a reachable self-hosted Ollama endpoint in Advanced AI options.</span> : null}
-            {asRec(asRec(localAi).ollama).available ? <span className="text-sm text-emerald-700">Ollama detected on this server{asArr(asRec(asRec(localAi).ollama).models)[0] ? ` (e.g. ${asStr(asArr(asRec(asRec(localAi).ollama).models)[0])})` : ""} at {asStr(asRec(asRec(localAi).ollama).baseUrl)}.</span> : null}
+             {asRec(asRec(localAi).ollama).available && asArr(asRec(asRec(localAi).ollama).models).length > 0 ? <span className="text-sm text-emerald-700">Ollama detected on this server (e.g. {asStr(asArr(asRec(asRec(localAi).ollama).models)[0])}) at {asStr(asRec(asRec(localAi).ollama).baseUrl)}.</span> : null}
           </div>
         </div>
 

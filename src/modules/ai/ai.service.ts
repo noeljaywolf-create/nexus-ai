@@ -367,8 +367,12 @@ export async function setAiAutoReply(organizationId: string, userId: string, ena
     return {provider:row.provider,model:row.model,apiKeyEncrypted:row.api_key_encrypted,baseUrl:row.base_url,updatedAt:(await client.query('SELECT updated_at FROM ai_configs WHERE organization_id=$1',[organizationId])).rows[0].updated_at};
   });
   const decision=await testAi(organizationId,userId,'Hello, I would like to know more about your business.');
-  if(decision.source !== 'llm' || !decision.reply?.trim())
-    throw badRequest(`AI provider check failed for ${snapshot.provider}: ${decision.handoffReason || 'no usable provider reply'}. Automatic replies remain off. Check the API key/model and run a test.`);
+  if(decision.source !== 'llm' || !decision.reply?.trim()) {
+    const rejectedKey = snapshot.provider === 'openai' && decision.handoffReason?.includes('HTTP 401');
+    throw badRequest(rejectedKey
+      ? 'OpenAI rejected the saved API key (HTTP 401). No AI reply was generated. Replace the key with a valid OpenAI API key, or configure an installed local Ollama model and test it. Automatic replies remain off.'
+      : `AI provider check failed for ${snapshot.provider}: ${decision.handoffReason || 'no usable provider reply'}. Automatic replies remain off. Check the provider setup and run a dry-run test.`);
+  }
   return withTenantTransaction(organizationId,userId,async client => {
     const row=await getAiConfigRow(organizationId,client);
     const current=(await client.query('SELECT updated_at FROM ai_configs WHERE organization_id=$1 FOR UPDATE',[organizationId])).rows[0];
