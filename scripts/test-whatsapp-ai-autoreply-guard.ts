@@ -1,4 +1,11 @@
+import assert from "node:assert/strict";
 import { needsHumanReview, ruleBasedDecision } from "../src/modules/ai/agent.js";
+import { ollamaAdapter } from "../src/modules/ai/llm/ollama.js";
+
+await assert.rejects(
+  ollamaAdapter.complete({ system: 'test', messages: [], model: null, apiKey: null, baseUrl: null, temperature: 0.3, maxTokens: 20 }),
+  /Select an installed model/,
+);
 
 const base = {
   organizationName: "Example", contactName: "Customer", campaignGoal: null,

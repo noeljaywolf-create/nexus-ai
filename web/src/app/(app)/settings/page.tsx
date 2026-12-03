@@ -124,6 +124,7 @@ export default function SettingsPage() {
   const [simpleErr, setSimpleErr] = useState<string | null>(null);
   const [savingSimple, setSavingSimple] = useState(false);
   const [localAi, setLocalAi] = useState<JsonRecord | null>(null);
+  const [localModel, setLocalModel] = useState("");
   const [checkingLocal, setCheckingLocal] = useState(false);
   const [showAdvancedAi, setShowAdvancedAi] = useState(false);
   const [showAdvancedOps, setShowAdvancedOps] = useState(false);
@@ -268,7 +269,12 @@ export default function SettingsPage() {
   const detectLocal = async () => {
     setCheckingLocal(true);
     setSimpleErr(null);
-    try { const r = await api<JsonRecord>("/ai/local-availability"); setLocalAi(r); }
+    try {
+      const r = await api<JsonRecord>("/ai/local-availability");
+      const models = asArr(asRec(asRec(r).ollama).models).map(model => asStr(model)).filter(Boolean);
+      setLocalAi(r);
+      setLocalModel(current => models.includes(current) ? current : models[0] || "");
+    }
     catch (e: unknown) {
       setLocalAi({ ollama: { available: false, baseUrl: null, models: [] } });
       setSimpleErr(getErrorMessage(e, "Could not check for local Ollama on this server."));
@@ -278,14 +284,14 @@ export default function SettingsPage() {
 
   const useOllama = async () => {
     const localOllamaRec = asRec(asRec(localAi).ollama);
-    const models = asArr(localOllamaRec.models);
-    if (!localOllamaRec.available || !models.length) {
+    const models = asArr(localOllamaRec.models).map(model => asStr(model)).filter(Boolean);
+    if (!localOllamaRec.available || !localModel || !models.includes(localModel)) {
       setSimpleErr("Ollama is running but has no installed model. Ask the platform operator to install a model, then check again. No provider change was saved.");
       return;
     }
     setSimpleErr(null); setSimpleMsg(null); setSavingSimple(true);
     try {
-      const localOllamaRec2 = asRec(asRec(localAi).ollama); const model = asStr(models[0]);
+      const localOllamaRec2 = asRec(asRec(localAi).ollama); const model = localModel;
        const r = await api<JsonRecord>("/ai/config", { method: "PUT", body: JSON.stringify({ provider: "ollama", model, baseUrl: asStr(localOllamaRec2.baseUrl), enabled: true }) });
       setAi(asRec(r.config) && Object.keys(asRec(r.config)).length ? asRec(r.config) : r);
        setSimpleMsg(`Ollama model "${model}" saved. Automatic replies remain off until you check the provider and enable them above.`);
@@ -560,21 +566,22 @@ export default function SettingsPage() {
         </div>
 
         <div className="border-t pt-4 space-y-3">
-          <h3 className="font-medium">Optional: use an Ollama model (self-hosted, no external API key)</h3>
+           <h3 className="font-medium">Local AI: Ollama (no external API key)</h3>
           <p className="text-sm text-slate-600">If an <b>Ollama</b> server is reachable from this NEXUS deployment, NEXUS can use it for more natural replies. This check detects Ollama running on the <b>same server/environment as NEXUS</b>. For cloud-hosted NEXUS, Ollama on your personal device is not reachable unless you run a self-hosted Ollama endpoint that this server can access (configure its URL in Advanced AI options). Consumer chat subscriptions (ChatGPT Plus/Claude Pro/etc.) are not API connections.</p>
           <div className="flex flex-wrap gap-2 items-center">
-            <button className="btn-secondary" onClick={detectLocal} disabled={checkingLocal}>{checkingLocal ? "Checking..." : "Check for Ollama on this server"}</button>
+             <button className="btn-secondary" onClick={detectLocal} disabled={checkingLocal}>{checkingLocal ? "Checking..." : "Find installed Ollama models"}</button>
+             {asRec(asRec(localAi).ollama).available && asArr(asRec(asRec(localAi).ollama).models).length > 0 ? <label className="text-sm">Model <select className="input mt-1" value={localModel} onChange={event => setLocalModel(event.target.value)}>{asArr(asRec(asRec(localAi).ollama).models).map(model => <option key={asStr(model)} value={asStr(model)}>{asStr(model)}</option>)}</select></label> : null}
              {asRec(asRec(localAi).ollama).available && asArr(asRec(asRec(localAi).ollama).models).length > 0 ? <button className="btn-primary" onClick={useOllama} disabled={savingSimple}>Use installed Ollama model</button> : null}
              {asRec(asRec(localAi).ollama).available && asArr(asRec(asRec(localAi).ollama).models).length === 0 ? <span className="text-sm text-amber-800">Ollama is running, but no model is installed. The platform operator must install one before you can select local AI. Automatic replies remain off.</span> : null}
             {localAi && !asRec(asRec(localAi).ollama).available ? <span className="text-sm text-slate-500">No Ollama detected on this NEXUS server. You can keep using the built-in assistant, connect a provider API, or point to a reachable self-hosted Ollama endpoint in Advanced AI options.</span> : null}
-             {asRec(asRec(localAi).ollama).available && asArr(asRec(asRec(localAi).ollama).models).length > 0 ? <span className="text-sm text-emerald-700">Ollama detected on this server (e.g. {asStr(asArr(asRec(asRec(localAi).ollama).models)[0])}) at {asStr(asRec(asRec(localAi).ollama).baseUrl)}.</span> : null}
+              {asRec(asRec(localAi).ollama).available && asArr(asRec(asRec(localAi).ollama).models).length > 0 ? <span className="text-sm text-emerald-700">Installed models detected on this server at {asStr(asRec(asRec(localAi).ollama).baseUrl)}. Choose one above, save it, then run a dry-run test.</span> : null}
           </div>
         </div>
 
         <div className="border-t pt-4 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="font-medium">Test before enabling auto-reply</h3>
-            <span className="badge bg-slate-100 text-slate-700">{ai?.provider && ai.provider !== "fallback" ? `Active: ${ai.provider} API` : "Active: built-in assistant"}</span>
+             <span className="badge bg-slate-100 text-slate-700">{ai?.provider && ai.provider !== "fallback" ? `Configured: ${ai.provider}${ai.model ? ` · ${ai.model}` : ""}` : "Configured: built-in draft assistant"}</span>
           </div>
           <p className="text-sm text-slate-500">Try a sample customer message to see how the assistant responds using your current setup, business info, and catalog context. Review the reply and handoff behavior before turning on auto-reply.</p>
           <div className="flex flex-wrap gap-2">
@@ -590,7 +597,7 @@ export default function SettingsPage() {
                 {typeof testResult.handoff === "boolean" && <span className={`badge ${testResult.handoff ? "bg-amber-100 text-amber-700" : "bg-emerald-100 text-emerald-700"}`}>{testResult.handoff ? "Will hand off to a person" : "Can handle"}</span>}
                 {testResult.sentiment ? <span className="badge bg-slate-100 text-slate-700">Sentiment: {String(testResult.sentiment)}</span> : null}
               </div>
-              {testResult.source === "fallback" && <Alert variant="warning" title="Provider unavailable or fallback configured">This is a rule-based draft, not a live AI response. NEXUS will not auto-send it. If you configured an AI provider, check its API key and run the test again.</Alert>}
+               {testResult.source === "fallback" && <Alert variant="warning" title="Provider unavailable or fallback configured">This is a rule-based draft, not a live AI response. NEXUS will not auto-send it. {asStr(ai?.provider) === "ollama" ? "Check that the selected Ollama model is installed and reachable, then retry." : asStr(ai?.provider) === "openai" ? "The saved OpenAI API key or model may need attention; HTTP 401 means the key was rejected." : "Select and test a working provider before enabling replies."}</Alert>}
               {testResult.reply ? <div><div className="text-xs font-medium text-slate-500 mb-1">{testResult.source === "fallback" ? "Draft suggestion (not auto-sent)" : "Proposed AI reply"}</div><div className="whitespace-pre-wrap rounded-lg bg-slate-50 border p-3 text-slate-800">{String(testResult.reply)}</div></div> : null}
               {Array.isArray(testResult.infoUsed) && testResult.infoUsed.length > 0 && (
                 <div className="text-xs text-slate-700">

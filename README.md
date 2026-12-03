@@ -95,6 +95,17 @@ Implementation paths, failure modes, and remaining work are documented in [Engin
 - PostgreSQL 17, with an owner connection for migrations
 - A separate restricted application role
 
+### Local AI operator setup (optional)
+
+Install Ollama **on the API host**, then download a chat model appropriate for that host's RAM (for example `ollama pull qwen2.5:3b` on an 8 GB machine). Confirm `ollama list` includes the model. Approve the exact loopback endpoint in the API host's `.env`:
+
+```text
+LLM_OLLAMA_BASE_URLS=http://127.0.0.1:11434
+LLM_PRIVATE_BASE_URLS=http://127.0.0.1:11434
+```
+
+Restart the API so it reads the updated allowlists. A workspace user can then open **Settings → Customer service agent → Local AI**, find installed models, select one, save it, and run a dry-run test. The user's workspace choice is stored per tenant; OpenAI is **not** the default chat provider. Installing a model never selects it for a workspace or enables automatic WhatsApp replies. Activation remains an explicit user action after a successful provider check, subject to consent, handoff, and WhatsApp-window rules. A cloud API cannot reach Ollama on the user's laptop unless the operator has provisioned and approved an endpoint reachable from that API host.
+
 ### 1. Install and configure
 
 ```powershell

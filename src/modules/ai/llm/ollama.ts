@@ -1,8 +1,6 @@
 import type { LlmAdapter, LlmRequest, LlmResult } from "./types.js";
 import { postLlmJson } from "./safe-http.js";
 
-const DEFAULT_MODEL = "llama3.1";
-
 interface OllamaChatResponse {
   model?: string;
   message?: { content?: string };
@@ -16,7 +14,8 @@ export const ollamaAdapter: LlmAdapter = {
   provider: "ollama",
 
   async complete(request: LlmRequest): Promise<LlmResult> {
-    const model = request.model ?? DEFAULT_MODEL;
+    const model = request.model?.trim();
+    if (!model) throw new Error("Ollama model name is missing. Select an installed model in Settings.");
 
     const data = await postLlmJson<OllamaChatResponse>("ollama", request.baseUrl, "/api/chat", {}, {
         model,

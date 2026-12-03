@@ -39,7 +39,8 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
   // Detect locally-available AI runtimes (e.g. Ollama) so the UI can offer one-click setup.
   // No external AI/provider keys required.
   app.get("/ai/local-availability", { preHandler: [requirePermission("ai:manage")] }, async (_request, reply) => {
-    const candidates = ["http://localhost:11434", "http://127.0.0.1:11434"];
+    // Prefer the exact loopback URL that operators allowlist for AI outbound calls.
+    const candidates = ["http://127.0.0.1:11434", "http://localhost:11434"];
     const result: { ollama: { available: boolean; baseUrl: string | null; models: string[] } } = {
       ollama: { available: false, baseUrl: null, models: [] },
     };
