@@ -8,6 +8,7 @@ import { getAttentionQueue } from "./attention.service.js";
 import { exceptionsQuerySchema } from "./exceptions.schemas.js";
 import { getExceptionQueue } from "./exceptions.service.js";
 import { getInboxCounts, getWhatsAppPerformance, getWorkspaceActivity } from "./workspace-overview.service.js";
+import { getCommandCenter } from "./command-center.service.js";
 
 export async function attentionRoutes(app: FastifyInstance): Promise<void> {
   app.addHook("preHandler", requireAuth);
@@ -16,6 +17,11 @@ export async function attentionRoutes(app: FastifyInstance): Promise<void> {
   app.get("/operations/inbox-counts", { preHandler: [requirePermission("conversation:read")] }, async (request, reply) => {
     reply.header("Cache-Control", "no-store");
     return getInboxCounts(request.orgId!, request.authUser!.id);
+  });
+
+  app.get("/operations/command-center", { preHandler: [requirePermission("conversation:read")] }, async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return getCommandCenter(request.orgId!, request.authUser!.id, request.membershipRole!);
   });
 
   app.get("/operations/whatsapp-performance", { preHandler: [requirePermission("conversation:read")] }, async (request, reply) => {
