@@ -174,8 +174,8 @@ export default function AdsPage() {
   });
 
   const thumb = (c: Creative, i: number) => (
-    <div key={i} className="relative w-16 h-16 rounded-lg border bg-slate-100 overflow-hidden flex items-center justify-center" title={c?.name || c?.headline || c?.type || "creative"}>
-      {c?.type === "image" || (typeof c?.url === "string" && /^data:image/.test(c.url)) ? <Image src={c.url || ""} alt={c.name || "creative"} fill unoptimized className="object-cover" /> :
+    <div key={i} className="relative w-16 h-16 rounded-lg border bg-slate-100 overflow-hidden flex items-center justify-center" style={{ width: 64, height: 64, flexShrink: 0 }} title={c?.name || c?.headline || c?.type || "creative"}>
+      {c?.type === "image" || (typeof c?.url === "string" && /^data:image/.test(c.url)) ? <Image src={c.url || ""} alt={c.name || "creative"} width={64} height={64} unoptimized className="object-cover" style={{ width: 64, height: 64, objectFit: "cover" }} /> :
        c?.type === "video" ? <video src={c.url} className="w-full h-full object-cover" /> :
        <span className="text-[10px] text-slate-500 px-1 text-center break-all">{c?.type || "file"}</span>}
     </div>
@@ -286,8 +286,8 @@ export default function AdsPage() {
                 <div className="text-xs font-medium text-slate-600 mb-2">Pick from your library</div>
                 <div className="grid grid-cols-4 sm:grid-cols-6 gap-2 max-h-40 overflow-auto pr-1">
                   {assets.map((a) => (
-                    <button key={a.id} type="button" onClick={() => addAssetCreative(a)} className={`relative rounded-lg border overflow-hidden aspect-square bg-white hover:ring-2 hover:ring-blue-400 ${creatives.some(c => c.assetId === a.id) ? "ring-2 ring-blue-500" : ""}`} title={a.name || a.kind}>
-                      {a.kind === 'image' ? <Image src={a.url || ""} alt={a.name || "asset"} fill unoptimized className="object-cover" /> : a.kind === 'video' ? <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-600 bg-slate-100">video</div> : <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-600 bg-slate-100">{a.kind || "file"}</div>}
+                     <button key={a.id} type="button" onClick={() => addAssetCreative(a)} className={`relative rounded-lg border overflow-hidden aspect-square bg-white hover:ring-2 hover:ring-blue-400 ${creatives.some(c => c.assetId === a.id) ? "ring-2 ring-blue-500" : ""}`} style={{ width: 72, maxWidth: "100%", height: 72, overflow: "hidden" }} title={a.name || a.kind}>
+                       {a.kind === 'image' ? <Image src={a.url || ""} alt={a.name || "asset"} width={72} height={72} unoptimized className="object-cover" style={{ width: "100%", height: 72, objectFit: "cover" }} /> : a.kind === 'video' ? <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-600 bg-slate-100">video</div> : <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-600 bg-slate-100">{a.kind || "file"}</div>}
                     </button>
                   ))}
                 </div>
