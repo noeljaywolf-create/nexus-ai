@@ -55,7 +55,9 @@ export async function selectMetaAdAccount(org: string, user: string, adAccountId
   // Revalidate access server-side: never trust an ID/name supplied by the browser.
   const account = toAccount(await readGraph(`act_${adAccountId}`, token, { fields }, fetch));
   if (account.adAccountId !== adAccountId) throw badRequest('Meta returned a different ad account. Please try again.');
-  const config = metaAdsConfig.parse({ ...row.config, adAccountId });
+  const { publishingTokenExpiresAt: _expiry, ...readConfig } = row.config ?? {};
+  const config = { ...metaAdsConfig.parse({ ...readConfig, adAccountId }),
+    ...(row.config?.publishingTokenExpiresAt ? { publishingTokenExpiresAt: row.config.publishingTokenExpiresAt } : {}) };
   await withTenantTransaction(org, user, async c => {
     const result = await c.query(`UPDATE marketing_integrations SET config=$3, revision=revision+1,
       verified_at=NULL,last_checked_at=NULL,verification=NULL,updated_at=now()

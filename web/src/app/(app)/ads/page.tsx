@@ -6,7 +6,10 @@ import Image from "next/image";
 import Link from 'next/link';
 
 type Creative = { assetId?: string; type?: string; url?: string; name?: string; source?: string; headline?: string; primaryText?: string };
-type AdAccount = { id: string; provider?: string; name?: string; externalId?: string; external_id?: string; currency?: string; status?: string };
+type AdAccount = { id: string; provider?: string; name?: string; externalId?: string; external_id?: string; currency?: string; status?: string; spendCapCents?: number };
+type WaAccount = { id: string; displayPhone?: string; display_phone?: string; status?: string; verifiedAt?: string };
+type MetaControls = {serverAvailable:boolean; workspaceEnabled:boolean; publishingAuthorized:boolean; selectedAccountId:string|null; activationAvailable:boolean; blockers:string[]};
+type Publication = {planId:string; status:string; campaignId:string|null; adSetId:string|null; creativeId:string|null; adId:string|null; inFlightStage:string|null; approvalRequestId:string};
 type AssetItem = { id: string; kind?: string; url?: string; name?: string; mimeType?: string; source?: string };
 type CampaignItem = { id: string; name?: string; status?: string };
 type Connector = { provider: string; name: string; status?: string; liveSync?: boolean; requirements?: string[]; configurationUrl?: string };
@@ -32,6 +35,15 @@ function getErrorMessage(e: unknown, fallback: string) {
 export default function AdsPage() {
   const [plans, setPlans] = useState<AdPlan[]>([]);
   const [accounts, setAccounts] = useState<AdAccount[]>([]);
+  const [waAccounts,setWaAccounts]=useState<WaAccount[]>([]);
+  const [metaControls,setMetaControls]=useState<MetaControls|null>(null);
+  const [publications,setPublications]=useState<Publication[]>([]);
+  const [metaBusy,setMetaBusy]=useState(false);
+  const [metaError,setMetaError]=useState<string|null>(null);
+  const [metaMessage,setMetaMessage]=useState<string|null>(null);
+  const [editingPlan,setEditingPlan]=useState<string|null>(null);
+  const [metaPreview,setMetaPreview]=useState<string|null>(null);
+  const [spec,setSpec]=useState({destination:'website',pageId:'',imageHash:'',headline:'',primaryText:'',countries:'',lifetimeBudgetCents:'',startAt:'',endAt:'',landingUrl:'',whatsappAccountId:''});
   const [assets, setAssets] = useState<AssetItem[]>([]);
   const [campaigns, setCampaigns] = useState<CampaignItem[]>([]);
   const [integrations, setIntegrations] = useState<AdIntegrations | null>(null);
@@ -49,7 +61,7 @@ export default function AdsPage() {
   const [err, setErr] = useState<string | null>(null);
   const [accMsg, setAccMsg] = useState<string | null>(null);
   const [accErr, setAccErr] = useState<string | null>(null);
-  const [newAcc, setNewAcc] = useState({ provider: "meta", externalId: "", name: "", currency: "USD" });
+  const [newAcc, setNewAcc] = useState({ provider: "meta", externalId: "", name: "", currency: "USD", spendCapCents:"" });
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [insightsByPlan, setInsightsByPlan] = useState<Record<string, PlanInsights>>({});
@@ -62,6 +74,9 @@ export default function AdsPage() {
     catch (e: unknown) { failures.push(getErrorMessage(e, "Failed to load ad plans")); }
     try { const r = await api<{ accounts?: AdAccount[] }>("/ads/accounts"); setAccounts(r.accounts ?? []); }
     catch (e: unknown) { failures.push(getErrorMessage(e, "Failed to load ad accounts")); }
+    try {const r=await api<{accounts?:WaAccount[]}>("/whatsapp/accounts");setWaAccounts(r.accounts??[]);} catch(e:unknown){failures.push(getErrorMessage(e,"Failed to load WhatsApp destinations"));}
+    try {const r=await api<MetaControls>("/ads/meta/publishing-controls");setMetaControls(r);} catch(e:unknown){failures.push(getErrorMessage(e,"Failed to load Meta publishing controls"));}
+    try {const r=await api<{publications:Publication[]}>("/ads/meta/publications");setPublications(r.publications??[]);} catch(e:unknown){failures.push(getErrorMessage(e,"Failed to load Meta provider receipts"));}
     try { const r = await api<{ items?: AssetItem[] }>("/assets?limit=60"); setAssets(r.items ?? []); }
     catch (e: unknown) { failures.push(getErrorMessage(e, "Failed to load assets")); }
     try { const r = await api<{ campaigns?: CampaignItem[]; items?: CampaignItem[] }>("/campaigns?limit=100"); setCampaigns(r.campaigns ?? r.items ?? []); }
@@ -91,9 +106,9 @@ export default function AdsPage() {
     setAccErr(null); setAccMsg(null);
     if (!newAcc.externalId.trim()) { setAccErr("External ad account ID is required."); return; }
     try {
-      await api("/ads/accounts", { method: "POST", body: JSON.stringify({ provider: newAcc.provider, externalId: newAcc.externalId.trim(), name: newAcc.name || undefined, currency: newAcc.currency || undefined }) });
+       await api("/ads/accounts", { method: "POST", body: JSON.stringify({ provider: newAcc.provider, externalId: newAcc.externalId.trim(), name: newAcc.name || undefined, currency: newAcc.currency || undefined, ...(newAcc.spendCapCents ? {spendCapCents:Number(newAcc.spendCapCents)} : {}) }) });
       setAccMsg("Ad account linked/saved. Live delivery, spend sync, and management require provider API access and OAuth configured on the server (see connectors below).");
-      setNewAcc({ provider: "meta", externalId: "", name: "", currency: "USD" });
+       setNewAcc({ provider: "meta", externalId: "", name: "", currency: "USD", spendCapCents:"" });
       await load();
     } catch (e: unknown) { setAccErr(getErrorMessage(e, "Failed to save ad account")); }
   };
@@ -132,6 +147,32 @@ export default function AdsPage() {
     finally { setBusy(false); }
   };
 
+  const runMeta = async (task:()=>Promise<string>)=>{
+    setMetaBusy(true);setMetaError(null);setMetaMessage(null);
+    try {const message=await task();setMetaMessage(message);await load();}
+    catch(e:unknown){setMetaError(getErrorMessage(e,"Meta action failed; no success assumed"));}
+    finally{setMetaBusy(false);}
+  };
+  const connectPublisher=async()=>{
+    setMetaBusy(true);setMetaError(null);
+    try {const r=await api<{url:string}>("/ads/oauth/meta/publish/start");window.location.assign(r.url);}
+    catch(e:unknown){setMetaError(getErrorMessage(e,"Could not start Meta publishing authorization"));setMetaBusy(false);}
+  };
+  const metaSpec=()=>{
+    const common={pageId:spec.pageId.trim(),imageHash:spec.imageHash.trim(),headline:spec.headline.trim(),primaryText:spec.primaryText.trim(),countries:spec.countries.split(',').map(s=>s.trim().toUpperCase()).filter(Boolean),lifetimeBudgetCents:Number(spec.lifetimeBudgetCents),startAt:new Date(spec.startAt).toISOString(),endAt:new Date(spec.endAt).toISOString()};
+    return spec.destination==='website'?{...common,destination:'website',landingUrl:spec.landingUrl.trim()}:{...common,destination:'whatsapp',whatsappAccountId:spec.whatsappAccountId};
+  };
+  const prepareMeta=(planId:string,requestApproval:boolean)=>runMeta(async()=>{
+    let payload:ReturnType<typeof metaSpec>;
+    try {payload=metaSpec();}catch{throw new Error('Enter valid start and end dates before continuing.');}
+    if(requestApproval && metaPreview!==planId) throw new Error('Preview this exact plan first; previews never call Meta.');
+    const url=`/ads/plans/${planId}/meta/${requestApproval?'request-paused-creation':'preview'}`;
+    const r=await api<{message?:string;approval?:{id:string}}>(url,{method:'POST',body:JSON.stringify(payload)});
+    if(!requestApproval){setMetaPreview(planId);return r.message||'Local validation passed. No Meta request made.';}
+    setMetaPreview(null);
+    return `PAUSED ad creation approval ${r.approval?.id||''} requested. Nothing was created in Meta. An authorized second person must review and execute it in Approvals.`;
+  });
+
   const thumb = (c: Creative, i: number) => (
     <div key={i} className="relative w-16 h-16 rounded-lg border bg-slate-100 overflow-hidden flex items-center justify-center" title={c?.name || c?.headline || c?.type || "creative"}>
       {c?.type === "image" || (typeof c?.url === "string" && /^data:image/.test(c.url)) ? <Image src={c.url || ""} alt={c.name || "creative"} fill unoptimized className="object-cover" /> :
@@ -143,10 +184,25 @@ export default function AdsPage() {
   return (
     <div className="space-y-6">
       <Link href="/ads/configuration" className="btn-secondary inline-flex">Connect analytics & ad accounts</Link>
-      <div><h1 className="text-2xl font-semibold">Ads (Meta & Google, governed)</h1><p className="text-sm text-slate-500 mt-1">Prepare local ad plans and view read-only reporting. NEXUS does not currently publish ads or change budgets in Meta or Google. A saved account or approved local plan is not a published ad.</p></div>
+       <div><h1 className="text-2xl font-semibold">Ads (Meta & Google, governed)</h1><p className="text-sm text-slate-600 mt-1">Create local drafts and, when authorized, request real PAUSED Meta ad objects. Only provider receipts confirm creation. Activation, delivery, and spend are separate and not available here.</p></div>
       {msg && <Alert variant="success" dismissible onDismiss={() => setMsg(null)}>{msg}</Alert>}
       {err && <Alert variant="error" dismissible onDismiss={() => setErr(null)}>{err}</Alert>}
       {loading && <LoadingState label="Loading ads..." />}
+      <section className="card p-5 space-y-3 border-amber-200" aria-label="Meta publishing controls">
+        <h2 className="font-semibold">Meta publishing controls</h2>
+        {metaError && <Alert variant="error" title="Meta action not completed" dismissible onDismiss={()=>setMetaError(null)}>{metaError}</Alert>}
+        {metaMessage && <Alert variant="success" dismissible onDismiss={()=>setMetaMessage(null)}>{metaMessage}</Alert>}
+        <p className="text-sm text-slate-700">Server: <b>{metaControls?.serverAvailable?'PAUSED creation available':'not enabled'}</b> · Workspace: <b>{metaControls?.workspaceEnabled?'PAUSED creation on':'off'}</b> · Publishing authorization: <b>{metaControls?.publishingAuthorized?'valid':'missing or expired'}</b>. Activation/spend: <b>not available</b>.</p>
+        {metaControls?.blockers?.length ? <ul className="list-disc pl-5 text-sm text-amber-900 space-y-1">{metaControls.blockers.map((b,i)=><li key={i}>{b}</li>)}</ul>:null}
+        <div className="flex flex-wrap gap-2">
+          <Link className="btn-secondary" href="/ads/configuration">Select Meta ad account</Link>
+          <button className="btn-secondary" type="button" onClick={connectPublisher} disabled={metaBusy}>Authorize Meta publishing permissions</button>
+          <button className={metaControls?.workspaceEnabled?'btn-secondary':'btn-primary'} type="button" disabled={metaBusy || !metaControls} onClick={()=>runMeta(async()=>{
+            const r=await api<{message:string}>("/ads/meta/publishing-controls",{method:'PUT',body:JSON.stringify({enabled:!metaControls?.workspaceEnabled})});return r.message;
+          })}>{metaBusy?'Working…':metaControls?.workspaceEnabled?'Turn off Meta publishing':'Enable Meta publishing (PAUSED only)'}</button>
+        </div>
+        <p className="text-xs text-slate-600">Authorization and the workspace switch do not approve any plan or spend. A second authorized person must approve each scoped creation request.</p>
+      </section>
 
       {integrations?.connectors && (
         <section className="card p-5">
@@ -179,12 +235,13 @@ export default function AdsPage() {
             <div><label className="label">Provider</label><select className="input" value={newAcc.provider} onChange={e => setNewAcc({ ...newAcc, provider: e.target.value })}><option value="meta">Meta (Facebook/Instagram)</option><option value="google">Google Ads</option><option value="tiktok">TikTok</option><option value="other">Other</option></select></div>
             <div><label className="label">External ad account ID</label><input className="input" value={newAcc.externalId} onChange={e => setNewAcc({ ...newAcc, externalId: e.target.value })} placeholder="e.g. act_123 / 123-456-7890" /></div>
             <div><label className="label">Name (optional)</label><input className="input" value={newAcc.name} onChange={e => setNewAcc({ ...newAcc, name: e.target.value })} /></div>
-            <div><label className="label">Currency</label><input className="input" value={newAcc.currency} onChange={e => setNewAcc({ ...newAcc, currency: e.target.value })} /></div>
+             <div><label className="label">Currency</label><input className="input" value={newAcc.currency} onChange={e => setNewAcc({ ...newAcc, currency: e.target.value })} /></div>
+             <div><label className="label">Maximum lifetime spend per plan (cents)</label><input className="input" type="number" min="1" value={newAcc.spendCapCents} onChange={e=>setNewAcc({...newAcc,spendCapCents:e.target.value})} placeholder="Required for Meta PAUSED creation" /></div>
           </div>
           <button className="btn-secondary" onClick={createAccount}>Save ad account</button>
           <div className="overflow-auto border rounded-xl">
             <table className="w-full text-sm"><thead className="bg-slate-50 text-slate-500 text-left"><tr><th className="p-3">Provider</th><th>Name</th><th>External ID</th><th>Status</th></tr></thead><tbody>
-              {accounts.map((a) => (<tr key={a.id} className="border-t"><td className="p-3 font-medium">{a.provider}</td><td>{a.name || "-"}</td><td className="font-mono text-xs">{a.externalId || a.external_id}</td><td><span className="badge bg-slate-100 text-slate-700">{a.status || "active"}</span></td></tr>))}
+               {accounts.map((a) => (<tr key={a.id} className="border-t"><td className="p-3 font-medium">{a.provider}</td><td>{a.name || "-"}</td><td className="font-mono text-xs">{a.externalId || a.external_id}</td><td><span className="badge bg-slate-100 text-slate-700">Saved locally — provider access not implied</span></td></tr>))}
               {accounts.length === 0 && <tr><td colSpan={4} className="p-2"><EmptyState title="No ad accounts connected" description="Save an ad account above to start planning." className="py-6" /></td></tr>}
             </tbody></table>
           </div>
@@ -241,7 +298,7 @@ export default function AdsPage() {
           </div>
 
           <button className="btn-primary w-full" onClick={create} disabled={busy}>{busy ? "Creating..." : "Create draft plan"}</button>
-          <div className="text-xs text-amber-800">Draft only. Launch, pause, and budget changes are unavailable until a verified, approval-gated Meta publishing connection is deployed.</div>
+           <div className="text-xs text-amber-800">This saves a local draft only. Use the separate Meta workflow below for scoped PAUSED creation; activation and budget changes remain unavailable.</div>
         </section>
       </div>
 
@@ -255,7 +312,7 @@ export default function AdsPage() {
             return (<div key={p.id} className="border rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div><div className="font-medium">{p.name}</div><div className="text-xs text-slate-500">{p.provider} • {p.objective || "objective n/a"} • daily {p.dailyBudgetCents ?? "-"}c{pcs.length ? ` • ${pcs.length} creative(s)` : ""}{p.metadata?.campaignId ? " • linked campaign" : ""}{p.externalCampaignId || p.metadata?.externalAdId ? ` • ext ${p.externalCampaignId || p.metadata?.externalAdId}` : ""}</div></div>
-                 <span className="badge bg-amber-100 text-amber-700">{p.externalCampaignId?.startsWith("log_") ? "Recorded only — not published" : `Local ${p.status} — not verified as published`}</span>
+                  <span className="badge bg-amber-100 text-amber-700">{publications.find(r=>r.planId===p.id)?.status==='paused_verified'?'PAUSED in Meta (verified)':p.externalCampaignId?.startsWith("log_") ? "Recorded only — not published" : `Local ${p.status} — not verified as published`}</span>
               </div>
               {pcs.length > 0 && (
                 <div className="space-y-2">
@@ -263,7 +320,26 @@ export default function AdsPage() {
                   {(pcs[0]?.headline || pcs[0]?.primaryText) && <div className="text-xs text-slate-600"><span className="font-medium">Sample copy:</span> {pcs[0].headline ? <span>{pcs[0].headline}</span> : null}{pcs[0].headline && pcs[0].primaryText ? " - " : ""}{pcs[0].primaryText ? <span>{pcs[0].primaryText}</span> : null}</div>}
                 </div>
               )}
-               <div className="flex flex-wrap gap-2"><button className="btn-secondary text-xs" onClick={() => loadInsights(p.id)} disabled={insightsLoading === p.id}>{insightsLoading === p.id ? "Loading..." : "View insights & conversions"}</button><span className="text-xs text-amber-800 self-center">Publishing and spend controls are not connected; no ad will be launched from this plan yet.</span></div>
+               <div className="flex flex-wrap gap-2"><button className="btn-secondary text-xs" onClick={() => loadInsights(p.id)} disabled={insightsLoading === p.id}>{insightsLoading === p.id ? "Loading..." : "View insights & conversions"}</button>{p.provider==='meta' && p.status==='draft' && !publications.some(r=>r.planId===p.id)?<button type="button" className="btn-secondary text-xs" onClick={()=>{setEditingPlan(editingPlan===p.id?null:p.id);setMetaPreview(null);}}>Prepare Meta ad</button>:null}<span className="text-xs text-amber-800 self-center">Activation/spend are not enabled.</span></div>
+               {publications.find(r=>r.planId===p.id) && <div className="rounded-lg border bg-slate-50 p-3 text-xs text-slate-700">Provider creation: <b>{publications.find(r=>r.planId===p.id)?.status}</b> · Campaign {publications.find(r=>r.planId===p.id)?.campaignId||'—'} · Ad set {publications.find(r=>r.planId===p.id)?.adSetId||'—'} · Creative {publications.find(r=>r.planId===p.id)?.creativeId||'—'} · Ad {publications.find(r=>r.planId===p.id)?.adId||'—'}. {publications.find(r=>r.planId===p.id)?.status==='unknown'?'Outcome uncertain: reconcile in Ads Manager. Do not retry.':''}</div>}
+               {editingPlan===p.id && <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-4 space-y-3">
+                 <h3 className="font-medium">Scoped Meta PAUSED ad specification</h3>
+                 <p className="text-xs text-slate-700">Use a Meta-uploaded image hash and Page linked to this account. This form does not upload a local Content asset. Preview is local; the approval execution is the only provider creation step.</p>
+                 <div className="grid sm:grid-cols-2 gap-3">
+                   <div><label className="label">Destination</label><select className="input" value={spec.destination} onChange={e=>{setSpec({...spec,destination:e.target.value});setMetaPreview(null);}}><option value="website">Website traffic</option><option value="whatsapp">Click-to-WhatsApp</option></select></div>
+                   <div><label className="label">Meta Page ID</label><input className="input" value={spec.pageId} onChange={e=>{setSpec({...spec,pageId:e.target.value});setMetaPreview(null);}} /></div>
+                   <div><label className="label">Image hash (already uploaded in Meta)</label><input className="input" value={spec.imageHash} onChange={e=>{setSpec({...spec,imageHash:e.target.value});setMetaPreview(null);}} /></div>
+                   <div><label className="label">Headline</label><input className="input" value={spec.headline} onChange={e=>{setSpec({...spec,headline:e.target.value});setMetaPreview(null);}} /></div>
+                   <div className="sm:col-span-2"><label className="label">Primary text</label><textarea className="input" value={spec.primaryText} onChange={e=>{setSpec({...spec,primaryText:e.target.value});setMetaPreview(null);}} /></div>
+                   {spec.destination==='website'?<div className="sm:col-span-2"><label className="label">Public HTTPS landing page</label><input className="input" type="url" value={spec.landingUrl} onChange={e=>{setSpec({...spec,landingUrl:e.target.value});setMetaPreview(null);}} /></div>:<div className="sm:col-span-2"><label className="label">Verified workspace WhatsApp number</label><select className="input" value={spec.whatsappAccountId} onChange={e=>{setSpec({...spec,whatsappAccountId:e.target.value});setMetaPreview(null);}}><option value="">Select verified account</option>{waAccounts.filter(a=>a.verifiedAt && a.status==='active').map(a=><option key={a.id} value={a.id}>{a.displayPhone||a.display_phone||a.id}</option>)}</select></div>}
+                   <div><label className="label">Target countries (ISO codes, comma-separated)</label><input className="input" value={spec.countries} onChange={e=>{setSpec({...spec,countries:e.target.value});setMetaPreview(null);}} placeholder="ZW, ZA" /></div>
+                   <div><label className="label">USD lifetime budget (cents)</label><input className="input" type="number" min="1" value={spec.lifetimeBudgetCents} onChange={e=>{setSpec({...spec,lifetimeBudgetCents:e.target.value});setMetaPreview(null);}} /></div>
+                   <div><label className="label">Start (at least one hour ahead)</label><input className="input" type="datetime-local" value={spec.startAt} onChange={e=>{setSpec({...spec,startAt:e.target.value});setMetaPreview(null);}} /></div>
+                   <div><label className="label">End (25 hours–14 days after start)</label><input className="input" type="datetime-local" value={spec.endAt} onChange={e=>{setSpec({...spec,endAt:e.target.value});setMetaPreview(null);}} /></div>
+                 </div>
+                 <div className="flex flex-wrap gap-2"><button className="btn-secondary" type="button" disabled={metaBusy} onClick={()=>prepareMeta(p.id,false)}>Preview locally (no Meta call)</button><button className="btn-primary" type="button" disabled={metaBusy || metaPreview!==p.id} onClick={()=>prepareMeta(p.id,true)}>Request approval to create PAUSED ad</button></div>
+                 <p className="text-xs text-slate-700">Approval must be reviewed by someone other than the requester. PAUSED creation is not activation or permission to spend.</p>
+               </div>}
               {ins && (
                 <div className="rounded-lg border bg-slate-50 p-3 text-sm space-y-2">
                   <div className="font-medium">Insights (in-platform tracked data)</div>

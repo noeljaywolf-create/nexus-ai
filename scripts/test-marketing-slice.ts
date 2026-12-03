@@ -166,7 +166,7 @@ const aiConfigResponse = await app.inject({
   method: "PUT",
   url: "/api/v1/ai/config",
   headers: authHeaders(orgA),
-  payload: { enabled: true, autoReply: true, provider: "fallback" },
+   payload: { enabled: true, autoReply: false, provider: "fallback" },
 });
 assert(
   aiConfigResponse.statusCode === 200 &&
@@ -318,8 +318,8 @@ const aiMessage = thread.conversation.messages.find(
   (message) => message.sender === "ai",
 );
 assert(
-  aiMessage?.aiGenerated === true && aiMessage.status === "sent",
-  "AI reply was generated and sent (log mode)",
+   aiMessage?.aiGenerated === true && aiMessage.status === "draft",
+   "AI fallback reply was generated as a draft (not auto-sent)",
 );
 assert(
   Boolean(aiMessage?.body && /pricing|price|product\/service/i.test(aiMessage.body) && aiMessage.body.includes("?")),

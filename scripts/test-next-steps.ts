@@ -48,7 +48,7 @@ try {
   const account2 = (await post("/whatsapp/accounts", { phoneNumberId: `second-${stamp}`, accessToken: "test-token-2" })).json().account;
   assert.ok(account1?.id && account2?.id);
   await app.inject({ method: "PUT", url: "/api/v1/ai/config", headers: a.headers,
-    payload: { enabled: true, autoReply: true, provider: "fallback" } });
+     payload: { enabled: true, autoReply: false, provider: "fallback" } });
 
   async function inbound(phone: string, id: string, timestamp = Math.floor(Date.now() / 1000), media = false) {
     const message = { id, from: "15550123456", timestamp: String(timestamp),
@@ -85,7 +85,7 @@ try {
   check(inboundMessage.media.length === 1 && !inboundMessage.media[0].downloadAvailable && inboundMessage.body === "Please show pricing",
     "Inbound media exposes caption and metadata without network downloads in log mode");
   const ai = detail.json().conversation.messages.find((m: { sender: string }) => m.sender === "ai");
-  check(ai?.status === "sent", "Inbound AI reply is sent in an open service window");
+   check(ai?.status === "draft", "Fallback AI reply remains a draft, never auto-sent");
   const attachmentId = inboundMessage.media[0].id;
   const unavailable = await app.inject({ method: "GET", url: `/api/v1/conversations/${thread.id}/media/${attachmentId}`, headers: a.headers });
   check(unavailable.statusCode === 404, "Metadata-only media has no downloadable file");

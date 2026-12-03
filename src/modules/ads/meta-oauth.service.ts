@@ -122,7 +122,7 @@ export async function completeMetaConnect(input: { code: string; state: string; 
     const config = { mappings: [], ...existingConfig,
       ...(state.purpose === "publish" ? { publishingTokenExpiresAt: typeof tokens.expiresIn === 'number' ? new Date(Date.now() + tokens.expiresIn * 1000).toISOString() : null } : {}) };
     const { rows } = await client.query(`INSERT INTO marketing_integrations (organization_id,provider,config,secrets_encrypted) VALUES ($1,'meta_ads',$2,$3)
-      ON CONFLICT (organization_id,provider) DO UPDATE SET secrets_encrypted=$3, revision=marketing_integrations.revision+1,
+      ON CONFLICT (organization_id,provider) DO UPDATE SET config=EXCLUDED.config,secrets_encrypted=$3, revision=marketing_integrations.revision+1,
       verified_at=NULL,last_checked_at=NULL,verification=NULL,updated_at=now() RETURNING *`, [state.orgId, JSON.stringify(config), encryptSecret(JSON.stringify(secrets))]);
     await recordAudit({ organizationId: state.orgId, actorUserId: state.userId, action: state.purpose === 'publish' ? 'marketing.meta_publish_authorized' : 'marketing.meta_connected', resourceType: "marketing_integration", metadata: { provider: "meta_ads", revision: rows[0].revision, via: "oauth", purpose: state.purpose } }, client);
   });

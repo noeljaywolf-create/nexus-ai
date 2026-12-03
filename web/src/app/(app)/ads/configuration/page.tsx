@@ -164,6 +164,7 @@ function MarketingConfigurationContent() {
       setNotice("Meta account connected. Read-only access was saved. Add/select your ad account if needed, then run \"Check read access\" to confirm reporting.");
       setError("");
     }
+    if (meta === "publishing") {setNotice("Meta publishing permissions were granted. Return to Ads to check workspace readiness and request approval for a PAUSED ad; no ad was created or activated.");setError("");}
     if (meta === "error") { setError(reason || "Meta sign-in could not be completed. Please try again."); setNotice(""); }
     if (provider || google || meta) router.replace("/ads/configuration", { scroll: false });
   }, [router, searchParams]);

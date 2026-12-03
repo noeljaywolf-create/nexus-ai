@@ -5,7 +5,7 @@ import { requirePermission } from "../../middleware/rbac.js";
 import { adActionSchema, createAdAccountSchema, createAdPlanSchema } from "./ads.schemas.js";
 import { createAdAccount, createAdPlan, getAdInsights, getAdsIntegrationStatus, listAdAccounts, listAdPlans, performAdAction, previewMetaAdPlan, syncAdsData } from "./ads.service.js";
 import { metaAdSpecSchema } from "./meta-publisher.js";
-import { listMetaPublications, requestPausedMetaPublication } from "./meta-publication.service.js";
+import { getMetaPublishingControls, listMetaPublications, requestPausedMetaPublication, setMetaPublishingControls } from "./meta-publication.service.js";
 import { forbidden } from '../../errors.js';
 import { marketingProvider, marketingSaveSchema, conversionPreviewSchema } from './marketing.schemas.js';
 import { listMarketingConfigurations, saveMarketingConfiguration, verifyMarketingConfiguration, previewMarketingConversion } from './marketing.service.js';
@@ -54,9 +54,12 @@ export async function adsRoutes(app: FastifyInstance): Promise<void> {
       const state = await completeMetaConnect({ code: q.code, state: q.state, redirectUri });
       const back = safeMetaReturnTo(state.returnTo, '/ads/configuration');
       const sep = back.includes('?') ? '&' : '?';
-      return to(`${back}${sep}provider=meta_ads&meta=connected`);
-    } catch (_e: any) {
-      return to(`/ads/configuration?provider=meta_ads&meta=error&reason=${encodeURIComponent('Meta sign-in could not be completed. Please try again.')}`);
+       return to(`${back}${sep}provider=meta_ads&meta=${state.purpose === 'publish' ? 'publishing' : 'connected'}`);
+     } catch (e: any) {
+       const reason = typeof e?.message === 'string' && e.message.startsWith('Meta has not granted all required ad publishing')
+         ? 'Meta did not grant ads_management and required Page permissions. Publishing authorization was not saved; review Meta app permissions and Page tasks.'
+         : 'Meta sign-in could not be completed. Check the Meta app/callback settings and try again.';
+       return to(`/ads/configuration?provider=meta_ads&meta=error&reason=${encodeURIComponent(reason)}`);
     }
   });
 
@@ -92,6 +95,15 @@ export async function adsRoutes(app: FastifyInstance): Promise<void> {
       const { url } = buildMetaAuthUrl({ orgId: request.orgId!, userId: request.authUser!.id, redirectUri, purpose: 'publish' });
       reply.header('Cache-Control','no-store');
       return { url, note: 'This grants publishing permissions only. It does not approve a plan, create an ad or authorize spend.' };
+    });
+    authed.get('/ads/meta/publishing-controls',{preHandler:admin},async(request,reply)=>{
+      reply.header('Cache-Control','no-store');
+      return getMetaPublishingControls(request.orgId!,request.authUser!.id);
+    });
+    authed.put('/ads/meta/publishing-controls',{preHandler:admin},async(request,reply)=>{
+      const {enabled}=z.object({enabled:z.boolean()}).strict().parse(request.body);
+      reply.header('Cache-Control','no-store');
+      return setMetaPublishingControls(request.orgId!,request.authUser!.id,enabled);
     });
     authed.get('/ads/google/ga4/properties', {preHandler:admin}, async (request,reply) => {
       const q = z.object({ includeStreams: z.coerce.boolean().default(true) }).parse(request.query ?? {});

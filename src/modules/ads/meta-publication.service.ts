@@ -10,6 +10,42 @@ import { env } from "../../config/env.js";
 const enabled = () => process.env.META_AD_PUBLISH_MODE === "paused_only";
 const numeric = (s: unknown) => typeof s === "string" && /^\d{1,30}$/.test(s);
 
+export async function getMetaPublishingControls(orgId:string,userId:string) {
+  return withTenantTransaction(orgId,userId,async client => {
+    const control=(await client.query('SELECT paused_creation_enabled FROM meta_publishing_controls WHERE organization_id=$1',[orgId])).rows[0];
+    const integration=(await client.query(`SELECT config,secrets_encrypted FROM marketing_integrations WHERE organization_id=$1 AND provider='meta_ads'`,[orgId])).rows[0];
+    let hasPublishingToken=false;
+    try {hasPublishingToken=typeof JSON.parse(decryptSecret(integration?.secrets_encrypted)).publishingAccessToken==='string';} catch { /* missing or invalid credentials */ }
+    const expiresAt=integration?.config?.publishingTokenExpiresAt ?? null;
+    return {serverAvailable:enabled(),workspaceEnabled:!!control?.paused_creation_enabled,
+      publishingAuthorized:hasPublishingToken && !!expiresAt && Date.parse(expiresAt)>Date.now()+3600_000,
+      selectedAccountId:integration?.config?.adAccountId ?? null,
+      activationAvailable:false,
+      blockers:[...(!enabled()?['This server has not enabled PAUSED Meta ad creation (META_AD_PUBLISH_MODE).']:[]),
+        ...(!control?.paused_creation_enabled?['An owner/admin must enable PAUSED ad creation for this workspace.']:[]),
+        ...(!hasPublishingToken || !expiresAt || Date.parse(expiresAt)<=Date.now()+3600_000?['Connect a separate Meta publishing authorization; read-only access is not enough.']:[]),
+        ...(!integration?.config?.adAccountId?['Select a Meta ad account in connection setup.']:[])],
+    };
+  });
+}
+
+export async function setMetaPublishingControls(orgId:string,userId:string,allow:boolean) {
+  if(allow && !enabled()) throw badRequest('This server has not enabled PAUSED Meta ad creation. No workspace setting changed.');
+  return withTenantTransaction(orgId,userId,async client => {
+    if(allow) {
+      const connection=(await client.query(`SELECT config,secrets_encrypted FROM marketing_integrations WHERE organization_id=$1 AND provider='meta_ads'`,[orgId])).rows[0];
+      let token:string|undefined;
+      try {token=JSON.parse(decryptSecret(connection?.secrets_encrypted)).publishingAccessToken;} catch { /* absent */ }
+      if(!connection?.config?.adAccountId || typeof token!=='string' || !connection.config.publishingTokenExpiresAt || Date.parse(connection.config.publishingTokenExpiresAt)<=Date.now()+3600_000)
+        throw badRequest('Select a Meta ad account and connect an unexpired publishing authorization before enabling PAUSED creation.');
+    }
+    await client.query(`INSERT INTO meta_publishing_controls(organization_id,paused_creation_enabled) VALUES($1,$2)
+      ON CONFLICT(organization_id) DO UPDATE SET paused_creation_enabled=$2,updated_at=now()`,[orgId,allow]);
+    await recordAudit({organizationId:orgId,actorUserId:userId,action:allow?'ads.paused_creation_enabled':'ads.paused_creation_disabled',resourceType:'meta_publishing_controls',resourceId:orgId,metadata:{activationAvailable:false}},client);
+    return {workspaceEnabled:allow,activationAvailable:false,message:allow?'PAUSED Meta creation enabled for this workspace. Every plan still requires a separate approval; no spend authorized.':'PAUSED Meta creation disabled for new requests and executions.'};
+  });
+}
+
 export async function listMetaPublications(orgId: string,userId: string) {
   return withTenantTransaction(orgId,userId,async client => {
     const {rows}=await client.query(`SELECT plan_id,approval_request_id,status,in_flight_stage,campaign_id,adset_id,creative_id,ad_id,created_at,updated_at
@@ -26,6 +62,8 @@ export async function requestPausedMetaPublication(orgId: string, userId: string
   const spec = metaAdSpecSchema.parse(input);
   if (Date.parse(spec.startAt) <= Date.now() + 60 * 60_000) throw badRequest("Start must be at least one hour in the future");
   return withTenantTransaction(orgId, userId, async client => {
+    const gate=(await client.query('SELECT paused_creation_enabled FROM meta_publishing_controls WHERE organization_id=$1',[orgId])).rows[0];
+    if(!gate?.paused_creation_enabled) throw badRequest('PAUSED Meta creation is off for this workspace; enable it in Ads first.');
     const plan = (await client.query(`SELECT p.name,p.status,p.provider,p.external_campaign_id,a.external_id,a.currency,a.spend_cap_cents
       FROM ad_campaign_plans p JOIN ad_accounts a ON a.id=p.ad_account_id AND a.organization_id=p.organization_id AND a.provider='meta'
       WHERE p.id=$1 AND p.organization_id=$2 FOR UPDATE OF p`, [planId, orgId])).rows[0];
@@ -88,6 +126,8 @@ async function graphCollection(path: string, params: Record<string,string>, toke
 export async function executeApprovedMetaPublication(orgId: string,userId: string,planId: string,approvalId: string,payload: any) {
   if (!enabled()) throw badRequest('Meta paused creation is disabled; no Meta request made');
   const prepared = await withTenantTransaction(orgId,userId,async client => {
+    const gate=(await client.query('SELECT paused_creation_enabled FROM meta_publishing_controls WHERE organization_id=$1',[orgId])).rows[0];
+    if(!gate?.paused_creation_enabled) throw badRequest('PAUSED Meta creation is off for this workspace; no provider call made');
     const row = (await client.query(`SELECT m.*,p.name,p.status AS plan_status,a.external_id,a.currency,a.spend_cap_cents,
       i.config,i.secrets_encrypted,r.status AS approval_status,r.payload AS approval_payload
       FROM meta_ad_publications m JOIN ad_campaign_plans p ON p.id=m.plan_id AND p.organization_id=m.organization_id

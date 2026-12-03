@@ -212,7 +212,7 @@ export default function SettingsPage() {
     try {
       const payload: JsonRecord = { ...(ai || {}) };
       const body: JsonRecord = {
-        enabled: !!payload.enabled, autoReply: !!payload.autoReply, provider: payload.provider || "fallback",
+         enabled: !!payload.enabled, provider: payload.provider || "fallback",
         model: payload.model ?? null, baseUrl: payload.baseUrl ?? null, systemPrompt: payload.systemPrompt ?? null,
         knowledge: payload.knowledge ?? null, temperature: payload.temperature ?? 0.7, handoffThreshold: payload.handoffThreshold ?? 40,
         followupEnabled: !!payload.followupEnabled,
@@ -221,9 +221,20 @@ export default function SettingsPage() {
       if (clearApiKey) body.clearApiKey = true;
       const r = await api<JsonRecord>("/ai/config", { method: "PUT", body: JSON.stringify(body) });
       setAi(asRec(r.config) && Object.keys(asRec(r.config)).length ? asRec(r.config) : r); setApiKeyInput(""); setClearApiKey(false);
-      setAiMsg("AI agent configuration saved.");
+       setAiMsg("AI configuration saved. If the provider changed, automatic replies are off until you activate them with a successful provider check.");
     } catch (e: unknown) { setAiErr(getErrorMessage(e, "Failed to save AI config")); }
     finally { setSavingAi(false); }
+  };
+
+  const [autoReplyBusy, setAutoReplyBusy] = useState(false);
+  const changeAutoReply = async (enabled: boolean) => {
+    setAutoReplyBusy(true); setAiErr(null); setSimpleErr(null); setAiMsg(null); setSimpleMsg(null);
+    try {
+      const result = await api<{ message: string }>("/ai/auto-reply", {method:"POST",body:JSON.stringify({enabled})});
+      const fresh = await api<{config:JsonRecord}>("/ai/config");
+      setAi(fresh.config); setSimpleMsg(result.message);
+    } catch(e:unknown) {setSimpleErr(getErrorMessage(e,"Could not change auto-reply"));}
+    finally {setAutoReplyBusy(false);}
   };
 
   const runTest = async () => {
@@ -270,9 +281,9 @@ export default function SettingsPage() {
     setSimpleErr(null); setSimpleMsg(null); setSavingSimple(true);
     try {
       const localOllamaRec2 = asRec(asRec(localAi).ollama); const model = asStr((asArr(localOllamaRec2.models)[0] as unknown), "llama3.1") || "llama3.1";
-      const r = await api<JsonRecord>("/ai/config", { method: "PUT", body: JSON.stringify({ provider: "ollama", model, baseUrl: asStr(localOllamaRec2.baseUrl), enabled: true, autoReply: ai?.autoReply ?? true }) });
+       const r = await api<JsonRecord>("/ai/config", { method: "PUT", body: JSON.stringify({ provider: "ollama", model, baseUrl: asStr(localOllamaRec2.baseUrl), enabled: true }) });
       setAi(asRec(r.config) && Object.keys(asRec(r.config)).length ? asRec(r.config) : r);
-      setSimpleMsg(`Local AI (Ollama) turned on with model "${model}". No external AI keys needed.`);
+       setSimpleMsg(`Ollama model "${model}" saved. Automatic replies remain off until you check the provider and enable them above.`);
     } catch (e: unknown) { setSimpleErr(getErrorMessage(e, "Could not enable local AI")); }
     finally { setSavingSimple(false); }
   };
@@ -287,10 +298,10 @@ export default function SettingsPage() {
     try {
       const knowledge = composeKnowledge(profile);
       const systemPrompt = "You are a helpful, polite customer service assistant for this business. Use the business information provided. Never invent prices, stock, availability, policies, or commitments. If you are unsure, or the customer asks for a person, a refund, makes a complaint, or raises anything sensitive, respond with care and help connect them with a human.";
-      const payload: JsonRecord = { enabled: ai?.enabled ?? true, autoReply: ai?.autoReply ?? true, knowledge: knowledge || null, systemPrompt };
+       const payload: JsonRecord = { enabled: ai?.enabled ?? true, knowledge: knowledge || null, systemPrompt };
       const r = await api<JsonRecord>("/ai/config", { method: "PUT", body: JSON.stringify(payload) });
       setAi(asRec(r.config) && Object.keys(asRec(r.config)).length ? asRec(r.config) : r);
-      setSimpleMsg("Saved. Your built-in agent can greet customers, answer basics using this info, collect details, and hand off to a person when needed — no external AI required.");
+       setSimpleMsg("Business information saved for draft suggestions. Automatic replies require a working provider and separate activation above.");
     } catch (e: unknown) { setSimpleErr(getErrorMessage(e, "Could not save setup")); }
     finally { setSavingSimple(false); }
   };
@@ -522,7 +533,7 @@ export default function SettingsPage() {
         {simpleErr && <Alert variant="error" dismissible onDismiss={() => setSimpleErr(null)}>{simpleErr}</Alert>}
         <div className="grid sm:grid-cols-2 gap-3">
           <label className="flex items-center gap-3 p-3 border rounded-xl bg-white"><input type="checkbox" checked={ai ? !!ai.enabled : true} onChange={e => setAi({ ...(ai || {}), enabled: e.target.checked })} /><div><div className="font-medium">Agent on</div><div className="text-xs text-slate-500">Let NEXUS help with customer messages.</div></div></label>
-          <label className="flex items-center gap-3 p-3 border rounded-xl bg-white"><input type="checkbox" checked={ai ? !!ai.autoReply : false} onChange={e => setAi({ ...(ai || {}), autoReply: e.target.checked })} /><div><div className="font-medium">Reply automatically</div><div className="text-xs text-slate-500">Requires a working provider; otherwise draft and hand off. Test before enabling live sends.</div></div></label>
+           <div className="p-3 border rounded-xl bg-white space-y-2"><div className="font-medium">Automatic replies: <span className={ai?.autoReply ? "text-emerald-700" : "text-amber-700"}>{ai?.autoReply ? "On" : "Off"}</span></div><p className="text-xs text-slate-600">Enable checks your saved provider now. Saving setup alone never activates replies.</p><button type="button" className={ai?.autoReply ? "btn-secondary" : "btn-primary"} disabled={autoReplyBusy || savingAi || savingSimple} onClick={() => changeAutoReply(!ai?.autoReply)}>{autoReplyBusy ? "Checking…" : ai?.autoReply ? "Turn off auto-reply" : "Check provider & enable auto-reply"}</button></div>
         </div>
         <div className="grid sm:grid-cols-3 gap-3 items-end">
           <div className="sm:col-span-2">
@@ -780,7 +791,7 @@ export default function SettingsPage() {
               {ai && (<>
                 <div className="grid sm:grid-cols-2 gap-4">
                   <label className="flex items-center gap-3 p-3 border rounded-xl"><input type="checkbox" checked={!!ai.enabled} onChange={e => setAi({ ...ai, enabled: e.target.checked })} /><div><div className="font-medium">Enable AI agent</div><div className="text-xs text-slate-500">Allow the agent to assist/respond.</div></div></label>
-                  <label className="flex items-center gap-3 p-3 border rounded-xl"><input type="checkbox" checked={!!ai.autoReply} onChange={e => setAi({ ...ai, autoReply: e.target.checked })} /><div><div className="font-medium">Auto-reply</div><div className="text-xs text-slate-500">Automatically reply when safe/confident.</div></div></label>
+                   <div className="p-3 border rounded-xl text-sm text-slate-700">Auto-reply is <b>{ai.autoReply ? "on" : "off"}</b>. Use the activation button above after saving and testing this provider.</div>
                   <div><label className="label">Provider</label><select className="input" value={asStr(ai.provider, "fallback")} onChange={e => setAi({ ...ai, provider: e.target.value })}><option value="fallback">Fallback (built-in, no external AI)</option><option value="openai">OpenAI API</option><option value="anthropic">Anthropic API</option><option value="gemini">Gemini API</option><option value="ollama">Ollama (self-hosted / server-reachable)</option></select></div>
                   <div><label className="label">Model</label><input className="input" value={asStr(ai.model)} onChange={e => setAi({ ...ai, model: e.target.value })} placeholder="e.g. gpt-4o-mini, claude-sonnet, gemini-1.5-flash, llama3.1" /></div>
                   <div className="sm:col-span-2"><label className="label">Base URL (optional)</label><input className="input" value={asStr(ai.baseUrl)} onChange={e => setAi({ ...ai, baseUrl: e.target.value })} placeholder="Custom endpoint (e.g. http://localhost:11434 for Ollama)" /></div>

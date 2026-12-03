@@ -485,7 +485,7 @@ async function maybeReplyWithAi(
   const effectiveEnabled = configRow ? configRow.enabled : true; // safe default: on
   if (!effectiveEnabled) return;
 
-  const effectiveAutoReply = configRow ? configRow.auto_reply : true; // safe default: help customers, handoff when unsure/sensitive
+  const effectiveAutoReply = configRow ? configRow.auto_reply : false; // no explicit activation => drafts only
   const config = configRow
     ? toAgentConfig(configRow)
     : {

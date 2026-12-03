@@ -3,6 +3,7 @@ import { requireAuth, requireOrgMembership } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
 import { testAiSchema, updateAiConfigSchema } from "./ai.schemas.js";
 import * as aiService from "./ai.service.js";
+import { z } from 'zod';
 
 export async function aiRoutes(app: FastifyInstance): Promise<void> {
   app.addHook("preHandler", requireAuth);
@@ -22,6 +23,11 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
     const input = updateAiConfigSchema.parse(request.body);
     const config = await aiService.updateAiConfig(request.orgId as string, request.authUser!.id, input);
     return reply.send({ config });
+  });
+  app.post('/ai/auto-reply', {preHandler:[requirePermission('ai:manage')]}, async(request,reply)=>{
+    const {enabled}=z.object({enabled:z.boolean()}).strict().parse(request.body);
+    reply.header('Cache-Control','no-store');
+    return aiService.setAiAutoReply(request.orgId!,request.authUser!.id,enabled);
   });
 
   app.post("/ai/test", { preHandler: [requirePermission("ai:manage")] }, async (request, reply) => {

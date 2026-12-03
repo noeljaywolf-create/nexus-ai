@@ -20,7 +20,7 @@ export async function getOnboardingReadiness(orgId: string, userId: string, prof
           (SELECT enabled AND provider IN ('openai','anthropic','gemini','ollama')
           AND CASE WHEN provider='ollama' THEN base_url IS NOT NULL AND base_url <> '' ELSE api_key_encrypted IS NOT NULL AND api_key_encrypted <> '' END
           FROM ai_configs WHERE organization_id=$1), false) AS ai_configured,
-        COALESCE((SELECT auto_reply AND enabled FROM ai_configs WHERE organization_id=$1),true) AS auto_reply,
+         COALESCE((SELECT auto_reply AND enabled FROM ai_configs WHERE organization_id=$1),false) AS auto_reply,
         COALESCE((SELECT send_mode FROM whatsapp_controls WHERE organization_id=$1),$3) AS send_mode,
         COALESCE((SELECT receive_enabled FROM whatsapp_controls WHERE organization_id=$1),true) AS receive_enabled
     `, [orgId, env.WHATSAPP_APP_ID ?? null, env.WHATSAPP_SEND_MODE]);

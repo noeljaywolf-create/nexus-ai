@@ -171,7 +171,7 @@ export function toPublicAiConfig(row: AiConfigRow | null, caps: ResolvedCapabili
   const legacyCaps: PublicCapabilityConfig[] = caps.map((c) => ({ capability: c.capability, provider: c.provider, model: c.model, baseUrl: c.baseUrl, enabled: c.enabled, hasApiKey: !!c.apiKey, source: c.source }));
   if (!row) {
     return {
-      enabled: true, autoReply: true, provider: "fallback", model: null, baseUrl: null, hasApiKey: false,
+      enabled: true, autoReply: false, provider: "fallback", model: null, baseUrl: null, hasApiKey: false,
       systemPrompt: null, knowledge: null, temperature: 0.3, handoffThreshold: 40,
       followup: { enabled: false, delayMinutes: 1440, maxAttempts: 2, templateName: null, templateLanguage: "en_US", text: null },
       sla: { replyDueMinutes: 30, replyOverdueMinutes: 120, handoffOverdueMinutes: 60 },
@@ -260,6 +260,9 @@ async function upsertCapability(client: pg.PoolClient, organizationId: string, c
 export async function updateAiConfig(organizationId: string, userId: string, input: UpdateAiConfigInput): Promise<PublicAiConfig> {
   return withTenantTransaction(organizationId, userId, async (client) => {
     const existing = await getAiConfigRow(organizationId, client);
+    if (input.autoReply === true && !existing?.auto_reply) throw badRequest('Use Enable auto-reply after a live provider check. Saving settings cannot activate automatic sending.');
+    const providerChanged = input.provider !== undefined || input.model !== undefined || input.baseUrl !== undefined || input.apiKey !== undefined ||
+      input.clearApiKey === true || input.enabled === false || input.capabilities?.chat !== undefined;
 
     // Upsert per-capability configs if provided
     if (input.capabilities) {
@@ -329,13 +332,52 @@ export async function updateAiConfig(organizationId: string, userId: string, inp
                  followup_enabled, followup_delay_minutes, followup_max_attempts,
                  followup_template_name, followup_template_language, followup_text,
                  sla_reply_due_minutes, sla_reply_overdue_minutes, sla_handoff_overdue_minutes`,
-      [organizationId, input.enabled ?? existing?.enabled ?? true, input.autoReply ?? existing?.auto_reply ?? true, provider, model, apiKeyEncrypted, baseUrl, systemPrompt, knowledge, temperature, handoffThreshold, followupEnabled, followupDelayMinutes, followupMaxAttempts, followupTemplateName, followupTemplateLanguage, followupText, slaReplyDueMinutes, slaReplyOverdueMinutes, slaHandoffOverdueMinutes],
+       [organizationId, input.enabled ?? existing?.enabled ?? true, providerChanged ? false : (input.autoReply ?? existing?.auto_reply ?? false), provider, model, apiKeyEncrypted, baseUrl, systemPrompt, knowledge, temperature, handoffThreshold, followupEnabled, followupDelayMinutes, followupMaxAttempts, followupTemplateName, followupTemplateLanguage, followupText, slaReplyDueMinutes, slaReplyOverdueMinutes, slaHandoffOverdueMinutes],
     );
+    if(existing?.auto_reply && !rows[0].auto_reply) await cancelQueuedAiReplies(client,organizationId);
 
     await recordAudit({ organizationId, actorUserId: userId, action: "ai.config_updated", resourceType: "ai_config", resourceId: organizationId, metadata: { provider, enabled: input.enabled ?? existing?.enabled ?? true, capabilities: input.capabilities ? Object.keys(input.capabilities) : [] } }, client);
 
     const caps = await getResolvedCapabilities(organizationId, client);
     return toPublicAiConfig(rows[0] as AiConfigRow, caps);
+  });
+}
+
+async function cancelQueuedAiReplies(client:pg.PoolClient,organizationId:string):Promise<number> {
+  const jobs=await client.query(`UPDATE outbound_jobs j SET status='cancelled',lease_token=NULL,leased_until=NULL,last_error='AI_PAUSED',updated_at=now()
+    FROM messages m WHERE j.message_id=m.id AND m.organization_id=$1 AND m.sender='ai' AND j.status IN ('pending','retry','claimed') RETURNING j.message_id`,[organizationId]);
+  if(jobs.rows.length) await client.query(`UPDATE messages SET status='cancelled' WHERE organization_id=$1 AND id=ANY($2::uuid[]) AND status='queued'`,[organizationId,jobs.rows.map(r=>r.message_id)]);
+  return jobs.rows.length;
+}
+
+/** Explicit workspace activation. A live provider probe must succeed; a fallback draft never qualifies. */
+export async function setAiAutoReply(organizationId: string, userId: string, enabled: boolean) {
+  if (!enabled) return withTenantTransaction(organizationId,userId,async client => {
+    await client.query(`INSERT INTO ai_configs(organization_id,enabled,auto_reply,provider) VALUES($1,true,false,'fallback')
+      ON CONFLICT(organization_id) DO UPDATE SET auto_reply=false,updated_at=now()`,[organizationId]);
+    // Cancel unsent AI jobs only. Sending/unknown outcomes must be reconciled, never called cancelled.
+    const cancelled=await cancelQueuedAiReplies(client,organizationId);
+    await recordAudit({organizationId,actorUserId:userId,action:'ai.auto_reply_disabled',resourceType:'ai_config',resourceId:organizationId,metadata:{cancelledQueuedJobs:cancelled}},client);
+    return {enabled:false,providerVerified:false,cancelledQueuedJobs:cancelled,message:'Automatic replies disabled. In-flight sends may still need provider reconciliation.'};
+  });
+  const snapshot=await withTenantTransaction(organizationId,userId,async client => {
+    const row=await getAiConfigRow(organizationId,client);
+    if(!row?.enabled || !row.api_key_encrypted && row.provider !== 'ollama' || row.provider === 'fallback')
+      throw badRequest('Configure and save an enabled, working AI chat provider before enabling auto-reply. Rule-based drafts cannot auto-send.');
+    return {provider:row.provider,model:row.model,apiKeyEncrypted:row.api_key_encrypted,baseUrl:row.base_url,updatedAt:(await client.query('SELECT updated_at FROM ai_configs WHERE organization_id=$1',[organizationId])).rows[0].updated_at};
+  });
+  const decision=await testAi(organizationId,userId,'Hello, I would like to know more about your business.');
+  if(decision.source !== 'llm' || !decision.reply?.trim())
+    throw badRequest(`AI provider check failed for ${snapshot.provider}: ${decision.handoffReason || 'no usable provider reply'}. Automatic replies remain off. Check the API key/model and run a test.`);
+  return withTenantTransaction(organizationId,userId,async client => {
+    const row=await getAiConfigRow(organizationId,client);
+    const current=(await client.query('SELECT updated_at FROM ai_configs WHERE organization_id=$1 FOR UPDATE',[organizationId])).rows[0];
+    if(!row || row.provider!==snapshot.provider || row.model!==snapshot.model || row.api_key_encrypted!==snapshot.apiKeyEncrypted ||
+      row.base_url!==snapshot.baseUrl || current.updated_at.getTime()!==snapshot.updatedAt.getTime())
+      throw badRequest('AI settings changed during the provider test. Run activation again.');
+    await client.query('UPDATE ai_configs SET auto_reply=true,updated_at=now() WHERE organization_id=$1',[organizationId]);
+    await recordAudit({organizationId,actorUserId:userId,action:'ai.auto_reply_enabled',resourceType:'ai_config',resourceId:organizationId,metadata:{provider:row.provider,model:row.model,providerVerified:true}},client);
+    return {enabled:true,providerVerified:true,provider:row.provider,message:'Provider responded; automatic replies enabled for this workspace. Existing consent, handoff and WhatsApp window checks remain in force.'};
   });
 }
 

@@ -306,7 +306,11 @@ export async function decideReply(input: AgentInput): Promise<AgentDecision> {
     };
   } catch (error) {
     console.warn(`[ai] provider "${input.config.provider}" failed, using rule-based fallback: ${(error as Error).message}`);
-    return { ...ruleBasedDecision(input), source: "fallback" };
+    const detail = (error as Error).message;
+    // Provider adapters return controlled status/missing-key errors. Never expose
+    // arbitrary upstream response text, tokens or prompt contents in the UI.
+    const reason = /HTTP \d{3}/.exec(detail)?.[0] ?? (/key is missing|DNS resolution failed|empty completion|model name is invalid/.exec(detail)?.[0] ?? 'provider unavailable or invalid response');
+    return { ...ruleBasedDecision(input), source: "fallback", handoff: true, handoffReason: `${input.config.provider} ${reason}; no automatic reply sent` };
   }
 }
 
