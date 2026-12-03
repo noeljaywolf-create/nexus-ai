@@ -3,7 +3,9 @@ import { z } from "zod";
 import { requireAuth, requireOrgMembership } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
 import { adActionSchema, createAdAccountSchema, createAdPlanSchema } from "./ads.schemas.js";
-import { createAdAccount, createAdPlan, getAdInsights, getAdsIntegrationStatus, listAdAccounts, listAdPlans, performAdAction, syncAdsData } from "./ads.service.js";
+import { createAdAccount, createAdPlan, getAdInsights, getAdsIntegrationStatus, listAdAccounts, listAdPlans, performAdAction, previewMetaAdPlan, syncAdsData } from "./ads.service.js";
+import { metaAdSpecSchema } from "./meta-publisher.js";
+import { listMetaPublications, requestPausedMetaPublication } from "./meta-publication.service.js";
 import { forbidden } from '../../errors.js';
 import { marketingProvider, marketingSaveSchema, conversionPreviewSchema } from './marketing.schemas.js';
 import { listMarketingConfigurations, saveMarketingConfiguration, verifyMarketingConfiguration, previewMarketingConversion } from './marketing.service.js';
@@ -83,6 +85,13 @@ export async function adsRoutes(app: FastifyInstance): Promise<void> {
       const { url } = buildMetaAuthUrl({ orgId: request.orgId!, userId: request.authUser!.id, redirectUri, returnTo: safeMetaReturnTo(q.returnTo) });
       reply.header('Cache-Control','no-store');
       return { url };
+    });
+    authed.get('/ads/oauth/meta/publish/start', {preHandler:admin}, async (request,reply) => {
+      if (!metaConnectAvailable()) throw forbidden('Meta publishing authorization is not configured on this server.');
+      const redirectUri = metaRedirectUri(request.headers.host, request.protocol);
+      const { url } = buildMetaAuthUrl({ orgId: request.orgId!, userId: request.authUser!.id, redirectUri, purpose: 'publish' });
+      reply.header('Cache-Control','no-store');
+      return { url, note: 'This grants publishing permissions only. It does not approve a plan, create an ad or authorize spend.' };
     });
     authed.get('/ads/google/ga4/properties', {preHandler:admin}, async (request,reply) => {
       const q = z.object({ includeStreams: z.coerce.boolean().default(true) }).parse(request.query ?? {});
@@ -181,6 +190,15 @@ export async function adsRoutes(app: FastifyInstance): Promise<void> {
     authed.post("/ads/accounts", { preHandler: [requirePermission("campaign:create")] }, async (request, reply) => reply.code(201).send({ account: await createAdAccount(request.orgId!, request.authUser!.id, createAdAccountSchema.parse(request.body)) }));
     authed.get("/ads/plans", { preHandler: [requirePermission("campaign:read")] }, async (request) => listAdPlans(request.orgId!, request.authUser!.id));
     authed.post("/ads/plans", { preHandler: [requirePermission("campaign:create")] }, async (request, reply) => reply.code(201).send({ plan: await createAdPlan(request.orgId!, request.authUser!.id, createAdPlanSchema.parse(request.body)) }));
+    authed.get("/ads/meta/publications", { preHandler: [requirePermission("campaign:read")] }, async request => listMetaPublications(request.orgId!,request.authUser!.id));
+    authed.post("/ads/plans/:id/meta/preview", { preHandler: [requirePermission("campaign:update")] }, async request => {
+      const { id } = z.object({ id: z.uuid() }).parse(request.params);
+      return previewMetaAdPlan(request.orgId!, request.authUser!.id, id, metaAdSpecSchema.parse(request.body));
+    });
+    authed.post("/ads/plans/:id/meta/request-paused-creation", { preHandler: [requirePermission("campaign:update")] }, async request => {
+      const { id } = z.object({ id: z.uuid() }).parse(request.params);
+      return requestPausedMetaPublication(request.orgId!,request.authUser!.id,id,metaAdSpecSchema.parse(request.body));
+    });
     authed.post("/ads/plans/:id/actions", { preHandler: [requirePermission("campaign:update")] }, async (request) => {
       const { id } = z.object({ id: z.uuid() }).parse(request.params);
       return performAdAction(request.orgId!, request.authUser!.id, id, adActionSchema.parse(request.body));

@@ -6,7 +6,7 @@ import { badRequest } from "../../errors.js";
 import { recordAudit } from "../audit/audit.service.js";
 
 export type MetaOAuthProvider = "meta_ads";
-type OAuthState = { orgId: string; userId: string; provider: MetaOAuthProvider; purpose: "connect"; nonce: string; exp: number; returnTo?: string };
+type OAuthState = { orgId: string; userId: string; provider: MetaOAuthProvider; purpose: "connect" | "publish"; nonce: string; exp: number; returnTo?: string };
 
 const signKey = () => env.SECRETS_ENCRYPTION_KEY || env.JWT_SECRET;
 function b64url(buf: Buffer | string) { return Buffer.from(buf).toString("base64url"); }
@@ -56,7 +56,7 @@ export function verifyOAuthState(raw: string): OAuthState {
   if (a.length !== b.length || !timingSafeEqual(a, b)) throw badRequest("Invalid or expired Meta connection request. Please try again.");
   let state: OAuthState;
   try { state = JSON.parse(fromB64url(body)); } catch { throw badRequest("Invalid or expired Meta connection request. Please try again."); }
-  if (!state?.orgId || !state?.userId || state.provider !== "meta_ads" || state.purpose !== "connect") throw badRequest("Invalid Meta connection request. Please try again.");
+  if (!state?.orgId || !state?.userId || state.provider !== "meta_ads" || !["connect", "publish"].includes(state.purpose)) throw badRequest("Invalid Meta connection request. Please try again.");
   if (!state.exp || Date.now() > state.exp) throw badRequest("Meta connection request expired. Please try again.");
   return state;
 }
@@ -66,25 +66,25 @@ export function scopeForMetaProvider(_provider: MetaOAuthProvider) {
   return "ads_read";
 }
 
-export function buildMetaAuthUrl(input: { orgId: string; userId: string; redirectUri: string; returnTo?: string }) {
+export function buildMetaAuthUrl(input: { orgId: string; userId: string; redirectUri: string; returnTo?: string; purpose?: "connect" | "publish" }) {
   const appId = metaAppId();
   if (!appId) throw badRequest("Meta Connect is not set up on this server yet. A one-time platform setup is required.");
-  const payload: Omit<OAuthState, "nonce" | "exp"> = { orgId: input.orgId, userId: input.userId, provider: "meta_ads", purpose: "connect" };
+  const payload: Omit<OAuthState, "nonce" | "exp"> = { orgId: input.orgId, userId: input.userId, provider: "meta_ads", purpose: input.purpose ?? "connect" };
   if (input.returnTo) payload.returnTo = input.returnTo;
   const state = createOAuthState(payload);
   const url = new URL(`https://www.facebook.com/${env.WHATSAPP_API_VERSION}/dialog/oauth`);
   url.searchParams.set("client_id", appId);
   url.searchParams.set("redirect_uri", input.redirectUri);
   url.searchParams.set("response_type", "code");
-  url.searchParams.set("scope", scopeForMetaProvider("meta_ads"));
+  url.searchParams.set("scope", payload.purpose === "publish" ? "ads_management,pages_manage_ads,pages_read_engagement,pages_show_list" : scopeForMetaProvider("meta_ads"));
   url.searchParams.set("state", state);
   return { url: url.toString(), state };
 }
 
-async function graphGet(path: string, params: Record<string, string>) {
+async function graphGet(path: string, params: Record<string, string>, bearer?: string) {
   const url = new URL(`https://graph.facebook.com/${env.WHATSAPP_API_VERSION}/${path}`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
-  const res = await fetch(url.toString(), { redirect: "error", signal: AbortSignal.timeout(15000) });
+  const res = await fetch(url.toString(), { ...(bearer ? {headers:{authorization:`Bearer ${bearer}`}} : {}),redirect: "error", signal: AbortSignal.timeout(15000) });
   let body: any; try { body = await res.json(); } catch { body = {}; }
   return { ok: res.ok, status: res.status, body };
 }
@@ -106,18 +106,25 @@ async function exchangeCode(code: string, redirectUri: string) {
 export async function completeMetaConnect(input: { code: string; state: string; redirectUri: string }) {
   const state = verifyOAuthState(input.state);
   const tokens = await exchangeCode(input.code, input.redirectUri);
+  if (state.purpose === "publish") {
+    const permissions = await graphGet("me/permissions", {}, tokens.accessToken);
+    const granted = new Set((permissions.body?.data ?? []).filter((x: any) => x.status === "granted").map((x: any) => x.permission));
+    if (!permissions.ok || !["ads_management", "pages_manage_ads", "pages_read_engagement", "pages_show_list"].every(p => granted.has(p)))
+      throw badRequest("Meta has not granted all required ad publishing and Page permissions; no publishing token was stored");
+  }
   await withTenantTransaction(state.orgId, state.userId, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`${state.orgId}:marketing:meta_ads`]);
     const old = (await client.query("SELECT * FROM marketing_integrations WHERE organization_id=$1 AND provider='meta_ads' FOR UPDATE", [state.orgId])).rows[0];
     let secrets: Record<string, string> = {};
     try { if (old?.secrets_encrypted) secrets = JSON.parse(decryptSecret(old.secrets_encrypted)); } catch { secrets = {}; }
-    secrets.accessToken = tokens.accessToken;
+    secrets[state.purpose === "publish" ? "publishingAccessToken" : "accessToken"] = tokens.accessToken;
     const existingConfig = old?.config && typeof old.config === "object" ? old.config : {};
-    const config = { mappings: [], ...existingConfig };
+    const config = { mappings: [], ...existingConfig,
+      ...(state.purpose === "publish" ? { publishingTokenExpiresAt: typeof tokens.expiresIn === 'number' ? new Date(Date.now() + tokens.expiresIn * 1000).toISOString() : null } : {}) };
     const { rows } = await client.query(`INSERT INTO marketing_integrations (organization_id,provider,config,secrets_encrypted) VALUES ($1,'meta_ads',$2,$3)
       ON CONFLICT (organization_id,provider) DO UPDATE SET secrets_encrypted=$3, revision=marketing_integrations.revision+1,
       verified_at=NULL,last_checked_at=NULL,verification=NULL,updated_at=now() RETURNING *`, [state.orgId, JSON.stringify(config), encryptSecret(JSON.stringify(secrets))]);
-    await recordAudit({ organizationId: state.orgId, actorUserId: state.userId, action: "marketing.meta_connected", resourceType: "marketing_integration", metadata: { provider: "meta_ads", revision: rows[0].revision, via: "oauth", scope: scopeForMetaProvider("meta_ads") } }, client);
+    await recordAudit({ organizationId: state.orgId, actorUserId: state.userId, action: state.purpose === 'publish' ? 'marketing.meta_publish_authorized' : 'marketing.meta_connected', resourceType: "marketing_integration", metadata: { provider: "meta_ads", revision: rows[0].revision, via: "oauth", purpose: state.purpose } }, client);
   });
   return state;
 }

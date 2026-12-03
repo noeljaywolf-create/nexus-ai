@@ -72,6 +72,11 @@ async function dispatchExecution(organizationId: string, userId: string, req: an
     return { kind: "content", ...res };
   }
 
+  if (actionType === "ads.meta_publish" && resourceId) {
+    const { executeApprovedMetaPublication } = await import("../ads/meta-publication.service.js");
+    return { kind: "meta_ad_creation", ...await executeApprovedMetaPublication(organizationId,userId,resourceId,req.id,payload ?? {}) };
+  }
+
   if (actionType.startsWith("ads.") && resourceId) {
     const { executeApprovedAdAction } = await import("../ads/ads.service.js");
     const res = await executeApprovedAdAction(organizationId, userId, resourceId, payload ?? {});

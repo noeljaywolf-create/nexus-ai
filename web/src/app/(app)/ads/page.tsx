@@ -123,15 +123,6 @@ export default function AdsPage() {
     finally { setInsightsLoading(null); }
   };
 
-  const act = async (id: string, action: string) => {
-    setErr(null); setMsg(null);
-    try {
-      const r = await api<{ executed?: boolean }>(`/ads/plans/${id}/actions`, { method: "POST", body: JSON.stringify({ action }) });
-      setMsg(r.executed ? `Action ${action} executed (scaffold/log)` : "Approval requested for ad action (review in Approvals)");
-      void load();
-    } catch (e: unknown) { setErr(getErrorMessage(e, "Ad action failed")); }
-  };
-
   const sync = async (provider?: string) => {
     setBusy(true); setErr(null); setMsg(null);
     try {
@@ -152,7 +143,7 @@ export default function AdsPage() {
   return (
     <div className="space-y-6">
       <Link href="/ads/configuration" className="btn-secondary inline-flex">Connect analytics & ad accounts</Link>
-      <div><h1 className="text-2xl font-semibold">Ads (Meta & Google, governed)</h1><p className="text-sm text-slate-500 mt-1">Create and manage ad plans with your own creatives (BYO from Content) or AI-generated assets. Connect Meta Ads Manager / Google Ads accounts, prepare campaigns, and control spend with approvals. Live API sync/delivery requires provider OAuth/credentials configured on the server.</p></div>
+      <div><h1 className="text-2xl font-semibold">Ads (Meta & Google, governed)</h1><p className="text-sm text-slate-500 mt-1">Prepare local ad plans and view read-only reporting. NEXUS does not currently publish ads or change budgets in Meta or Google. A saved account or approved local plan is not a published ad.</p></div>
       {msg && <Alert variant="success" dismissible onDismiss={() => setMsg(null)}>{msg}</Alert>}
       {err && <Alert variant="error" dismissible onDismiss={() => setErr(null)}>{err}</Alert>}
       {loading && <LoadingState label="Loading ads..." />}
@@ -250,7 +241,7 @@ export default function AdsPage() {
           </div>
 
           <button className="btn-primary w-full" onClick={create} disabled={busy}>{busy ? "Creating..." : "Create draft plan"}</button>
-          <div className="text-xs text-slate-500">Drafting is allowed. Launch, pause, and budget changes are approval-gated by policy and spend thresholds.</div>
+          <div className="text-xs text-amber-800">Draft only. Launch, pause, and budget changes are unavailable until a verified, approval-gated Meta publishing connection is deployed.</div>
         </section>
       </div>
 
@@ -264,7 +255,7 @@ export default function AdsPage() {
             return (<div key={p.id} className="border rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div><div className="font-medium">{p.name}</div><div className="text-xs text-slate-500">{p.provider} • {p.objective || "objective n/a"} • daily {p.dailyBudgetCents ?? "-"}c{pcs.length ? ` • ${pcs.length} creative(s)` : ""}{p.metadata?.campaignId ? " • linked campaign" : ""}{p.externalCampaignId || p.metadata?.externalAdId ? ` • ext ${p.externalCampaignId || p.metadata?.externalAdId}` : ""}</div></div>
-                <span className={`badge ${p.status === "active" ? "bg-emerald-100 text-emerald-700" : p.status === "pending_approval" ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-700"}`}>{p.status}</span>
+                 <span className="badge bg-amber-100 text-amber-700">{p.externalCampaignId?.startsWith("log_") ? "Recorded only — not published" : `Local ${p.status} — not verified as published`}</span>
               </div>
               {pcs.length > 0 && (
                 <div className="space-y-2">
@@ -272,7 +263,7 @@ export default function AdsPage() {
                   {(pcs[0]?.headline || pcs[0]?.primaryText) && <div className="text-xs text-slate-600"><span className="font-medium">Sample copy:</span> {pcs[0].headline ? <span>{pcs[0].headline}</span> : null}{pcs[0].headline && pcs[0].primaryText ? " - " : ""}{pcs[0].primaryText ? <span>{pcs[0].primaryText}</span> : null}</div>}
                 </div>
               )}
-              <div className="flex flex-wrap gap-2"><button className="btn-primary text-xs" onClick={() => act(p.id, "launch")}>Launch</button><button className="btn-secondary text-xs" onClick={() => act(p.id, "pause")}>Pause</button><button className="btn-secondary text-xs" onClick={() => act(p.id, "update_budget")}>Request budget change</button><button className="btn-secondary text-xs" onClick={() => loadInsights(p.id)} disabled={insightsLoading === p.id}>{insightsLoading === p.id ? "Loading..." : "View insights & conversions"}</button></div>
+               <div className="flex flex-wrap gap-2"><button className="btn-secondary text-xs" onClick={() => loadInsights(p.id)} disabled={insightsLoading === p.id}>{insightsLoading === p.id ? "Loading..." : "View insights & conversions"}</button><span className="text-xs text-amber-800 self-center">Publishing and spend controls are not connected; no ad will be launched from this plan yet.</span></div>
               {ins && (
                 <div className="rounded-lg border bg-slate-50 p-3 text-sm space-y-2">
                   <div className="font-medium">Insights (in-platform tracked data)</div>

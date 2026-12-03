@@ -65,17 +65,15 @@ try {
   check(approved.json().request.status === "executed", "Approving executes gated content publish (scaffold)");
   check(approved.json().result?.item?.status === "published", "Approved content is published (scaffold execution)");
 
-  // Ads: create plan -> action requires approval -> approve executes
+  // Local drafts cannot claim Meta delivery via historical scaffold actions.
   const plan = await app.inject({ method: "POST", url: "/api/v1/ads/plans", headers: a.headers, payload: { name: "Local Leads", provider: "meta", dailyBudgetCents: 2000 } });
   assert.equal(plan.statusCode, 201, plan.body);
   const planId = plan.json().plan.id as string;
   const action = await app.inject({ method: "POST", url: `/api/v1/ads/plans/${planId}/actions`, headers: a.headers, payload: { action: "launch" } });
-  assert.equal(action.statusCode, 200, action.body);
-  check(action.json().executed === false && action.json().approval?.status === "pending", "Ad launch creates pending approval by default");
-  const adApproval = action.json().approval.id as string;
-  const adApproved = await app.inject({ method: "POST", url: `/api/v1/approvals/${adApproval}/approve`, headers: a.headers, payload: {} });
-  assert.equal(adApproved.statusCode, 200, adApproved.body);
-  check(adApproved.json().request.status === "executed" && adApproved.json().result?.plan?.status === "active", "Approved ad action executes (scaffold)");
+  assert.equal(action.statusCode, 400, action.body);
+  check(action.body.includes("not connected to Meta"), "Fake ad launch is blocked, not approved or marked active");
+  const stillDraft = await app.inject({ method: "GET", url: "/api/v1/ads/plans", headers: a.headers });
+  check(stillDraft.json().plans.some((p: any) => p.id === planId && p.status === 'draft' && !p.externalCampaignId), "Blocked launch left draft unchanged");
 
   // Policy can allow auto publish within org rules
   const policy = await app.inject({ method: "PUT", url: "/api/v1/automation/policy", headers: a.headers, payload: { autoPublishContent: true } });
