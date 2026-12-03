@@ -25,4 +25,8 @@ if (!needsHumanReview("Hello", { ...fallback, source: "llm" }, [{ role: "assista
   throw new Error("Repeated answers must not be sent again");
 if (needsHumanReview("Hello", { ...fallback, source: "llm" }, []))
   throw new Error("A normal fresh LLM answer should remain eligible");
+for (const enquiry of ["Do you have two 5L paint tins in stock?", "What is the price?", "Can you reserve it for pickup?", "Do you deliver?"]) {
+  if (!needsHumanReview(enquiry, { ...fallback, source: "llm", reply: "Yes, we have it." }, []))
+    throw new Error(`Transactional enquiry must require human review: ${enquiry}`);
+}
 console.log("PASS WhatsApp auto-reply fail-closed, partnership, frustration and repetition guards");

@@ -317,6 +317,10 @@ export async function decideReply(input: AgentInput): Promise<AgentDecision> {
 /** Only a working LLM may speak automatically; sensitive/repeated replies need a person. */
 export function needsHumanReview(latestMessage: string, decision: AgentDecision, history: LlmMessage[]): boolean {
   if (decision.handoff || decision.source !== "llm") return true;
+  // The model may still assert availability or a price that the catalog has not
+  // verified. Until structured fact-checking exists, do not auto-send answers
+  // to transactional enquiries, even when the provider returns valid JSON.
+  if (/\b(stock|available|availability|inventory|price|cost|how much|reserve|reservation|deliver|delivery|shipping|refund|return)\b/i.test(latestMessage)) return true;
   if (/\b(partnership|partnering|collaboration|collaborate|are you crazy)\b|\bi said\b/i.test(latestMessage)) return true;
   const normalize = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
   return history.some((message) => message.role === "assistant" && normalize(message.content) === normalize(decision.reply));
