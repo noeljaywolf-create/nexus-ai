@@ -120,6 +120,7 @@ export default function SettingsPage() {
   const [newKey, setNewKey] = useState({ name: "", scopes: ["campaigns:read", "conversations:read"] as string[] });
   // Simple setup (non-technical)
   const [profile, setProfile] = useState<SimpleProfile>({ about: "", hours: "", policies: "", preset: "general" });
+  const [businessOpen, setBusinessOpen] = useState(true);
   const [simpleMsg, setSimpleMsg] = useState<string | null>(null);
   const [simpleErr, setSimpleErr] = useState<string | null>(null);
   const [savingSimple, setSavingSimple] = useState(false);
@@ -313,6 +314,8 @@ export default function SettingsPage() {
       const r = await api<JsonRecord>("/ai/config", { method: "PUT", body: JSON.stringify(payload) });
       setAi(asRec(r.config) && Object.keys(asRec(r.config)).length ? asRec(r.config) : r);
        setSimpleMsg("Business information saved for draft suggestions. Automatic replies require a working provider and separate activation above.");
+       setProfile({ about: "", hours: "", policies: "", preset: "general" });
+       setBusinessOpen(false);
     } catch (e: unknown) { setSimpleErr(getErrorMessage(e, "Could not save setup")); }
     finally { setSavingSimple(false); }
   };
@@ -546,24 +549,37 @@ export default function SettingsPage() {
           <label className="flex items-center gap-3 p-3 border rounded-xl bg-white"><input type="checkbox" checked={ai ? !!ai.enabled : true} onChange={e => setAi({ ...(ai || {}), enabled: e.target.checked })} /><div><div className="font-medium">Agent on</div><div className="text-xs text-slate-500">Let NEXUS help with customer messages.</div></div></label>
            <div className="p-3 border rounded-xl bg-white space-y-2"><div className="font-medium">Automatic replies: <span className={ai?.autoReply ? "text-emerald-700" : "text-amber-700"}>{ai?.autoReply ? "On" : "Off"}</span></div><p className="text-xs text-slate-600">Enable checks your saved provider now. Saving setup alone never activates replies.</p><button type="button" className={ai?.autoReply ? "btn-secondary" : "btn-primary"} disabled={autoReplyBusy || savingAi || savingSimple} onClick={() => changeAutoReply(!ai?.autoReply)}>{autoReplyBusy ? "Checking…" : ai?.autoReply ? "Turn off auto-reply" : "Check provider & enable auto-reply"}</button></div>
         </div>
-        <div className="grid sm:grid-cols-3 gap-3 items-end">
-          <div className="sm:col-span-2">
-            <label className="label">Business type (quick preset)</label>
-            <select className="input" value={profile.preset} onChange={e => applyPreset(e.target.value)}>
-              {Object.entries(PRESETS).map(([k,v]) => <option key={k} value={k}>{v.label}</option>)}
-            </select>
-            <p className="text-xs text-slate-500 mt-1">Pick a preset to fill examples, then edit in your own words.</p>
+        {!businessOpen ? (
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-white p-3">
+            <p className="text-sm text-slate-600">Business information saved. Add more details any time.</p>
+            <button type="button" className="btn-secondary" onClick={() => setBusinessOpen(true)}>Add business information</button>
           </div>
-        </div>
-        <div className="grid gap-3">
-          <div><label className="label">What do you do? (products/services)</label><textarea className="input min-h-[90px] bg-white" value={profile.about} onChange={e => setProfile({ ...profile, about: e.target.value })} placeholder="Example: We offer products and services and can help with information, availability, and next steps." /></div>
-          <div><label className="label">Hours & how to reach you</label><textarea className="input min-h-[80px] bg-white" value={profile.hours} onChange={e => setProfile({ ...profile, hours: e.target.value })} placeholder="Example: Open Mon-Sat, 9:00-18:00 (local time). Message us here or share the best contact method." /></div>
-          <div><label className="label">Key policies (pricing, refunds, bookings, delivery, etc.)</label><textarea className="input min-h-[80px] bg-white" value={profile.policies} onChange={e => setProfile({ ...profile, policies: e.target.value })} placeholder="Example: We confirm availability and final pricing before committing. Refunds, complaints, and sensitive issues are handled by our team." /></div>
-        </div>
-        <div className="flex flex-wrap gap-2 items-center">
-          <button className="btn-primary" onClick={saveSimple} disabled={savingSimple}>{savingSimple ? "Saving…" : "Save setup"}</button>
-          <span className="text-xs text-slate-500">Business details improve drafts; a working AI provider is required for automatic live replies.</span>
-        </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-sm font-medium text-slate-800">Business information</p>
+              <button type="button" className="text-sm text-slate-500 hover:underline" onClick={() => setBusinessOpen(false)}>Collapse</button>
+            </div>
+            <div className="grid sm:grid-cols-3 gap-3 items-end">
+              <div className="sm:col-span-2">
+                <label className="label">Business type (quick preset)</label>
+                <select className="input" value={profile.preset} onChange={e => applyPreset(e.target.value)}>
+                  {Object.entries(PRESETS).map(([k,v]) => <option key={k} value={k}>{v.label}</option>)}
+                </select>
+                <p className="text-xs text-slate-500 mt-1">Pick a preset to fill examples, then edit in your own words.</p>
+              </div>
+            </div>
+            <div className="grid gap-3">
+              <div><label className="label">What do you do? (products/services)</label><textarea className="input min-h-[90px] bg-white" value={profile.about} onChange={e => setProfile({ ...profile, about: e.target.value })} placeholder="Example: We offer products and services and can help with information, availability, and next steps." /></div>
+              <div><label className="label">Hours & how to reach you</label><textarea className="input min-h-[80px] bg-white" value={profile.hours} onChange={e => setProfile({ ...profile, hours: e.target.value })} placeholder="Example: Open Mon-Sat, 9:00-18:00 (local time). Message us here or share the best contact method." /></div>
+              <div><label className="label">Key policies (pricing, refunds, bookings, delivery, etc.)</label><textarea className="input min-h-[80px] bg-white" value={profile.policies} onChange={e => setProfile({ ...profile, policies: e.target.value })} placeholder="Example: We confirm availability and final pricing before committing. Refunds, complaints, and sensitive issues are handled by our team." /></div>
+            </div>
+            <div className="flex flex-wrap gap-2 items-center">
+              <button className="btn-primary" onClick={saveSimple} disabled={savingSimple}>{savingSimple ? "Saving…" : "Save setup"}</button>
+              <span className="text-xs text-slate-500">Business details improve drafts; a working AI provider is required for automatic live replies.</span>
+            </div>
+          </>
+        )}
 
         <div className="border-t pt-4 space-y-3">
            <h3 className="font-medium">Local AI: Ollama (no external API key)</h3>

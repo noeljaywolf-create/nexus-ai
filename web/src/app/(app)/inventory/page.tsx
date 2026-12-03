@@ -182,8 +182,8 @@ export default function InventoryPage() {
       if (rows.length < 2) { setErr("CSV must include a header row and at least one data row."); return; }
       const headers = rows[0].map((h) => h.trim().toLowerCase());
       const idx = (name: string) => headers.indexOf(name.toLowerCase());
-      const nameI = idx("name");
-      if (nameI < 0) { setErr("CSV must include a 'name' column."); return; }
+      const nameI = [ "name", "title", "product", "item", "product_name", "item_name" ].map(idx).find(i => i >= 0) ?? -1;
+      if (nameI < 0) { setErr("CSV must include a 'name' column (also accepted: title, product, item)."); return; }
       const skuI = idx("sku"), descI = idx("description"), catI = idx("category"), priceI = idx("price"), curI = idx("currency"), stockI = idx("stockquantity"), trackI = idx("trackstock"), statusI = idx("status");
       let created = 0, failed = 0; const errors: string[] = [];
       for (let r = 1; r < rows.length; r++) {
