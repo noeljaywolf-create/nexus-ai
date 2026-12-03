@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { AppIcon, type AppIconName } from "@/components/app-icon";
-import { Avatar, Channel, Empty, ErrorState, Status, Time, explicitMoney } from "@/components/workspace-ui";
+import { AppIcon } from "@/components/app-icon";
+import { Avatar, Empty, ErrorState, Status, Time, explicitMoney } from "@/components/workspace-ui";
 import { attentionQueues, type InboxCounts } from "@/lib/workspace-data";
 import { useWorkspaceQuery } from "@/lib/workspace-query";
 
@@ -14,30 +14,20 @@ type Activity = { id: string; customer: string; event: string; status: string; t
 const activityLinks = { conversation: "/inbox?conversationId=", order: "/orders?orderId=", approval: "/approvals?approvalId=" };
 const dayLabel = (day: string) => {
   const date = new Date(day);
-  if (Number.isNaN(date.getTime())) return day;
-  return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" }).format(date);
+  return Number.isNaN(date.getTime()) ? day : new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" }).format(date);
 };
-
-function Metric({ icon, label, children }: { icon: AppIconName; label: string; children: React.ReactNode }) {
-  return <div className="ws-metric"><span><AppIcon name={icon}/>{label}</span><div>{children}</div></div>;
-}
+const number = (value: number) => value.toLocaleString();
 
 function ActivityChart({ points }: { points: Point[] }) {
   const peak = Math.max(0, ...points.map(point => point.count));
-  const step = Math.max(1, Math.ceil(peak / 4));
-  const ticks = [4, 3, 2, 1, 0].map(value => value * step);
+  if (!peak) return <div className="ws-trend-empty">No new conversations in this period. The trend will appear when customers start a chat.</div>;
   const dates = [points[0], points[Math.floor(points.length / 2)], points[points.length - 1]];
-  if (!peak) return <Empty title="No conversations in this period" description="New WhatsApp conversations will appear here as they arrive." />;
   return <>
-    <div className="ws-chart" aria-hidden="true">
-      <div className="ws-chart-axis">{ticks.map(tick => <span key={tick}>{tick}</span>)}</div>
-      <div className="ws-chart-plot">
-        <div className="ws-chart-grid">{ticks.map(tick => <span key={tick}/>)}</div>
-        <div className="ws-chart-bars">{points.map(point => <div key={point.day} title={`${dayLabel(point.day)} · ${point.count} new conversations`}><span style={{ height: `${point.count / ticks[0] * 100}%` }} /></div>)}</div>
-      </div>
-      <div className="ws-chart-dates">{dates.map((point, index) => <span key={index}>{dayLabel(point.day)}</span>)}</div>
+    <div className="ws-trend" role="img" aria-label={`Daily new WhatsApp conversations, ${number(points.reduce((sum, point) => sum + point.count, 0))} total. Daily values are available in the table below.`}>
+      <div className="ws-trend-bars" aria-hidden="true">{points.map(point => <span key={point.day} title={`${dayLabel(point.day)}: ${point.count} new conversations`} style={{ height: `${Math.max(3, point.count / peak * 100)}%` }} className={point.count ? "ws-trend-active" : ""}/>)}</div>
+      <div className="ws-trend-dates" aria-hidden="true">{dates.map((point, index) => <span key={index}>{dayLabel(point.day)}</span>)}</div>
     </div>
-    <details className="ws-chart-table"><summary>Daily conversation counts</summary>
+    <details className="ws-chart-table"><summary>View daily counts</summary>
       <div><table><thead><tr><th scope="col">Date (UTC)</th><th scope="col">New conversations</th></tr></thead>
         <tbody>{points.map(point => <tr key={point.day}><td>{dayLabel(point.day)}</td><td>{point.count}</td></tr>)}</tbody></table></div>
     </details>
@@ -51,65 +41,79 @@ export default function DashboardPage() {
   const performance = useWorkspaceQuery<Performance>(`/operations/whatsapp-performance?days=${days}`, revision);
   const counts = useWorkspaceQuery<InboxCounts>("/operations/inbox-counts", revision, 12000);
   const activity = useWorkspaceQuery<{ items: Activity[] }>("/operations/workspace-activity", revision, 12000);
-  const result = performance.data;
+  const result = performance.error ? null : performance.data;
+  const queueCounts = counts.error ? null : counts.data;
+  const recent = activity.error ? null : activity.data;
   const points = result?.activity ?? [];
-  const range = points.length ? `${dayLabel(points[0].day)} – ${dayLabel(points[points.length - 1].day)} · UTC` : "UTC days";
-  const number = (value: number) => value.toLocaleString();
+  const range = points.length ? `${dayLabel(points[0].day)} – ${dayLabel(points[points.length - 1].day)} · UTC` : "UTC calendar days";
+  const priority = queueCounts ? attentionQueues.reduce((sum, queue) => sum + queueCounts[queue.id], 0) : null;
 
   return <div className="ws-overview">
-    <div className="ws-page-heading"><div><h1>Overview</h1><p>WhatsApp sales and service activity</p></div>
-      <Link href="/inbox" className="ws-control ws-primary"><AppIcon name="inbox"/>Open inbox <span aria-hidden="true">→</span></Link>
-    </div>
-    <div className="ws-overview-grid">
+    <header className="ws-overview-hero">
+      <div><span className="ws-eyebrow">Workspace / WhatsApp</span><h1>Overview</h1>
+        <p>Start with the conversations that need you. Review recent activity and the last {days} days of WhatsApp traffic.</p>
+      </div>
+      <div className="ws-hero-actions">
+        <button type="button" className="ws-control ws-hero-refresh" onClick={retry} aria-label="Refresh overview data"><AppIcon name="dashboard"/> Refresh data</button>
+        <Link href="/inbox" className="ws-control ws-hero-primary"><AppIcon name="inbox"/> Open inbox <span aria-hidden="true">↗</span></Link>
+      </div>
+    </header>
+
+    <div className="ws-overview-columns">
+      <section className="ws-panel ws-attention" aria-labelledby="attention-heading">
+        <div className="ws-panel-heading"><div><span className="ws-section-kicker">01 / Act now</span><h2 id="attention-heading">Needs attention</h2><p>Queues visible to you in this workspace</p></div>
+          <span className="ws-attention-total" aria-label={priority === null ? "Queue counts unavailable" : `${number(priority)} queue matches; a conversation may appear in more than one queue`}>{priority === null ? "—" : number(priority)}</span>
+        </div>
+        {counts.error && <ErrorState error={counts.error} retry={retry}/>}
+        {counts.loading && <p className="ws-loading" role="status">Loading current queues…</p>}
+        <div className="ws-attention-list">
+          {attentionQueues.map(queue => <Link key={queue.id} className="ws-queue-row" href={`/inbox?view=${queue.id}`}>
+            <span className="ws-queue-icon"><AppIcon name={queue.id === "needs-reply" ? "inbox" : queue.id === "handoffs" ? "contacts" : "approvals"}/></span>
+            <span className="ws-queue-copy"><strong>{queue.label}</strong><small>{queue.description}</small></span>
+            <span className="ws-queue-end"><b>{queueCounts ? number(queueCounts[queue.id]) : "—"}</b><span aria-hidden="true">↗</span></span>
+            <span className="sr-only">Open {queue.label.toLowerCase()} in the inbox</span>
+          </Link>)}
+        </div>
+        <div className="ws-panel-bottom">Queues may overlap. Counts refresh every 12 seconds while this page is visible. <Link href="/inbox">View all conversations <span aria-hidden="true">→</span></Link></div>
+      </section>
+
       <section className="ws-panel ws-performance" aria-labelledby="performance-heading">
-        <div className="ws-panel-heading"><div><h2 id="performance-heading">WhatsApp performance</h2><p>{range}</p></div>
+        <div className="ws-panel-heading"><div><span className="ws-section-kicker">02 / Understand</span><h2 id="performance-heading">WhatsApp activity</h2><p>{range}</p></div>
           <select className="ws-control" aria-label="Performance date range" value={days} onChange={event => setDays(Number(event.target.value))}>
-            <option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option>
+            <option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option>
           </select>
         </div>
         {performance.error && <ErrorState error={performance.error} retry={retry}/>}
-        {performance.loading && <p className="ws-loading" role="status">Loading WhatsApp performance…</p>}
+        {performance.loading && <p className="ws-loading" role="status">Loading WhatsApp activity…</p>}
         {result && <>
-          <div className="ws-metric-grid">
-            <Metric icon="inbox" label="New conversations">{number(result.conversations)}</Metric>
-            <Metric icon="orders" label="Attributed orders">{result.orders ? number(result.orders.reduce((sum, entry) => sum + entry.count, 0)) : "Restricted"}</Metric>
-            <Metric icon="sales" label="Attributed order value">{result.orders?.length
-              ? <ul className="ws-currency">{result.orders.map(entry => <li key={entry.currency}>{explicitMoney(entry.totalCents, entry.currency)}</li>)}</ul>
-              : <small>{result.orders ? "No attributed order value" : "Restricted"}</small>}</Metric>
+          <div className="ws-snapshot">
+            <div className="ws-snapshot-lead"><span>New conversations</span><strong>{number(result.conversations)}</strong><small>Started in the selected period</small></div>
+            <div className="ws-snapshot-orders"><span>Attributed orders</span><strong>{result.orders ? number(result.orders.reduce((sum, entry) => sum + entry.count, 0)) : "Restricted"}</strong>
+              <small>{result.orders ? "Pending, paid & fulfilled" : "Order access is restricted"}</small></div>
           </div>
-          <div className="ws-chart-section">
-            <h3>New conversations by day</h3><p>WhatsApp conversations per UTC day</p>
-            <ActivityChart points={points}/>
-          </div>
-          {result.orders && <p className="ws-panel-foot">Order figures cover pending, paid, and fulfilled orders linked to WhatsApp conversations.</p>}
+          <div className="ws-trend-section"><div className="ws-trend-heading"><h3>New conversations by day</h3><span>UTC</span></div><ActivityChart points={points}/></div>
+          {result.orders && <div className="ws-order-value"><span>Attributed order value</span>
+            {result.orders.length ? <ul>{result.orders.map(entry => <li key={entry.currency}>{explicitMoney(entry.totalCents, entry.currency)}</li>)}</ul> : <strong>No attributed order value</strong>}
+          </div>}
         </>}
       </section>
-      <section className="ws-panel ws-attention" aria-labelledby="attention-heading">
-        <div className="ws-panel-heading"><div><h2 id="attention-heading">Needs attention</h2><p>Current workspace queues</p></div><span className="ws-live">Current</span></div>
-        {counts.error && <ErrorState error={counts.error} retry={retry}/>}
-        <div aria-busy={counts.loading}>
-          {attentionQueues.map(queue => <Link key={queue.id} className="ws-queue-row" href={`/inbox?view=${queue.id}`}>
-            <span className="ws-queue-icon"><AppIcon name={queue.id === "needs-reply" ? "inbox" : queue.id === "handoffs" ? "contacts" : "approvals"}/></span>
-            <span><strong>{queue.label}</strong><small>{queue.description}</small></span>
-            <span className="ws-queue-count">{counts.data ? number(counts.data[queue.id]) : "—"}</span><span aria-hidden="true">›</span>
-          </Link>)}
-        </div>
-      </section>
     </div>
+
     <section className="ws-panel ws-activity" aria-labelledby="recent-heading">
-      <div className="ws-panel-heading"><div><h2 id="recent-heading">Recent activity</h2><p>Messages, orders, and approvals linked to WhatsApp</p></div><Channel/></div>
+      <div className="ws-panel-heading"><div><span className="ws-section-kicker">03 / Follow through</span><h2 id="recent-heading">Recent activity</h2><p>Messages, orders and approvals linked to WhatsApp conversations</p></div><Link href="/inbox" className="ws-text-link">Go to inbox <span aria-hidden="true">→</span></Link></div>
       {activity.error && <ErrorState error={activity.error} retry={retry}/>}
       {activity.loading && <p className="ws-loading" role="status">Loading recent activity…</p>}
-      {activity.data?.items.length === 0 && <Empty title="No activity yet" description="Messages and linked records will appear here."/>}
-      {Boolean(activity.data?.items.length) && <div className="ws-table-wrap">
+      {recent?.items.length === 0 && <Empty title="No activity yet" description="Messages and linked records will appear here."/>}
+      {Boolean(recent?.items.length) && <div className="ws-table-wrap">
         <table className="ws-table"><thead><tr><th scope="col">Customer</th><th scope="col">Event</th><th scope="col">Status</th><th scope="col">Time</th></tr></thead>
-          <tbody>{activity.data?.items.map(item => <tr key={`${item.kind}-${item.id}`}>
+          <tbody>{recent?.items.map(item => <tr key={`${item.kind}-${item.id}`}>
             <td><span className="ws-table-person"><Avatar name={item.customer}/>{item.customer}</span></td>
-            <td><Link href={activityLinks[item.kind] + item.target}>{item.event}</Link></td>
+            <td><Link href={activityLinks[item.kind] + encodeURIComponent(item.target)}>{item.event} <span aria-hidden="true">↗</span></Link></td>
             <td><Status value={item.status}/></td><td><Time date={item.time}/></td>
           </tr>)}</tbody>
         </table>
       </div>}
+      <div className="ws-activity-foot">Recent activity refreshes every 12 seconds while this page is visible. A recorded reply is not a delivered message.</div>
     </section>
   </div>;
 }

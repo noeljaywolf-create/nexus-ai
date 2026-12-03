@@ -3,11 +3,16 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { apiError } from "@/components/workspace-ui";
+import { currentOrg, useAuth } from "./auth";
 
 export function useWorkspaceQuery<T>(path: string | null, revision = 0, interval = 0) {
-  const [state, setState] = useState<{ path: string; data: T | null; error: string | null; status?: number } | null>(null);
+  const { auth } = useAuth();
+  const orgId = currentOrg(auth)?.organizationId;
+  const userId = auth?.user.id;
+  const key = `${userId ?? ""}:${orgId ?? ""}:${path ?? ""}`;
+  const [state, setState] = useState<{ key: string; data: T | null; error: string | null; status?: number } | null>(null);
   useEffect(() => {
-    if (!path) return;
+    if (!path || !orgId || !userId) return;
     const controller = new AbortController();
     let pending = false;
     const load = async () => {
@@ -15,12 +20,12 @@ export function useWorkspaceQuery<T>(path: string | null, revision = 0, interval
       pending = true;
       try {
         const data = await api<T>(path, { signal: controller.signal, cache: "no-store" });
-        if (!controller.signal.aborted) setState({ path, data, error: null });
+        if (!controller.signal.aborted) setState({ key, data, error: null });
       } catch (error) {
         if (controller.signal.aborted) return;
         const status = error instanceof Error && "status" in error ? Number(error.status) : undefined;
-        setState(previous => ({ path, error: apiError(error), status,
-          data: status === 403 || status === 404 || previous?.path !== path ? null : previous.data }));
+        setState(previous => ({ key, error: apiError(error), status,
+          data: status === 403 || status === 404 || previous?.key !== key ? null : previous.data }));
       } finally {
         pending = false;
       }
@@ -28,7 +33,7 @@ export function useWorkspaceQuery<T>(path: string | null, revision = 0, interval
     void load();
     const timer = interval ? window.setInterval(() => { if (!document.hidden) void load(); }, interval) : undefined;
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [path, revision, interval]);
-  const current = path && state?.path === path ? state : null;
-  return { data: current?.data ?? null, error: current?.error ?? null, loading: Boolean(path && !current) };
+  }, [key, path, orgId, userId, revision, interval]);
+  const current = path && orgId && userId && state?.key === key ? state : null;
+  return { data: current?.data ?? null, error: current?.error ?? null, loading: Boolean(path && orgId && userId && !current) };
 }
