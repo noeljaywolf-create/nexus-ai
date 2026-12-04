@@ -9,7 +9,6 @@ import { currentAiDraft } from "@/lib/inbox-drafts";
 import { useWorkspaceQuery } from "@/lib/workspace-query";
 import { roleHasPermission } from "../../../../../src/rbac/permissions";
 import { CustomerPanel, type LinkedOrder } from "./customer-panel";
-import { DEMO_REPLY, demoConversation, proposedEvents, type DemoStage, type DemoState } from "./retailer-demo";
 
 export type Conversation = {
   id: string; contactName: string | null; contactPhone: string | null; contactWaId: string | null;
@@ -35,10 +34,9 @@ export function contactLabel(conversation: Conversation) {
   return conversation.contactName || conversation.contactPhone || conversation.contactWaId || "Contact";
 }
 
-export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRead, onChanged, onBack, demo, onDemoAdvance, onDemoReset }: {
+export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRead, onChanged, onBack }: {
   id: string; role: string; draft?: Draft; onDraft: (draft: Draft) => void;
   onRead: (through: string) => void; onChanged: () => void; onBack: () => void;
-  demo?: DemoState; onDemoAdvance?: (stage: DemoStage) => void; onDemoReset?: () => void;
 }) {
   const [revision, setRevision] = useState(0);
   const [ordersRevision, setOrdersRevision] = useState(0);
@@ -69,15 +67,13 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
   const readCallback = useRef(onRead);
   readCallback.current = onRead;
   const base = `/conversations/${id}`;
-  const canWrite = demo ? true : roleHasPermission(role, "conversation:write");
+  const canWrite = roleHasPermission(role, "conversation:write");
   const canManageOrders = roleHasPermission(role, "inventory:manage");
-  const detail = useWorkspaceQuery<{ conversation: ConversationDetail }>(demo ? null : `${base}?limit=50`, revision, 3500);
-  const delivery = useWorkspaceQuery<{ sendMode: "log" | "live" }>(demo ? null : "/whatsapp/delivery-mode", 0, 15000);
-  const orders = useWorkspaceQuery<{ orders: LinkedOrder[] }>(!demo && roleHasPermission(role, "inventory:read") ? `${base}/orders` : null, ordersRevision, 15000);
-  const templates = useWorkspaceQuery<{ items: Template[] }>(!demo && canWrite && templateMode ? "/whatsapp/reply-templates" : null, revision);
-  const thread = demo ? demoConversation(demo) : detail.data?.conversation;
-  const visibleOrders = demo ? { data: { orders: demo.stage === 3 ? [{ id: "demo-order", status: "pending", totalCents: 0,
-    currency: "USD", items: [{ name: "2 × 5L paint tins (price not confirmed)" }] }] : [] }, error: null, loading: false } : orders;
+  const detail = useWorkspaceQuery<{ conversation: ConversationDetail }>(`${base}?limit=50`, revision, 3500);
+  const delivery = useWorkspaceQuery<{ sendMode: "log" | "live" }>("/whatsapp/delivery-mode", 0, 15000);
+  const orders = useWorkspaceQuery<{ orders: LinkedOrder[] }>(roleHasPermission(role, "inventory:read") ? `${base}/orders` : null, ordersRevision, 15000);
+  const templates = useWorkspaceQuery<{ items: Template[] }>(canWrite && templateMode ? "/whatsapp/reply-templates" : null, revision);
+  const thread = detail.data?.conversation;
   const threadId = thread?.id;
   const ownership = confirmed ?? thread;
   const cursor = older ? older.cursor : thread?.nextCursor;
@@ -92,7 +88,7 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
   const freshAssist = assistForMessage === latestCustomerMessage ? assist : null;
   const saved = currentAiDraft(serverMessages ?? []);
   const replyBlock = canWrite ? thread?.sending.replyBlocked : "You have read-only access to this conversation.";
-  const deliveryReady = Boolean(demo) || delivery.data?.sendMode === "log" || delivery.data?.sendMode === "live";
+  const deliveryReady = delivery.data?.sendMode === "log" || delivery.data?.sendMode === "live";
   const template = templates.data?.items.find(item => item.id === templateId);
 
   useEffect(() => {
@@ -103,12 +99,12 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
   }, []);
   useEffect(() => {
     const through = thread?.lastInboundAt;
-    if (demo || !thread?.unread || !through || document.hidden) return;
+    if (!thread?.unread || !through || document.hidden) return;
     const controller = new AbortController();
     void api(`${base}/read`, { method: "POST", body: JSON.stringify({ through }), signal: controller.signal })
       .then(() => { if (!controller.signal.aborted) readCallback.current(through); }).catch(() => {});
     return () => controller.abort();
-  }, [base, demo, thread?.lastInboundAt, thread?.unread]);
+  }, [base, thread?.lastInboundAt, thread?.unread]);
   const newest = recent[0]?.id;
   useLayoutEffect(() => {
     const container = scroller.current;
@@ -138,13 +134,6 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
   }
 
   function send() {
-    if (demo) {
-      if (demo.stage !== 1) return;
-      onDemoAdvance?.(2);
-      onDraft(emptyDraft);
-      setNotice("Demo reply recorded; fictional customer answered. No WhatsApp message sent.");
-      return;
-    }
     if (!thread || !canWrite || pending.current) return;
     const text = draft.text.trim();
     if (templateMode ? !template || !!thread.sending.templateBlocked : !text || !!replyBlock) return;
@@ -192,14 +181,14 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
   function toggleAssist() { setAssistOpen(value => !value); }
 
   useEffect(() => {
-    if (demo || !assistOpen || !threadId || busy || assistForMessage === latestCustomerMessage) return;
+    if (!assistOpen || !threadId || busy || assistForMessage === latestCustomerMessage) return;
     setAssist(null);
     setAssistForMessage(latestCustomerMessage);
     void action("assist", async signal => {
       const data = await api<{ assist: Assist }>(`${base}/assist`, { signal });
       if (!signal.aborted) { setAssist(data.assist); setRated(false); }
     });
-  }, [assistOpen, threadId, base, latestCustomerMessage, assistForMessage, busy, demo]);
+  }, [assistOpen, threadId, base, latestCustomerMessage, assistForMessage, busy]);
 
   useEffect(() => {
     if (!notice) return;
@@ -208,7 +197,6 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
   }, [notice]);
 
   function workflow(operation: "handoff" | "resume" | "close") {
-    if (demo) return;
     void action(operation, async signal => {
       const result = await api<{ conversation: Conversation }>(`${base}/${operation}`, { method: "POST", body: "{}", signal });
       if (signal.aborted) return;
@@ -237,18 +225,17 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
   }
 
   const name = thread ? contactLabel(thread) : "Conversation";
-  const customer = thread && <CustomerPanel thread={thread} orders={visibleOrders} canManage={!demo && canManageOrders} demo={demo}
-    onDemoLink={() => onDemoAdvance?.(3)} signal={life.current?.signal} refresh={() => setOrdersRevision(value => value + 1)}/>;
+  const customer = thread && <CustomerPanel thread={thread} orders={orders} canManage={canManageOrders} signal={life.current?.signal}
+    refresh={() => setOrdersRevision(value => value + 1)}/>;
 
   return <>
-    <section className={`ws-thread ${demo ? "ws-demo-thread" : ""}`} aria-labelledby="thread-heading">
+    <section className="ws-thread" aria-labelledby="thread-heading">
       <header className="ws-thread-header">
         <button type="button" className="ws-control ws-thread-back" onClick={onBack} aria-label="Back to conversations">← Back</button>
         {thread && <Avatar name={name}/>}
         <div className="ws-thread-identity"><h2 id="thread-heading" ref={heading} tabIndex={-1} className="ws-truncate">{name}</h2>
-           {thread && <div className="ws-thread-meta"><Channel/><span className="ws-truncate">{ownership?.assignedUserName || "Unassigned"}</span>
-               {demo && <Status value="Needs reply" tone="attention"/>}
-             <Status value={demo ? "Fictional demo" : ownership?.status === "closed" ? "closed" : ownership?.automationPaused ? "Human owned" : "AI active"}
+          {thread && <div className="ws-thread-meta"><Channel/><span className="ws-truncate">{ownership?.assignedUserName || "Unassigned"}</span>
+            <Status value={ownership?.status === "closed" ? "closed" : ownership?.automationPaused ? "Human owned" : "AI active"}
               tone={ownership?.automationPaused ? "neutral" : "ai"}/>
           </div>}
         </div>
@@ -258,13 +245,10 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
       {detail.loading && <p className="ws-loading" role="status">Loading conversation…</p>}
       {thread && <>
         <div className="ws-thread-actions">
-           {demo && <button type="button" className="ws-control ws-primary" disabled={demo.stage !== 0} onClick={() => onDemoAdvance?.(1)}>Assign to me</button>}
-           {demo?.stage === 2 && <button type="button" className="ws-control ws-primary ws-demo-inline-order" onClick={() => onDemoAdvance?.(3)}>Link sample order</button>}
-           {demo && <button type="button" className="ws-control" onClick={onDemoReset}>Reset story</button>}
-           {!demo && canWrite && ownership?.status !== "closed" && <button type="button" className="ws-control" disabled={!!busy}
+          {canWrite && ownership?.status !== "closed" && <button type="button" className="ws-control" disabled={!!busy}
             onClick={() => workflow(ownership?.automationPaused ? "resume" : "handoff")}
             >{ownership?.automationPaused ? "Resume AI" : "Take over"}</button>}
-            {!demo && canWrite && ownership?.status !== "closed" && <button type="button" className="ws-control ws-close-thread" disabled={!!busy} onClick={() => workflow("close")}>Close conversation</button>}
+           {canWrite && ownership?.status !== "closed" && <button type="button" className="ws-control ws-close-thread" disabled={!!busy} onClick={() => workflow("close")}>Close conversation</button>}
            {systemEventCount > 0 && <button className="ws-control ws-events-toggle" type="button" aria-expanded={showSystemEvents} onClick={() => setShowSystemEvents(value => !value)}>{showSystemEvents ? "Hide" : "Show"} {systemEventCount} system {systemEventCount === 1 ? "event" : "events"}</button>}
         </div>
          <div className="ws-messages" ref={scroller} onScroll={event => {
@@ -282,7 +266,7 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
                 <div className="ws-message-meta">
                   <span>{note ? "System" : message.direction === "inbound" ? name : message.sender === "ai" ? "AI" : "Team"}</span>
                   <Time date={message.createdAt}/>
-                   {!note && message.direction === "outbound" && <Status value={demo ? "Simulated · not delivered" : message.status}/>}
+                  {!note && message.direction === "outbound" && <Status value={message.status}/>}
                 </div>
                 {message.deliveryFailure && <div className="ws-failed">{message.deliveryFailure.message}</div>}
                 {message.status === "failed" && message.direction === "outbound" && message.type === "text" && message.body && canWrite &&
@@ -290,20 +274,16 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
               </div>
             </li>;
           })}</ol>
-         </div>
-         {demo?.stage === 3 && <div className="ws-demo-outcome"><strong>Linked order · 2 × 5L paint tins</strong><span>Pending · demo data only · no payment or inventory reservation</span></div>}
-         {demo && demo.stage >= 2 ? <div className="ws-demo-footer"><strong>Fictional demo · no WhatsApp delivery.</strong>
-           <details className="ws-demo-events"><summary>Four proposed analytics events (not sent)</summary><p>{demo.stage + 1} of 4 stages reached locally. Payloads contain only event name and opaque enquiry_id.</p><pre>{JSON.stringify(proposedEvents(), null, 2)}</pre></details>
-         </div> : <div className="ws-compose">
-           {!demo && delivery.error && <ErrorState error={`Delivery mode unavailable: ${delivery.error}`}/>}
+        </div>
+        <div className="ws-compose">
+          {delivery.error && <ErrorState error={`Delivery mode unavailable: ${delivery.error}`}/>}
           {!deliveryReady && !delivery.error && <p className="ws-loading" role="status">Checking delivery mode before enabling replies…</p>}
-           {demo ? <p className="ws-delivery-notice" role="status"><strong>Fictional demo workspace — no WhatsApp delivery.</strong> All actions stay in this browser session.</p>
-             : delivery.data?.sendMode === "log" && <p className="ws-delivery-notice" role="status"><strong>Test mode — no WhatsApp delivery.</strong> Replies are recorded in NEXUS only.</p>}
+          {delivery.data?.sendMode === "log" && <p className="ws-delivery-notice" role="status"><strong>Test mode — no WhatsApp delivery.</strong> Replies are recorded in NEXUS only.</p>}
            <div className="ws-compose-tools">
-             {!demo && <button type="button" className="ws-control ws-assist-toggle" aria-expanded={assistOpen} aria-controls="ai-assist" disabled={!!busy} onClick={toggleAssist}>
-               <AppIcon name="learning"/>AI Assist
-             </button>}
-             {!demo && canWrite && !thread.sending.templateBlocked && <button type="button" className="ws-control" disabled={!!busy} onClick={() => setTemplateMode(value => !value)}>
+            <button type="button" className="ws-control ws-assist-toggle" aria-expanded={assistOpen} aria-controls="ai-assist" disabled={!!busy} onClick={toggleAssist}>
+              <AppIcon name="learning"/>AI Assist
+            </button>
+            {canWrite && !thread.sending.templateBlocked && <button type="button" className="ws-control" disabled={!!busy} onClick={() => setTemplateMode(value => !value)}>
               {templateMode ? "Write reply" : "Templates"}
             </button>}
            </div>
@@ -334,7 +314,7 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
           </p>}
           {replyBlock && canWrite && thread.sending.templateBlocked && thread.sending.templateBlocked !== replyBlock &&
             <p className="ws-restriction">{thread.sending.templateBlocked}</p>}
-           {canWrite && <form onSubmit={event => { event.preventDefault(); send(); }} className="ws-send-form">
+          {canWrite && <form onSubmit={event => { event.preventDefault(); send(); }} className="ws-send-form">
             {templateMode ? <>
               <select className="ws-control" aria-label="Approved template" value={templateId} onChange={event => setTemplateId(event.target.value)} disabled={!!busy || Boolean(thread.sending.templateBlocked)}>
                 <option value="">{templates.loading ? "Loading templates…" : "Select an approved template"}</option>
@@ -345,16 +325,15 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
               {templates.error && <ErrorState error={templates.error} retry={refresh}/>}
               {templates.data?.items.length === 0 && <p className="ws-template-preview">No approved templates available. <Link href="/settings">Open settings</Link></p>}
             </> : <>
-               <textarea ref={composer} className="ws-control" rows={2} aria-label={demo ? "Simulated reply" : "WhatsApp reply"} maxLength={4000}
-                 placeholder={demo ? "Simulated reply appears after assignment" : "Write a WhatsApp reply…"} value={demo ? demo.stage === 1 ? DEMO_REPLY : "" : draft.text} readOnly={busy === "send" || Boolean(demo)}
+              <textarea ref={composer} className="ws-control" rows={2} aria-label="WhatsApp reply" maxLength={4000}
+                placeholder="Write a WhatsApp reply…" value={draft.text} readOnly={busy === "send"}
                 onChange={event => onDraft({ ...draft, text: event.target.value })}/>
               <button className="ws-control ws-primary" type="submit" aria-describedby={replyBlock ? "reply-restriction" : undefined}
-                 title={demo ? "No WhatsApp delivery — fictional reply only" : replyBlock || (!draft.text.trim() ? "Write a reply to enable Send" : undefined)}
-                 disabled={demo ? demo.stage !== 1 : !deliveryReady || !!busy || !draft.text.trim() || !!replyBlock}>{demo ? "Simulate reply + customer response" : delivery.data?.sendMode === "log" ? "Record reply" : "Send"} <span aria-hidden="true">↗</span></button>
+                title={replyBlock || (!draft.text.trim() ? "Write a reply to enable Send" : undefined)}
+                disabled={!deliveryReady || !!busy || !draft.text.trim() || !!replyBlock}>{delivery.data?.sendMode === "log" ? "Record reply" : "Send"} <span aria-hidden="true">↗</span></button>
             </>}
           </form>}
-           {demo && <details className="ws-demo-events"><summary>Four proposed analytics events (not sent)</summary><p>{demo.stage + 1} of 4 stages reached locally. Proposed payloads contain only event name and opaque enquiry_id; no text, names, or phone numbers.</p><pre>{JSON.stringify(proposedEvents(), null, 2)}</pre></details>}
-         </div>}
+        </div>
       </>}
     </section>
     {thread && <aside className={`ws-customer ${customerOpen ? "" : "ws-customer-collapsed"}`} aria-label="Customer details">
