@@ -2,7 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { env } from "../../config/env.js";
 import { withTenantTransaction } from "../../db.js";
 import { encryptSecret, decryptSecret } from "../../utils/crypto.js";
-import { badRequest } from "../../errors.js";
+import { badRequest, conflict, rateLimited, serviceUnavailable } from "../../errors.js";
 import { recordAudit } from "../audit/audit.service.js";
 
 export type GoogleOAuthProvider = "ga4" | "search_console" | "google_ads";
@@ -150,24 +150,31 @@ export async function getGoogleAccessTokenFromSecrets(config: Record<string, any
   const clientSecret = (secrets?.clientSecret || env.GOOGLE_OAUTH_CLIENT_SECRET || "").trim();
   const refreshToken = (secrets?.refreshToken || "").trim();
   if (clientId && clientSecret && refreshToken) {
-    const res = await fetch("https://oauth2.googleapis.com/token", {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: "refresh_token" }),
-      redirect: "error",
-      signal: AbortSignal.timeout(15000),
-    });
+    let res: Response;
+    try {
+      res = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: "refresh_token" }),
+        redirect: "error",
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch {
+      throw serviceUnavailable("Google token service is temporarily unreachable. Retry shortly; reconnection is not required.");
+    }
     let body: any; try { body = await res.json(); } catch { body = {}; }
     if (!res.ok) {
       const err = body?.error || "";
-      if (err === "invalid_grant") throw new Error("Google access expired or was revoked. Reconnect Google access to continue.");
-       if (err === "invalid_client") throw new Error("Google OAuth app credentials were rejected. Ask the platform operator to review the app configuration.");
-       if (res.status === 429 || res.status >= 500) throw new Error("Google token service is temporarily unavailable. Retry shortly; reconnection is not required yet.");
-       throw new Error("Could not refresh Google access. Check the connection or OAuth app settings before reconnecting.");
+      if (err === "invalid_grant") throw conflict("Google access expired or was revoked. Reconnect Google access to continue.");
+      if (err === "invalid_client") throw conflict("Google OAuth app credentials were rejected. Ask the platform operator to review the app configuration.");
+      if (res.status === 429) throw rateLimited("Google token service rate limit reached. Retry shortly.");
+      if (res.status >= 500) throw serviceUnavailable("Google token service is temporarily unavailable. Retry shortly; reconnection is not required yet.");
+      throw conflict("Could not refresh Google access. Check the connection or OAuth app settings before reconnecting.");
     }
-    if (typeof body?.access_token !== "string" || !body.access_token) throw new Error("Google access could not be refreshed. Reconnect Google access and try again.");
+    if (typeof body?.access_token !== "string" || !body.access_token) throw conflict("Google access could not be refreshed. Reconnect Google access and try again.");
     return body.access_token;
   }
   if (secrets?.accessToken) return secrets.accessToken;
-  throw new Error("Google read access is required. Connect Google access first.");
+  // Expected connection state, not an internal fault: no read access granted.
+  throw conflict("Google read access is required. Connect Google access first.", "GOOGLE_ACCESS_REQUIRED");
 }

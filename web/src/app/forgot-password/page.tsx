@@ -27,7 +27,7 @@ export default function ForgotPasswordPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50">
+    <div className="min-h-screen flex items-center justify-center p-6">
       <div className="w-full max-w-md card p-8 space-y-5">
         <div>
           <h1 className="text-2xl font-semibold">Reset your password</h1>
@@ -40,10 +40,10 @@ export default function ForgotPasswordPage() {
           </div>
           {error && <Alert variant="error">{error}</Alert>}
           {message && <Alert variant="success">{message}</Alert>}
-          {devResetToken && <Alert variant="warning">Email sending is in test mode. <Link className="font-medium underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700" href={`/reset-password#token=${encodeURIComponent(devResetToken)}`}>Open reset link</Link>.</Alert>}
+          {devResetToken && <Alert variant="warning">Email sending is in test mode. <Link className="font-medium underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700" href={`/reset-password#token=${encodeURIComponent(devResetToken)}`}>Open reset link</Link>.</Alert>}
           <button className="btn-primary w-full" type="submit" disabled={busy}>{busy ? "Sending…" : "Send reset link"}</button>
         </form>
-        <p className="text-sm text-slate-500"><Link href="/login" className="font-medium text-teal-700 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700">Back to sign in</Link></p>
+        <p className="text-sm text-slate-500"><Link href="/login" className="font-medium text-emerald-700 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700">Back to sign in</Link></p>
       </div>
     </div>
   );

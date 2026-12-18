@@ -1,6 +1,6 @@
 import { withTenantTransaction } from "../../db.js";
 import { decryptSecret, encryptSecret } from "../../utils/crypto.js";
-import { badRequest, notFound } from "../../errors.js";
+import { badRequest, conflict, forbidden, notFound, rateLimited, serviceUnavailable } from "../../errors.js";
 import { recordAudit } from "../audit/audit.service.js";
 import { getGoogleAccessTokenFromSecrets } from "./google-oauth.service.js";
 import { parseMarketingConfig } from "./marketing.schemas.js";
@@ -23,15 +23,17 @@ function cacheDelPrefix(prefix: string) { for (const k of cache.keys()) if (k.st
 async function googleJson(url: string, token: string, init: RequestInit = {}): Promise<any> {
   let response: Response;
   try { response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(15000), headers: { ...(init.headers || {}), authorization: `Bearer ${token}` } }); }
-  catch { throw new Error("Could not reach Google. Check your connection and try again."); }
+  catch { throw serviceUnavailable("Could not reach Google. Check your connection and try again."); }
   let body: any; try { body = await response.json(); } catch { body = {}; }
   if (!response.ok) {
     const code = body?.error?.status || body?.error?.code;
     const msg = body?.error?.message || "";
-    if (response.status === 401 || code === "UNAUTHENTICATED") throw new Error("Google access expired or is not valid. Reconnect Google access and try again.");
-    if (response.status === 403 || code === "PERMISSION_DENIED") throw new Error(msg?.toLowerCase().includes("insufficient") ? "Additional Google permission is required. Reconnect Google access and approve the requested permission." : "Google denied access. Check account permissions and try again.");
-    if (response.status === 429 || code === "RESOURCE_EXHAUSTED") throw new Error("Google rate limit reached. Please wait a moment and try again.");
-    throw new Error(msg ? `Google error: ${String(msg).slice(0, 180)}` : "Could not read Google data.");
+    if (response.status === 401 || code === "UNAUTHENTICATED") throw conflict("Google access expired or is not valid. Reconnect Google access and try again.");
+    if (response.status === 403 || code === "PERMISSION_DENIED") throw forbidden(msg?.toLowerCase().includes("insufficient") ? "Additional Google permission is required. Reconnect Google access and approve the requested permission." : "Google denied access. Check account permissions and try again.");
+    if (response.status === 429 || code === "RESOURCE_EXHAUSTED") throw rateLimited("Google rate limit reached. Please wait a moment and try again.");
+    if (response.status >= 500) throw serviceUnavailable("Google is temporarily unavailable. Retry shortly.");
+    // Expected provider/permission states are controlled 4xx, never 500.
+    throw conflict(msg ? `Google error: ${String(msg).slice(0, 180)}` : "Could not read Google data.");
   }
   return body;
 }

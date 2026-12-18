@@ -21,6 +21,8 @@ const client = {
     if (sql.includes("UPDATE orders SET")) return { rows: [{ ...current, status: values[1] }] };
     if (sql.includes("SELECT contact_id, campaign_id FROM conversations")) return { rows: related ? [related] : [] };
     if (sql.includes("FROM orders WHERE organization_id")) return { rows: related ? [related] : [] };
+    // Domain-event outbox insert: the service expects the new event id back.
+    if (sql.includes("INSERT INTO domain_events")) return { rows: [{ id: "event-1" }] };
     return { rows: [] };
   },
 };

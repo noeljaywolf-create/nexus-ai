@@ -22,6 +22,9 @@ import { learningRoutes } from "../modules/learning/learning.routes.js";
 import { optimizationRoutes } from "../modules/optimization/optimization.routes.js";
 import { orderRoutes } from "../modules/orders/orders.routes.js";
 import { salesRoutes } from "../modules/sales/sales.routes.js";
+import { websiteRoutes } from "../modules/website/website.routes.js";
+import { memberRoutes } from "../modules/members/members.routes.js";
+import { eventRoutes } from "../events/events.routes.js";
 
 export async function registerRoutes(app: FastifyInstance): Promise<void> {
   await app.register(onboardingRoutes);
@@ -32,6 +35,9 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
   await app.register(attentionRoutes);
   await app.register(orderRoutes);
   await app.register(salesRoutes);
+  await app.register(websiteRoutes);
+  await app.register(memberRoutes);
+  await app.register(eventRoutes);
   await app.register(approvalRoutes);
   await app.register(channelRoutes);
   await app.register(assetRoutes);

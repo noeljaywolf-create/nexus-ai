@@ -24,4 +24,5 @@ COPY --from=build /app/sql ./sql
 COPY --from=build /app/scripts ./scripts
 USER nexus
 EXPOSE 3002
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD wget -qO- http://127.0.0.1:3002/health || exit 1
 CMD ["node", "dist/server.js"]

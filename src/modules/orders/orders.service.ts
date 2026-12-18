@@ -5,6 +5,7 @@ import { badRequest, conflict, forbidden, notFound } from "../../errors.js";
 import { recordAudit } from "../audit/audit.service.js";
 import type { CreateOrderInput, ListOrdersQuery, UpdateOrderInput } from "./orders.schemas.js";
 import { agentIdForConversationAccess } from "../whatsapp/conversation-authorization.js";
+import { emitDomainEvent } from "../../events/domain-events.js";
 
 export interface OrderItemDto {
   id: string;
@@ -241,6 +242,8 @@ export async function createOrder(organizationId: string, userId: string | null,
       }
       if (isRevenueStatus(input.status)) await attributeRevenue(client, organizationId, order.id as string, attr.campaignId, attr.contactId, attr.leadId, subtotalCents, input.externalId ?? null);
       await recordAudit({ organizationId, actorUserId: userId, action: "order.created", resourceType: "order", resourceId: order.id as string, metadata: { status: input.status, totalCents: subtotalCents } }, client);
+      // Domain event in the same transaction: it exists iff the order committed.
+      await emitDomainEvent(client, { organizationId, eventType: "order.created", aggregateType: "order", aggregateId: order.id as string, actorUserId: userId, payload: { status: input.status, totalCents: subtotalCents, currency: order.currency ?? null, campaignId: attr.campaignId ?? null } });
       return toOrderDto(order, await loadItems(client, order.id as string));
     } catch (error) {
       if ((error as { code?: string }).code === "23505") throw conflict("An order with this external ID already exists");
@@ -252,8 +255,8 @@ export async function createOrder(organizationId: string, userId: string | null,
 export async function listOrders(organizationId: string, userId: string | null, query: ListOrdersQuery): Promise<{ orders: OrderDto[]; total: number }> {
   return withTenantTransaction(organizationId, userId, async (client) => {
     const agentId = await agentIdForConversationAccess(client, organizationId, userId);
-    const params: unknown[] = [];
-    const conditions: string[] = [];
+    const params: unknown[] = [organizationId];
+    const conditions: string[] = ["o.organization_id = $1"];
     if (agentId) {
       params.push(agentId);
       // Standalone orders remain visible; linked orders require an assigned conversation.
@@ -279,10 +282,10 @@ export async function getOrder(organizationId: string, userId: string | null, id
   return withTenantTransaction(organizationId, userId, async (client) => {
     const agentId = await agentIdForConversationAccess(client, organizationId, userId);
     const { rows } = await client.query(
-      `SELECT o.* FROM orders o WHERE o.id = $1 ${agentId ? `AND (o.conversation_id IS NULL OR EXISTS (
+      `SELECT o.* FROM orders o WHERE o.id = $1 AND o.organization_id = $2 ${agentId ? `AND (o.conversation_id IS NULL OR EXISTS (
         SELECT 1 FROM conversations c WHERE c.id = o.conversation_id
-          AND c.organization_id = o.organization_id AND c.assigned_user_id = $2))` : ""}`,
-      agentId ? [id, agentId] : [id],
+          AND c.organization_id = o.organization_id AND c.assigned_user_id = $3))` : ""}`,
+      agentId ? [id, organizationId, agentId] : [id, organizationId],
     );
     if (!rows[0]) throw notFound("Order not found");
     return toOrderDto(rows[0] as Record<string, unknown>, await loadItems(client, id));
@@ -291,7 +294,7 @@ export async function getOrder(organizationId: string, userId: string | null, id
 
 export async function updateOrder(organizationId: string, userId: string | null, id: string, input: UpdateOrderInput): Promise<OrderDto> {
   return withTenantTransaction(organizationId, userId, async (client) => {
-    const { rows } = await client.query("SELECT * FROM orders WHERE id = $1 FOR UPDATE", [id]);
+    const { rows } = await client.query("SELECT * FROM orders WHERE id = $1 AND organization_id = $2 FOR UPDATE", [id, organizationId]);
     const current = rows[0] as Record<string, unknown> | undefined;
     if (!current) throw notFound("Order not found");
     // Defense-in-depth: route RBAC gates order:create/order:update, but service enforces agent scoping too.
@@ -335,8 +338,14 @@ export async function updateOrder(organizationId: string, userId: string | null,
     if (input.notes !== undefined) { params.push(input.notes); sets.push(`notes = $${params.length}`); }
     params.push(JSON.stringify({ ...(input.metadata ?? savedMetadata), _coreJourney: nextPolicy })); sets.push(`metadata = $${params.length}`);
     if (!wasRevenue && willRevenue) sets.push("placed_at = COALESCE(placed_at, now())");
-    const updated = await client.query(`UPDATE orders SET ${sets.join(", ")} WHERE id = $1 RETURNING *`, params);
+    params.push(organizationId);
+    const updated = await client.query(`UPDATE orders SET ${sets.join(", ")} WHERE id = $1 AND organization_id = $${params.length} RETURNING *`, params);
     await recordAudit({ organizationId, actorUserId: userId, action: "order.updated", resourceType: "order", resourceId: id, metadata: { from: current.status, to: nextStatus } }, client);
+    if (!wasRevenue && willRevenue) {
+      await emitDomainEvent(client, { organizationId, eventType: "order.converted", aggregateType: "order", aggregateId: id, actorUserId: userId, payload: { status: nextStatus, totalCents: Number(current.total_cents), currency: current.currency ?? null } });
+    } else if (wasRevenue && !willRevenue && (nextStatus === "cancelled" || nextStatus === "refunded")) {
+      await emitDomainEvent(client, { organizationId, eventType: "order.refunded", aggregateType: "order", aggregateId: id, actorUserId: userId, payload: { status: nextStatus, totalCents: Number(current.total_cents), currency: current.currency ?? null } });
+    }
     return toOrderDto(updated.rows[0] as Record<string, unknown>, await loadItems(client, id));
   });
 }

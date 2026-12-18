@@ -101,7 +101,7 @@ export default function RegisterPage() {
   return (
     <div className="min-h-screen flex items-center justify-center p-6 sm:p-10">
       <div className="w-full max-w-lg card p-8">
-        <div className="mb-6"><div className="text-sm font-medium text-teal-700 mb-2">NEXUS AI</div><h1 className="text-2xl font-semibold">Create your workspace</h1><p className="text-sm text-slate-500 mt-1">Set up your organization and owner account</p></div>
+        <div className="mb-6"><div className="text-sm font-medium text-emerald-700 mb-2">NEXUS AI</div><h1 className="text-2xl font-semibold">Create your workspace</h1><p className="text-sm text-slate-500 mt-1">Set up your organization and owner account</p></div>
         <button type="button" className="btn-secondary w-full mb-4" onClick={continueWithGoogle} disabled={loading || googleLoading}>{googleLoading ? "Redirecting…" : "Continue with Google"}</button>
         <div className="relative mb-4"><div className="absolute inset-0 flex items-center"><div className="w-full border-t border-slate-200" /></div><div className="relative flex justify-center text-xs uppercase"><span className="bg-white px-2 text-slate-500">Or create with email</span></div></div>
         <form className="grid gap-4 sm:grid-cols-2" onSubmit={onSubmit} noValidate>
@@ -124,7 +124,7 @@ export default function RegisterPage() {
             <label className="label" htmlFor="password">Password</label>
             <div className="relative">
               <input id="password" className={inputClass("password", "pr-20")} type={showPassword ? "text" : "password"} value={form.password} onChange={set("password")} onBlur={onBlur("password")} autoComplete="new-password" aria-invalid={!!(touched.password && fieldErrors.password)} aria-describedby={touched.password && fieldErrors.password ? "password-error" : "password-hint"} />
-              <button type="button" className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700" onClick={() => setShowPassword(v => !v)} aria-label={showPassword ? "Hide password" : "Show password"}>
+              <button type="button" className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700" onClick={() => setShowPassword(v => !v)} aria-label={showPassword ? "Hide password" : "Show password"}>
                 {showPassword ? "Hide" : "Show"}
               </button>
             </div>

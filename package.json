@@ -28,7 +28,23 @@
     "test:conversation-controls": "tsx scripts/test-conversation-controls.ts",
     "test:operations-orders-assist": "tsx scripts/test-operations-orders-assist.ts",
     "test:approvals-and-automation": "tsx scripts/test-approvals-and-automation.ts",
-    "test:all": "npm run test:unit && tsx scripts/test-tenant-isolation.ts && tsx scripts/test-tenant-context.ts && tsx scripts/test-auth-rbac.ts && tsx scripts/test-marketing-slice.ts && tsx scripts/test-next-steps.ts && tsx scripts/test-outbound-delivery.ts && tsx scripts/test-auth-hardening.ts && tsx scripts/test-tenant-boundaries.ts && tsx scripts/test-conversation-controls.ts && tsx scripts/test-operations-orders-assist.ts && tsx scripts/test-approvals-and-automation.ts"
+    "test:all": "npm run test:unit && tsx scripts/test-tenant-isolation.ts && tsx scripts/test-tenant-context.ts && tsx scripts/test-auth-rbac.ts && tsx scripts/test-marketing-slice.ts && tsx scripts/test-next-steps.ts && tsx scripts/test-outbound-delivery.ts && tsx scripts/test-auth-hardening.ts && tsx scripts/test-tenant-boundaries.ts && tsx scripts/test-conversation-controls.ts && tsx scripts/test-operations-orders-assist.ts && tsx scripts/test-approvals-and-automation.ts && tsx scripts/test-ai-budget-concurrency.ts && tsx scripts/test-hardening-regressions.ts && tsx scripts/test-domain-events.ts && tsx scripts/test-website-inspection.ts && tsx scripts/test-assistant-orchestration.ts && tsx scripts/test-adversarial-security.ts && tsx scripts/test-concurrency-integrity.ts && tsx scripts/test-approval-integrity.ts && tsx scripts/test-credential-decryption-regressions.ts && tsx scripts/test-mcp-security.ts && tsx scripts/test-pilot-workflows.ts && tsx scripts/test-rbac-adversarial.ts",
+    "test:ai-budget": "tsx scripts/test-ai-budget-concurrency.ts",
+    "test:hardening": "tsx scripts/test-hardening-regressions.ts",
+    "test:events": "tsx scripts/test-domain-events.ts",
+    "test:website": "tsx scripts/test-website-inspection.ts",
+    "test:assistant": "tsx scripts/test-assistant-orchestration.ts",
+    "test:adversarial": "tsx scripts/test-adversarial-security.ts",
+    "test:concurrency": "tsx scripts/test-concurrency-integrity.ts",
+    "test:load": "tsx scripts/test-load.ts",
+    "test:approval-integrity": "tsx scripts/test-approval-integrity.ts",
+    "test:credential-decryption": "tsx scripts/test-credential-decryption-regressions.ts",
+    "test:mcp-security": "tsx scripts/test-mcp-security.ts",
+    "test:dr": "tsx scripts/test-disaster-recovery.ts",
+    "test:pilot": "tsx scripts/test-pilot-workflows.ts",
+    "verify:config": "tsx scripts/verify-production-config.ts",
+    "backup:db": "powershell -ExecutionPolicy Bypass -File scripts/backup-db.ps1",
+    "test:rbac-adversarial": "tsx scripts/test-rbac-adversarial.ts"
   },
   "keywords": [],
   "author": "",
@@ -41,6 +57,7 @@
     "jsonwebtoken": "^9.0.3",
     "nodemailer": "^10.5.0",
     "pg": "^8.23.1",
+    "tsx": "^4.23.15",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -48,7 +65,6 @@
     "@types/node": "^26.6.5",
     "@types/nodemailer": "^8.0.2",
     "@types/pg": "^8.23.1",
-    "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   }
 }

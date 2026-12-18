@@ -217,7 +217,7 @@ export default function AdsPage() {
                   <ul className="list-disc pl-4 mt-1 space-y-0.5">{(c.requirements ?? []).map((r, i) => <li key={i}>{r}</li>)}</ul>
                 </div>
                 <button className="btn-secondary text-xs w-full" onClick={() => sync(c.provider)} disabled={busy}>Sync {c.provider} (scaffold)</button>
-                {c.configurationUrl && <Link className="block text-xs text-teal-700 underline" href={c.configurationUrl}>Open connection setup</Link>}
+                {c.configurationUrl && <Link className="block text-xs text-emerald-700 underline" href={c.configurationUrl}>Open connection setup</Link>}
               </div>
             ))}
           </div>
@@ -286,14 +286,14 @@ export default function AdsPage() {
                 <div className="text-xs font-medium text-slate-600 mb-2">Pick from your library</div>
                 <div className="grid grid-cols-4 sm:grid-cols-6 gap-2 max-h-40 overflow-auto pr-1">
                   {assets.map((a) => (
-                     <button key={a.id} type="button" onClick={() => addAssetCreative(a)} className={`relative rounded-lg border overflow-hidden aspect-square bg-white hover:ring-2 hover:ring-blue-400 ${creatives.some(c => c.assetId === a.id) ? "ring-2 ring-blue-500" : ""}`} style={{ width: 72, maxWidth: "100%", height: 72, overflow: "hidden" }} title={a.name || a.kind}>
+                     <button key={a.id} type="button" onClick={() => addAssetCreative(a)} className={`relative rounded-lg border overflow-hidden aspect-square bg-white hover:ring-2 hover:ring-emerald-400 ${creatives.some(c => c.assetId === a.id) ? "ring-2 ring-emerald-500" : ""}`} style={{ width: 72, maxWidth: "100%", height: 72, overflow: "hidden" }} title={a.name || a.kind}>
                        {a.kind === 'image' ? <Image src={a.url || ""} alt={a.name || "asset"} width={72} height={72} unoptimized className="object-cover" style={{ width: "100%", height: 72, objectFit: "cover" }} /> : a.kind === 'video' ? <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-600 bg-slate-100">video</div> : <div className="w-full h-full flex items-center justify-center text-[10px] text-slate-600 bg-slate-100">{a.kind || "file"}</div>}
                     </button>
                   ))}
                 </div>
               </div>
             ) : (
-              <div className="text-xs text-slate-500">No library assets yet. Upload or link your content in <a href="/content" className="text-blue-600 underline">Content</a>, then reuse it here (no AI required).</div>
+              <div className="text-xs text-slate-500">No library assets yet. Upload or link your content in <a href="/content" className="text-emerald-600 underline">Content</a>, then reuse it here (no AI required).</div>
             )}
           </div>
 
@@ -322,7 +322,7 @@ export default function AdsPage() {
               )}
                <div className="flex flex-wrap gap-2"><button className="btn-secondary text-xs" onClick={() => loadInsights(p.id)} disabled={insightsLoading === p.id}>{insightsLoading === p.id ? "Loading..." : "View insights & conversions"}</button>{p.provider==='meta' && p.status==='draft' && !publications.some(r=>r.planId===p.id)?<button type="button" className="btn-secondary text-xs" onClick={()=>{setEditingPlan(editingPlan===p.id?null:p.id);setMetaPreview(null);}}>Prepare Meta ad</button>:null}<span className="text-xs text-amber-800 self-center">Activation/spend are not enabled.</span></div>
                {publications.find(r=>r.planId===p.id) && <div className="rounded-lg border bg-slate-50 p-3 text-xs text-slate-700">Provider creation: <b>{publications.find(r=>r.planId===p.id)?.status}</b> · Campaign {publications.find(r=>r.planId===p.id)?.campaignId||'—'} · Ad set {publications.find(r=>r.planId===p.id)?.adSetId||'—'} · Creative {publications.find(r=>r.planId===p.id)?.creativeId||'—'} · Ad {publications.find(r=>r.planId===p.id)?.adId||'—'}. {publications.find(r=>r.planId===p.id)?.status==='unknown'?'Outcome uncertain: reconcile in Ads Manager. Do not retry.':''}</div>}
-               {editingPlan===p.id && <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-4 space-y-3">
+               {editingPlan===p.id && <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-3">
                  <h3 className="font-medium">Scoped Meta PAUSED ad specification</h3>
                  <p className="text-xs text-slate-700">Use a Meta-uploaded image hash and Page linked to this account. This form does not upload a local Content asset. Preview is local; the approval execution is the only provider creation step.</p>
                  <div className="grid sm:grid-cols-2 gap-3">

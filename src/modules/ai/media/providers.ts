@@ -1,4 +1,7 @@
 ﻿import { badRequest } from "../../../errors.js";
+import { env } from "../../../config/env.js";
+import { normalizeBaseUrl, parseBaseUrls } from "../../../config/outbound-urls.js";
+import { catalogueById, PROVIDER_CATALOGUE } from "../../../config/provider-catalogue.js";
 
 export interface MediaResult {
   kind: "image" | "video";
@@ -29,8 +32,27 @@ export interface VideoGenInput {
   baseUrl?: string | null;
 }
 
-function normBase(baseUrl?: string | null, fallback?: string) {
-  return (baseUrl || fallback || "").replace(/\/+$/, "");
+/**
+ * Media routes go through the same operator-approved catalogue as chat:
+ * tenant-supplied base URLs must exactly match a catalogue route for this
+ * media kind or an operator env allowlist entry. No arbitrary fetch targets.
+ */
+function approvedMediaBase(provider: string, requested?: string | null, fallback?: string): string {
+  const kind = provider === "runway" ? "runway" : "openai";
+  const allowed = new Set<string>();
+  for (const e of PROVIDER_CATALOGUE) {
+    const k = e.id === "runway" ? "runway" : e.adapterKind;
+    if (k === kind && e.baseUrl) {
+      try { allowed.add(normalizeBaseUrl(e.baseUrl)); } catch { /* skip malformed catalogue entry */ }
+    }
+  }
+  if (kind === "openai") for (const u of parseBaseUrls(env.LLM_OPENAI_BASE_URLS)) allowed.add(u);
+  const raw = requested || catalogueById(provider)?.baseUrl || fallback || "";
+  let normalized: string;
+  try { normalized = normalizeBaseUrl(raw); }
+  catch { throw badRequest("Invalid media provider base URL"); }
+  if (!allowed.has(normalized)) throw badRequest("Media provider endpoint is not approved by the operator");
+  return normalized;
 }
 
 export async function generateImage(input: ImageGenInput): Promise<MediaResult> {
@@ -41,10 +63,12 @@ export async function generateImage(input: ImageGenInput): Promise<MediaResult> 
   // openai-compatible (OpenAI, self-hosted SD/ComfyUI bridges, etc.)
   const apiKey = input.apiKey;
   if (!apiKey) throw badRequest("Image generation requires an API key for the configured image provider.");
-  const base = normBase(input.baseUrl, "https://api.openai.com");
+  const base = approvedMediaBase(provider, input.baseUrl, "https://api.openai.com");
   const model = (input.model && input.model.trim()) ? input.model.trim() : "gpt-image-1";
   const body: any = { model, prompt: input.prompt, size: input.size || "1024x1024" };
-  if (/dall|gpt-image/i.test(model) || !/flux|sd|stable/i.test(model)) body.response_format = "b64_json";
+  // gpt-image-1 always returns b64_json and rejects response_format; only
+  // DALL·E models accept it. Other compatible bridges use their defaults.
+  if (/^dall-e/i.test(model)) body.response_format = "b64_json";
   if (model === "dall-e-3") body.n = 1;
   let res: Response;
   const ctrl = new AbortController();
@@ -73,6 +97,17 @@ export async function generateImage(input: ImageGenInput): Promise<MediaResult> 
   const url = item.b64_json ? `data:image/png;base64,${item.b64_json}` : item.url;
   if (!url) throw badRequest("Image provider returned no usable image data.");
   return { kind: "image", url, ...(item.b64_json ? { mimeType: "image/png" } : {}), provider, model, metadata: { baseUrl: base } };
+}
+
+/** Runway takes aspect ratios ("16:9"), our UI/services pass pixel sizes ("1024x1024"). */
+function runwayRatio(size?: string): string {
+  const s = (size || "").trim();
+  if (/^\d+:\d+$/.test(s)) return s;
+  const m = s.match(/^(\d+)x(\d+)$/i);
+  if (!m) return "1:1";
+  const w = Number(m[1]), h = Number(m[2]);
+  if (w === h) return "1:1";
+  return w > h ? "16:9" : "9:16";
 }
 
 async function runwayHeaders(apiKey: string) {
@@ -104,9 +139,9 @@ async function pollRunwayTask(base: string, apiKey: string, taskId: string, time
 export async function generateRunwayImage(input: ImageGenInput): Promise<MediaResult> {
   const apiKey = input.apiKey;
   if (!apiKey) throw badRequest("Runway image generation requires an API key.");
-  const base = normBase(input.baseUrl, "https://api.dev.runwayml.com");
+  const base = approvedMediaBase("runway", input.baseUrl, "https://api.dev.runwayml.com");
   const model = (input.model && input.model.trim()) ? input.model.trim() : "gen4_image";
-  const body: any = { model, promptText: input.prompt, ratio: input.size || "1024:1024" };
+  const body: any = { model, promptText: input.prompt, ratio: runwayRatio(input.size) };
   let res: Response;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 60_000);
@@ -139,7 +174,7 @@ export async function generateVideo(input: VideoGenInput): Promise<MediaResult> 
 export async function generateRunwayVideo(input: VideoGenInput): Promise<MediaResult> {
   const apiKey = input.apiKey;
   if (!apiKey) throw badRequest("Runway video generation requires an API key.");
-  const base = normBase(input.baseUrl, "https://api.dev.runwayml.com");
+  const base = approvedMediaBase("runway", input.baseUrl, "https://api.dev.runwayml.com");
   const model = (input.model && input.model.trim()) ? input.model.trim() : "gen4_turbo";
   const endpoint = input.imageUrl ? `${base}/v1/image_to_video` : `${base}/v1/text_to_video`;
   const body: any = input.imageUrl
@@ -169,7 +204,7 @@ export async function generateRunwayVideo(input: VideoGenInput): Promise<MediaRe
 export async function generateOpenAICompatibleVideo(input: VideoGenInput): Promise<MediaResult> {
   const apiKey = input.apiKey;
   if (!apiKey) throw badRequest("Video generation requires an API key for the configured video provider.");
-  const base = normBase(input.baseUrl, "https://api.openai.com");
+  const base = approvedMediaBase("openai_compatible", input.baseUrl, "https://api.openai.com");
   const model = (input.model && input.model.trim()) ? input.model.trim() : "sora";
   // Best-effort OpenAI-compatible video endpoint shape; providers may differ.
   let res: Response;

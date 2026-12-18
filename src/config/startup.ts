@@ -17,6 +17,7 @@ const PRE_TENANT_TABLES = new Set([
   "email_change_jobs", // pre-tenant auth email queue
   "google_login_handoffs", // pre-tenant single-use OAuth handoff; unguessable token hash
   "session_refresh_token_history", // pre-tenant auth; looked up by unguessable token hash
+  "rate_limit_buckets", // shared fixed-window limiter state; opaque bucket keys, no tenant payloads
 ]);
 
 const TENANT_ROOT_TABLES = new Set([
@@ -81,11 +82,16 @@ export async function assertRuntimeDatabaseSecurity(db: DbClient): Promise<void>
   const missingRls: string[] = [];
   const unclassified: string[] = [];
   for (const table of tables.rows as Array<{ relname: string; relrowsecurity: boolean; relforcerowsecurity: boolean; has_org_id: boolean }>) {
+    // Pre-tenant/system tables win over the organization_id heuristic:
+    // webhook_events carries organization_id only as queue-routing metadata
+    // (stamped at enqueue for fair claiming); its payloads are still only
+    // ever processed inside per-org tenant transactions downstream.
+    if (PRE_TENANT_TABLES.has(table.relname)) continue;
     if (table.has_org_id || TENANT_ROOT_TABLES.has(table.relname)) {
       if (!table.relrowsecurity || !table.relforcerowsecurity) missingRls.push(table.relname);
       continue;
     }
-    if (!PRE_TENANT_TABLES.has(table.relname)) unclassified.push(table.relname);
+    unclassified.push(table.relname);
   }
   if (missingRls.length > 0) {
     throw new Error(`Tenant tables missing RLS/FORCE RLS protection: ${missingRls.join(", ")}`);

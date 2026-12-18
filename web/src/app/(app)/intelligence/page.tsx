@@ -110,7 +110,7 @@ export default function IntelligencePage() {
                     <div className="flex gap-2 flex-wrap justify-end"><span className="badge bg-slate-100 text-slate-700">{it.kind}</span></div>
                   </div>
                   <p className="text-sm text-slate-700 whitespace-pre-wrap">{it.content}</p>
-                  {it.sourceUrl && <a className="text-xs text-blue-700 underline" href={it.sourceUrl} target="_blank" rel="noreferrer">Source link</a>}
+                  {it.sourceUrl && <a className="text-xs text-emerald-700 underline" href={it.sourceUrl} target="_blank" rel="noreferrer">Source link</a>}
                   <div className="pt-1"><button className="btn-secondary text-xs" onClick={() => remove(it.id)} disabled={busy}>Delete</button></div>
                 </div>
               ))}

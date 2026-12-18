@@ -52,9 +52,10 @@ export async function getAttentionQueue(organizationId: string, userId: string |
        LEFT JOIN campaigns cp ON cp.id = c.campaign_id
        LEFT JOIN users u ON u.id = c.assigned_user_id
         WHERE c.status = 'handoff' AND c.automation_paused = true
-          AND ($1::uuid IS NULL OR c.assigned_user_id = $1::uuid)
+          AND c.organization_id = $1
+          AND ($2::uuid IS NULL OR c.assigned_user_id = $2::uuid)
         ORDER BY c.updated_at DESC LIMIT 25`,
-      [agentId],
+      [organizationId, agentId],
     );
     for (const row of handoffs.rows) {
       const updatedAt = (row.updated_at as Date).toISOString();
@@ -83,12 +84,17 @@ export async function getAttentionQueue(organizationId: string, userId: string |
        JOIN contacts ct ON ct.id = c.contact_id
        LEFT JOIN users u ON u.id = c.assigned_user_id
        LEFT JOIN LATERAL (
-         SELECT direction, body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1
+         SELECT direction, body FROM messages m
+          WHERE m.conversation_id = c.id
+            AND m.status NOT IN ('draft','cancelled')
+            AND NOT (m.direction = 'outbound' AND (m.provider_message_id LIKE 'log_%' OR m.metadata->>'mode' = 'log'))
+          ORDER BY m.created_at DESC, m.id DESC LIMIT 1
        ) lm ON true
         WHERE c.status IN ('open','pending') AND lm.direction = 'inbound'
-          AND ($1::uuid IS NULL OR c.assigned_user_id = $1::uuid)
+          AND c.organization_id = $1
+          AND ($2::uuid IS NULL OR c.assigned_user_id = $2::uuid)
         ORDER BY c.last_message_at DESC NULLS LAST LIMIT 25`,
-      [agentId],
+      [organizationId, agentId],
     );
     for (const row of needsReply.rows) {
       const updatedAt = (row.last_message_at as Date ?? row.updated_at as Date).toISOString();
@@ -117,11 +123,12 @@ export async function getAttentionQueue(organizationId: string, userId: string |
        JOIN contacts ct ON ct.id = l.contact_id
        JOIN campaigns c ON c.id = l.campaign_id
         WHERE l.status IN ('qualified','contacted','new') AND l.score >= 70
-          AND ($1::uuid IS NULL OR l.conversation_id IS NULL OR EXISTS (
+          AND l.organization_id = $1 AND c.organization_id = $1
+          AND ($2::uuid IS NULL OR l.conversation_id IS NULL OR EXISTS (
             SELECT 1 FROM conversations cv WHERE cv.id = l.conversation_id
-              AND cv.organization_id = l.organization_id AND cv.assigned_user_id = $1::uuid))
+              AND cv.organization_id = l.organization_id AND cv.assigned_user_id = $2::uuid))
         ORDER BY l.score DESC, l.updated_at DESC LIMIT 25`,
-      [agentId],
+      [organizationId, agentId],
     );
     for (const row of hotLeads.rows) {
       items.push({
@@ -144,9 +151,10 @@ export async function getAttentionQueue(organizationId: string, userId: string |
        JOIN contacts ct ON ct.id = c.contact_id
        LEFT JOIN users u ON u.id = c.assigned_user_id
         WHERE c.status = 'open' AND c.last_message_at < now() - interval '24 hours'
-          AND ($1::uuid IS NULL OR c.assigned_user_id = $1::uuid)
+          AND c.organization_id = $1
+          AND ($2::uuid IS NULL OR c.assigned_user_id = $2::uuid)
         ORDER BY c.last_message_at ASC NULLS LAST LIMIT 20`,
-      [agentId],
+      [organizationId, agentId],
     );
     for (const row of stale.rows) {
       const updatedAt = (row.last_message_at as Date ?? row.updated_at as Date).toISOString();
@@ -172,8 +180,9 @@ export async function getAttentionQueue(organizationId: string, userId: string |
          (SELECT count(*)::int FROM campaign_leads l WHERE l.campaign_id = c.id) AS leads,
          (SELECT count(*)::int FROM campaign_leads l WHERE l.campaign_id = c.id AND l.status = 'converted') AS converted
        FROM campaigns c
-       WHERE c.status = 'active'
+       WHERE c.status = 'active' AND c.organization_id = $1
        ORDER BY c.updated_at DESC LIMIT 50`,
+      [organizationId],
     );
     for (const row of weakCampaigns.rows) {
       const leads = Number(row.leads);

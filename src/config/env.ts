@@ -11,6 +11,12 @@ const envSchema = z.object({
     .min(1)
     .optional(),
   DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+  /**
+   * Run background workers inside the API process (default, preserves local
+   * behaviour). Set to "false" when deploying the dedicated worker process
+   * (node dist/worker.js) so web and worker have independent DB pool budgets.
+   */
+  WORKERS_IN_API: z.enum(["true", "false"]).default("true"),
   DB_SSL_MODE: z.enum(["disable", "require", "no-verify"]).default("disable"),
   DB_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(0).max(300_000).default(30_000),
   DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: z.coerce.number().int().min(0).max(300_000).default(30_000),
@@ -28,12 +34,17 @@ const envSchema = z.object({
 
   /** Encryption key for per-tenant secrets. Required in production. */
   SECRETS_ENCRYPTION_KEY: z.string().optional(),
+  /** Comma-separated previous encryption keys for dual-decrypt during rotation. */
+  SECRETS_ENCRYPTION_KEY_PREVIOUS: z.string().optional(),
 
   /** WhatsApp Cloud API (platform-level app). */
   WHATSAPP_APP_SECRET: z.string().optional(),
   WHATSAPP_APP_ID: z.string().regex(/^\d+$/).optional(),
   WHATSAPP_VERIFY_TOKEN: z.string().optional(),
   WHATSAPP_API_VERSION: z.string().regex(/^v\d+\.\d+$/).default("v22.0"),
+  // Meta Ads/OAuth/CAPI use their own Graph version knob so a WhatsApp-driven
+  // bump (or an Ads API sunset) cannot break the other product surface.
+  META_GRAPH_VERSION: z.string().regex(/^v\d+\.\d+$/).default("v22.0"),
   WHATSAPP_GRAPH_URL: z.string().default("https://graph.facebook.com"),
   WHATSAPP_SEND_MODE: z.enum(["log", "live"]).default("log"),
   /** Meta Embedded Signup / Facebook Login for Business config ID (optional). */
@@ -66,8 +77,17 @@ const envSchema = z.object({
   LLM_ANTHROPIC_BASE_URLS: z.string().default("https://api.anthropic.com"),
   LLM_GEMINI_BASE_URLS: z.string().default("https://generativelanguage.googleapis.com"),
   LLM_OLLAMA_BASE_URLS: z.string().default(""),
+  /** Optional extra approved routes for catalogue providers sharing the OpenAI wire kind. */
+  LLM_GROQ_BASE_URLS: z.string().default(""),
+  LLM_OPENROUTER_BASE_URLS: z.string().default(""),
   /** Additional approval for private addresses or plain HTTP on an allowed URL. */
   LLM_PRIVATE_BASE_URLS: z.string().default(""),
+  /** Per-workspace monthly AI token budget. 0 = unlimited (metering still recorded). */
+  AI_BUDGET_TOKENS_PER_ORG_PER_MONTH: z.coerce.number().int().min(0).default(5_000_000),
+  /** Per-workspace inbound AI call cap per rolling hour (abuse isolation). 0 = off. */
+  AI_INBOUND_MAX_CALLS_PER_HOUR_PER_ORG: z.coerce.number().int().min(0).default(600),
+  /** Per-workspace media operations cap per month (generation/download metering). 0 = unlimited (metering still recorded). */
+  AI_MEDIA_MAX_EVENTS_PER_ORG_PER_MONTH: z.coerce.number().int().min(0).default(0),
 
   /** Recovery mail defaults to no-network development delivery. */
   EMAIL_SEND_MODE: z.enum(["log", "smtp"]).default("log"),
@@ -143,6 +163,12 @@ const envSchema = z.object({
     if (key.length !== 32) issue("SECRETS_ENCRYPTION_KEY", "Encryption key must decode to exactly 32 bytes");
     else if (value.NODE_ENV === "production" && new Set(key).size < 8) issue("SECRETS_ENCRYPTION_KEY", "Production requires a random, non-placeholder encryption key");
   }
+  if (value.SECRETS_ENCRYPTION_KEY_PREVIOUS) {
+    for (const part of value.SECRETS_ENCRYPTION_KEY_PREVIOUS.split(",").map((s) => s.trim()).filter(Boolean)) {
+      const key = /^[a-f0-9]{64}$/i.test(part) ? Buffer.from(part, "hex") : Buffer.from(part, "base64");
+      if (key.length !== 32) issue("SECRETS_ENCRYPTION_KEY_PREVIOUS", "Each previous encryption key must decode to exactly 32 bytes");
+    }
+  }
   try {
     if (normalizeBaseUrl(value.WHATSAPP_GRAPH_URL) !== "https://graph.facebook.com") {
       issue("WHATSAPP_GRAPH_URL", "Meta credentials may only be sent to https://graph.facebook.com");
@@ -156,7 +182,7 @@ const envSchema = z.object({
   if (Boolean(value.META_ADS_APP_ID) !== Boolean(value.META_ADS_APP_SECRET)) {
     issue("META_ADS_APP_ID", "META_ADS_APP_ID and META_ADS_APP_SECRET must be configured together");
   }
-  for (const field of ["LLM_OPENAI_BASE_URLS", "LLM_ANTHROPIC_BASE_URLS", "LLM_GEMINI_BASE_URLS", "LLM_OLLAMA_BASE_URLS", "LLM_PRIVATE_BASE_URLS"] as const) {
+  for (const field of ["LLM_OPENAI_BASE_URLS", "LLM_ANTHROPIC_BASE_URLS", "LLM_GEMINI_BASE_URLS", "LLM_OLLAMA_BASE_URLS", "LLM_GROQ_BASE_URLS", "LLM_OPENROUTER_BASE_URLS", "LLM_PRIVATE_BASE_URLS"] as const) {
     try { parseBaseUrls(value[field]); }
     catch { issue(field, "Expected comma-separated exact HTTP(S) base URLs without credentials, queries, or fragments"); }
   }

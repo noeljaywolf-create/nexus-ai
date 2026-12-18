@@ -235,13 +235,14 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
         {thread && <Avatar name={name}/>}
         <div className="ws-thread-identity"><h2 id="thread-heading" ref={heading} tabIndex={-1} className="ws-truncate">{name}</h2>
           {thread && <div className="ws-thread-meta"><Channel/><span className="ws-truncate">{ownership?.assignedUserName || "Unassigned"}</span>
-            <Status value={ownership?.status === "closed" ? "closed" : ownership?.automationPaused ? "Human owned" : "AI active"}
-              tone={ownership?.automationPaused ? "neutral" : "ai"}/>
+            <Status value={ownership?.status === "closed" ? "closed" : ownership?.automationPaused ? "Human owned" : "AI ownership active (not paused)"}
+              tone="neutral"/>
           </div>}
         </div>
         {thread && <button ref={detailsButton} className="ws-control" type="button" onClick={toggleDetails}>Details</button>}
       </header>
       {detail.error && <ErrorState error={detail.error} retry={refresh}/>}
+      {detail.isStale && <p className="ws-delivery-notice" role="status">Showing last known conversation data — the latest refresh failed, so this may be out of date.</p>}
       {detail.loading && <p className="ws-loading" role="status">Loading conversation…</p>}
       {thread && <>
         <div className="ws-thread-actions">
@@ -277,6 +278,7 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
         </div>
         <div className="ws-compose">
           {delivery.error && <ErrorState error={`Delivery mode unavailable: ${delivery.error}`}/>}
+          {delivery.isStale && delivery.data && <p className="ws-delivery-notice" role="status">Showing last known delivery mode ({delivery.data.sendMode}) — the latest check failed, so this may be out of date.</p>}
           {!deliveryReady && !delivery.error && <p className="ws-loading" role="status">Checking delivery mode before enabling replies…</p>}
           {delivery.data?.sendMode === "log" && <p className="ws-delivery-notice" role="status"><strong>Test mode — no WhatsApp delivery.</strong> Replies are recorded in NEXUS only.</p>}
            <div className="ws-compose-tools">
@@ -289,12 +291,14 @@ export function ConversationThread({ id, role, draft = emptyDraft, onDraft, onRe
            </div>
            {saved?.body && canWrite && !templateMode && <div className="ws-latest-draft"><div><strong>Draft for the latest customer message</strong><p>{saved.body}</p><small>Review and edit before sending. A draft is not a sent reply.</small></div><button type="button" className="ws-control" onClick={() => placeDraft(saved.body!)} disabled={!!busy}>Use draft</button></div>}
            {assistOpen && <section id="ai-assist" className="ws-assist" aria-label="AI Assist">
+            <header className="ws-assist-head"><span className="ws-ai-badge">AI suggestion</span><span>Generated for staff review — not a customer message</span></header>
             {busy === "assist" && <p role="status">Generating assistance…</p>}
               {!freshAssist && busy !== "assist" && !error && <p role="status">Preparing suggestions for the latest customer message…</p>}
              {error && <button className="ws-control" type="button" onClick={() => { setError(""); setAssistForMessage(null); }}>Retry suggestions</button>}
              {freshAssist && <>
                <dl><dt>Summary</dt><dd>{freshAssist.summary}</dd><dt>Next action</dt><dd>{freshAssist.nextBestAction}</dd></dl>
                {canWrite && (freshAssist.suggestedReplies ?? []).map((text, index) => <div className="ws-suggestion" key={index}>
+                 <span className="ws-ai-badge">AI draft {index + 1}</span>
                  <p>{text}</p><button className="ws-control" type="button" disabled={!!busy} onClick={() => placeDraft(text, { text, index, snapshotId: freshAssist.snapshotId })}>Use draft</button>
                </div>)}
                {freshAssist.snapshotId && canWrite && <div className="ws-rating"><span>{rated ? "Feedback saved" : "Was this helpful?"}</span>

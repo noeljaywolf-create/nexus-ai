@@ -58,15 +58,27 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 async function refreshSession(): Promise<boolean> {
   if (!refreshPromise) {
     refreshPromise = (async () => {
-      try {
-        const res = await fetch(`${API_BASE}/auth/browser/refresh`, { method: "POST", credentials: "include" });
-        if (!res.ok) return false;
-        // The browser refresh contract returns user and memberships, not tokens.
-        const result = await res.json() as AuthResult;
-        if (!result?.user || !Array.isArray(result.memberships)) return false;
-        applyAuthResult(result);
-        return true;
-      } catch { return false; }
+      // Only a genuine 401 from the refresh endpoint itself is treated as
+      // session expiry (returns false). Network failures, 5xx responses and
+      // malformed success payloads propagate as errors so callers do not
+      // clear auth or redirect on a transient/server problem.
+      const res = await fetch(`${API_BASE}/auth/browser/refresh`, { method: "POST", credentials: "include" });
+      if (res.status === 401) return false;
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        let data: unknown = null;
+        try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+        const record = asRecord(data);
+        const message = typeof record?.error === "string" ? record.error : typeof record?.message === "string" ? record.message : `Session refresh failed (${res.status})`;
+        throw Object.assign(new Error(message), { status: res.status, data });
+      }
+      // The browser refresh contract returns user and memberships, not tokens.
+      const result = await res.json() as AuthResult;
+      if (!result?.user || !Array.isArray(result.memberships)) {
+        throw Object.assign(new Error("Session refresh returned an unexpected response."), { status: res.status });
+      }
+      applyAuthResult(result);
+      return true;
     })().finally(() => { refreshPromise = null; });
   }
   return refreshPromise;
@@ -91,14 +103,24 @@ export async function api<T = unknown>(path: string, opts: RequestInit & { auth?
 
   if (res.status === 401 && needsAuth && !_retried && !path.startsWith("/auth/browser/")) {
     if (request.signal?.aborted) throw request.signal.reason ?? new DOMException("Aborted", "AbortError");
-    const refreshed = await refreshSession();
+    let refreshed: boolean;
+    try {
+      refreshed = await refreshSession();
+    } catch (refreshError) {
+      if (request.signal?.aborted) throw request.signal.reason ?? new DOMException("Aborted", "AbortError");
+      // Refresh failed for a non-expiry reason (network/5xx/malformed). Propagate
+      // that error as-is: do not clear auth, redirect, or relabel as SESSION_EXPIRED.
+      throw refreshError;
+    }
     if (request.signal?.aborted) throw request.signal.reason ?? new DOMException("Aborted", "AbortError");
     if (refreshed) {
       const activeOrg = currentAuth?.currentOrgId ?? currentAuth?.memberships[0]?.organizationId;
       if (org && orgId !== activeOrg) throw new DOMException("Workspace changed", "AbortError");
       return api<T>(path, { ...opts, _retried: true });
     }
-    // /me is also used to discover whether an anonymous browser has a session.
+    // refreshed === false here means the refresh endpoint itself returned 401,
+    // i.e. a genuine expiry. /auth/me is also used to discover whether an
+    // anonymous browser has a session, so it does not force a redirect.
     if (path !== "/auth/me") handleSessionExpired();
     throw Object.assign(new Error("Your session expired. Please sign in again."), { status: 401, data, code: "SESSION_EXPIRED" });
   }

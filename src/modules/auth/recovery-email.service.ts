@@ -156,6 +156,13 @@ export async function drainEmailChangeQueue(limit = 10): Promise<number> {
      FROM email_change_tokens t WHERE t.id=j.change_token_id AND j.status IN ('pending','processing','retry')
        AND (t.used_at IS NOT NULL OR t.expires_at<=now())`,
   );
+  // Same dead-lease sweep as the recovery queue: a crash at max attempts must
+  // not leave the job in 'processing' forever (claim requires attempts<max).
+  await pool.query(
+    `UPDATE email_change_jobs SET status = 'failed', encrypted_payload = NULL,
+       lease_token = NULL, leased_until = NULL, last_error = 'Delivery attempt limit reached'
+     WHERE status = 'processing' AND leased_until < now() AND attempts >= max_attempts`,
+  );
   let count = 0;
   while (count < limit) {
     const { rows } = await pool.query(

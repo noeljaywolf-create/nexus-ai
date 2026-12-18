@@ -9,6 +9,7 @@ import { exceptionsQuerySchema } from "./exceptions.schemas.js";
 import { getExceptionQueue } from "./exceptions.service.js";
 import { getInboxCounts, getWhatsAppPerformance, getWorkspaceActivity } from "./workspace-overview.service.js";
 import { getCommandCenter } from "./command-center.service.js";
+import { getSystemHealth } from "./system-health.service.js";
 
 export async function attentionRoutes(app: FastifyInstance): Promise<void> {
   app.addHook("preHandler", requireAuth);
@@ -33,6 +34,13 @@ export async function attentionRoutes(app: FastifyInstance): Promise<void> {
   app.get("/operations/workspace-activity", { preHandler: [requirePermission("conversation:read")] }, async (request, reply) => {
     reply.header("Cache-Control", "no-store");
     return getWorkspaceActivity(request.orgId!, request.authUser!.id, roleHasPermission(request.membershipRole!, "order:read"));
+  });
+
+  // Operational health for owners/admins: queue depths, stuck work, budget
+  // utilization and actionable alerts. Tenant-scoped (RLS inside).
+  app.get("/operations/health", { preHandler: [requirePermission("audit:read")] }, async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return { health: await getSystemHealth(request.orgId!, request.authUser!.id) };
   });
 
   app.get("/operations/attention", { preHandler: [requirePermission("conversation:read")] }, async (request) => {

@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import cors from "@fastify/cors";
 import Fastify, { type FastifyInstance } from "fastify";
 import { ZodError } from "zod";
@@ -77,10 +78,29 @@ export function buildApp(): FastifyInstance {
       try {
         done(null, JSON.parse(text));
       } catch (error) {
-        done(error as Error, undefined);
+        // A bare SyntaxError has no statusCode, so Fastify would treat it as a
+        // 500 and log it as a server fault. Malformed client JSON is a 400.
+        const parseError = error as Error & { statusCode?: number };
+        parseError.statusCode = 400;
+        done(parseError, undefined);
       }
     },
   );
+
+  // Security headers (no dependency): the API returns JSON only, so a
+  // restrictive CSP and frame denial are safe. HSTS is meaningful only over
+  // HTTPS (public deployments behind TLS); harmless otherwise.
+  app.addHook("onSend", async (_request, reply, payload) => {
+    reply.header("x-content-type-options", "nosniff");
+    reply.header("x-frame-options", "DENY");
+    reply.header("referrer-policy", "no-referrer");
+    reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    reply.header("permissions-policy", "camera=(), microphone=(), geolocation=()");
+    if (env.APP_PUBLIC_URL.startsWith("https://")) {
+      reply.header("strict-transport-security", "max-age=31536000; includeSubDomains");
+    }
+    return payload;
+  });
 
   // Centralized error handling: consistent JSON error shape.
   app.setErrorHandler((error, request, reply) => {
@@ -110,6 +130,14 @@ export function buildApp(): FastifyInstance {
         .send({ error: error instanceof Error ? error.message : "Bad request" });
     }
 
+    // Pool exhaustion is a temporary capacity condition, not a server fault:
+    // answer honestly with a retryable 503 instead of a 500.
+    const message = error instanceof Error ? error.message : "";
+    if (/timeout exceeded when trying to connect|Connection terminated due to connection timeout/i.test(message)) {
+      request.log.error({ err: error, event: "db_pool_exhausted" }, "database pool exhausted");
+      return reply.code(503).send({ error: "The service is temporarily busy. Please retry in a few seconds.", code: "SERVICE_BUSY" });
+    }
+
     // Never leak internal error details to clients.
     request.log.error(error);
     return reply.code(500).send({ error: "Internal server error" });
@@ -120,15 +148,36 @@ export function buildApp(): FastifyInstance {
     status: "running",
   }));
 
-  app.get("/health", async () => ({
-    ok: true,
-    service: "NEXUS AI API",
-  }));
+  app.get("/health", async (_request, reply) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        pool.query("SELECT 1"),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error("Database health check timed out")), 3000);
+        }),
+      ]);
+      return reply.code(200).send({
+        ok: true,
+        service: "NEXUS AI API",
+      });
+    } catch {
+      return reply.code(503).send({
+        ok: false,
+        service: "NEXUS AI API",
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  });
 
   // Development-only endpoint. Never enable in production.
-  if (env.DEV_API_KEY && env.NODE_ENV !== "production") {
+  const devApiKey = env.DEV_API_KEY;
+  if (devApiKey && env.NODE_ENV !== "production") {
     app.get("/dev/organizations", async (request, reply) => {
-      if (request.headers["x-dev-api-key"] !== env.DEV_API_KEY) {
+      const supplied = Buffer.from(String(request.headers["x-dev-api-key"] ?? ""));
+      const expected = Buffer.from(devApiKey);
+      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
         return reply.code(401).send({ error: "Unauthorized" });
       }
       const result = await pool.query(

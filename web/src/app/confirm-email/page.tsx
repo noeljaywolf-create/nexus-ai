@@ -29,7 +29,7 @@ export default function ConfirmEmailPage() {
     finally { setBusy(false); }
   };
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
+    <div className="flex min-h-screen items-center justify-center p-6">
       <main className="card w-full max-w-md space-y-5 p-8">
         <div>
           <h1 className="text-2xl font-semibold">Confirm new email</h1>
@@ -39,7 +39,7 @@ export default function ConfirmEmailPage() {
         {error && <Alert variant="error">{error}</Alert>}
         {message && <Alert variant="success">{message}</Alert>}
         {token && <button type="button" className="btn-primary w-full" disabled={busy} onClick={confirm}>{busy ? "Confirming…" : "Confirm email change"}</button>}
-        <p className="text-sm text-slate-500"><Link className="font-medium text-teal-700 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700" href="/login">Go to sign in</Link></p>
+        <p className="text-sm text-slate-500"><Link className="font-medium text-emerald-700 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700" href="/login">Go to sign in</Link></p>
       </main>
     </div>
   );

@@ -13,7 +13,7 @@ let stopRecoveryEmailWorker = async (): Promise<void> => {};
 
 try {
   const skipDbSecurityCheck =
-    env.NODE_ENV === "test" && process.env.SKIP_STARTUP_DB_SECURITY_CHECK === "1";
+    ["test", "development"].includes(env.NODE_ENV) && process.env.SKIP_STARTUP_DB_SECURITY_CHECK === "1";
   if (skipDbSecurityCheck) {
     app.log.warn("Skipping startup DB security check (explicit test bypass)");
   } else {
@@ -24,8 +24,12 @@ try {
     app.log.warn("WHATSAPP_SEND_MODE is not live; Meta/WhatsApp delivery remains disabled until configured.");
   }
   await app.listen({ port: env.PORT, host: env.HOST });
-  stopWebhookWorker = startWebhookWorker();
-  stopRecoveryEmailWorker = startRecoveryEmailWorker();
+  if (env.WORKERS_IN_API === "true") {
+    stopWebhookWorker = startWebhookWorker();
+    stopRecoveryEmailWorker = startRecoveryEmailWorker();
+  } else {
+    app.log.info("Background workers disabled in the API process (WORKERS_IN_API=false); run node dist/worker.js");
+  }
   app.log.info(`NEXUS AI API listening on http://${env.HOST === "0.0.0.0" ? "127.0.0.1" : env.HOST}:${env.PORT}`);
   app.log.info(
     `Webhook worker draining every ${env.WEBHOOK_WORKER_INTERVAL_MS}ms`,

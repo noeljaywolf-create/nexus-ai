@@ -82,6 +82,11 @@ function MarketingConfigurationContent() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [noticeVariant, setNoticeVariant] = useState<"success" | "warning" | "info">("success");
+  const [waLoadFailed, setWaLoadFailed] = useState(false);
+  const [channelsLoadFailed, setChannelsLoadFailed] = useState(false);
+  const [adsLoadFailed, setAdsLoadFailed] = useState(false);
+  const [oauthReturn, setOauthReturn] = useState<{ provider: Provider | null; kind: "google" | "meta" } | null>(null);
   const searchParams = useSearchParams();
   const router = useRouter();
   const loadSeq = useRef(0);
@@ -111,14 +116,16 @@ function MarketingConfigurationContent() {
         api<ChannelAccountsResponse>("/channels/accounts", { signal: controller.signal }),
       ]);
       if (seq !== loadSeq.current || !mountedRef.current) return;
-      if (wa.status === "fulfilled") setWaHealth(wa.value);
-      if (ch.status === "fulfilled") setChannelAccounts(ch.value.accounts ?? ch.value.items ?? []);
+      if (wa.status === "fulfilled") { setWaHealth(wa.value); setWaLoadFailed(false); } else { setWaHealth(null); setWaLoadFailed(true); }
+      if (ch.status === "fulfilled") { setChannelAccounts(ch.value.accounts ?? ch.value.items ?? []); setChannelsLoadFailed(false); } else { setChannelAccounts([]); setChannelsLoadFailed(true); }
       if (r.status === "fulfilled") {
+        setAdsLoadFailed(false);
         setRecords(r.value.integrations ?? []);
         setGoogleConnectAvailable(!!r.value.googleConnectAvailable);
         setGoogleAdsPlatformReady(!!r.value.googleAdsPlatformReady);
         setMetaConnectAvailable(!!r.value.metaConnectAvailable);
       } else {
+        setAdsLoadFailed(true);
         const reason = r.reason as { name?: string; message?: string } | null;
         const timedOut = controller.signal.aborted || reason?.name === "AbortError" || reason?.name === "TimeoutError";
         setError(timedOut ? "Loading is taking too long. Please check your connection and try again." : errorMessage(r.reason));
@@ -148,6 +155,11 @@ function MarketingConfigurationContent() {
       setGoogleConnectAvailable(null);
       setGoogleAdsPlatformReady(null);
       setMetaConnectAvailable(null);
+      setWaLoadFailed(false);
+      setChannelsLoadFailed(false);
+      setAdsLoadFailed(false);
+      setOauthReturn(null);
+      setNoticeVariant("success");
     }
   }, [orgId]);
 
@@ -160,19 +172,41 @@ function MarketingConfigurationContent() {
     const reason = searchParams.get("reason");
     if (provider && ["ga4", "google_ads", "meta_ads", "search_console", "bigquery"].includes(provider)) setSelected(provider);
     if (google === "connected") {
-       const label = provider === "search_console" ? "Search Console" : provider === "google_ads" ? "Google Ads" : "Google Analytics";
-       setNotice(`Google account connected. Access for ${label} was saved. ${provider === "google_ads" ? "Choose an ad account below. No ad was created and no spend was authorized." : provider === "search_console" ? "Pick your site if needed, then run \"Check read access\"." : "Pick/save your property details if needed, then run \"Check read access\"."}`);
-      setError("");
+      // Do not assert "connected" from the URL param alone — revalidate against loaded records below.
+      setOauthReturn({ provider: (provider as Provider | null) ?? null, kind: "google" });
+      setNotice(""); setNoticeVariant("success");
     }
     if (google === "error") { setError(reason || "Google sign-in could not be completed. Please try again."); setNotice(""); }
     if (meta === "connected") {
-      setNotice("Meta account connected. Read-only access was saved. Add/select your ad account if needed, then run \"Check read access\" to confirm reporting.");
-      setError("");
+      setOauthReturn({ provider: "meta_ads", kind: "meta" });
+      setNotice(""); setNoticeVariant("success");
     }
-    if (meta === "publishing") {setNotice("Meta publishing permissions were granted. Return to Ads to check workspace readiness and request approval for a PAUSED ad; no ad was created or activated.");setError("");}
+    if (meta === "publishing") {setNoticeVariant("info"); setNotice("Returned from Meta publishing sign-in. Return to Ads to check workspace readiness and request approval for a PAUSED ad; no ad was created or activated.");setError("");}
     if (meta === "error") { setError(reason || "Meta sign-in could not be completed. Please try again."); setNotice(""); }
     if (provider || google || meta) router.replace("/ads/configuration", { scroll: false });
   }, [router, searchParams]);
+
+  useEffect(() => {
+    if (!oauthReturn || loading) return;
+    if (adsLoadFailed) { setOauthReturn(null); return; }
+    const target: Provider = oauthReturn.kind === "meta" ? "meta_ads" : (oauthReturn.provider && ["ga4", "google_ads", "meta_ads", "search_console", "bigquery"].includes(oauthReturn.provider) ? oauthReturn.provider : "ga4");
+    const rec = records.find((r) => r.provider === target);
+    const label = providerMeta[target].short;
+    const guidance = target === "google_ads" ? "Choose an ad account if needed. No ad was created and no spend was authorized." : target === "search_console" ? "Pick your site if needed, then run \"Check read access\"." : target === "meta_ads" ? "Add/select your ad account if needed, then run \"Check read access\" to confirm reporting." : "Pick/save your property details if needed, then run \"Check read access\".";
+    if (rec?.status === "read_access_verified") {
+      setNoticeVariant("success");
+      setNotice(oauthReturn.kind === "meta" ? `Meta account connected and checked. Read-only access is verified in the loaded record below. ${guidance}` : `Google account connected and checked for ${label}. ${guidance}`);
+      setError("");
+    } else if (rec && (rec.revision || Object.values(rec.hasSecrets || {}).some(Boolean))) {
+      setNoticeVariant("warning");
+      setNotice(oauthReturn.kind === "meta" ? `Returned from Meta sign-in and access details were saved in the loaded record, but read access is not yet verified. ${guidance}` : `Returned from Google sign-in and access details for ${label} were saved in the loaded record, but read access is not yet verified. ${guidance}`);
+      setError("");
+    } else {
+      setError(oauthReturn.kind === "meta" ? "Returned from Meta sign-in, but no saved Meta Ads access was found in the loaded records. Please try connecting again." : `Returned from Google sign-in, but no saved ${label} access was found in the loaded records. Please try connecting again.`);
+      setNotice("");
+    }
+    setOauthReturn(null);
+  }, [oauthReturn, loading, records, adsLoadFailed]);
 
   const byProvider = useMemo(() => {
     const map = {} as Record<Provider, Integration | undefined>;
@@ -197,13 +231,13 @@ function MarketingConfigurationContent() {
   return (
     <div className="space-y-6 max-w-5xl">
       <header className="space-y-2">
-        <Link href="/ads" className="text-sm text-teal-700 hover:underline">← Back to Ads</Link>
+        <Link href="/ads" className="text-sm text-emerald-700 hover:underline">← Back to Ads</Link>
         <h1 className="text-2xl font-semibold">Connect analytics & ad accounts</h1>
         <p className="text-slate-600 max-w-3xl">Connect your accounts in a few simple steps. NEXUS saves your details securely and can help you track results. <b>Nothing here spends money, changes your ads, or sends customer data automatically.</b></p>
       </header>
 
       {error && <Alert variant="error" title="Could not load connections" action={<button className="btn-secondary text-xs" onClick={load}>Try again</button>}>{error}</Alert>}
-      {notice && <Alert variant="success" dismissible onDismiss={() => setNotice("")}>{notice}</Alert>}
+      {notice && <Alert variant={noticeVariant} dismissible onDismiss={() => setNotice("")}>{notice}</Alert>}
       {loading && <LoadingState label="Loading connections…" />}
 
       {!loading && !selected && (
@@ -213,6 +247,9 @@ function MarketingConfigurationContent() {
             metaConnectAvailable={metaConnectAvailable}
             waHealth={waHealth}
             channelAccounts={channelAccounts}
+            waLoadFailed={waLoadFailed}
+            channelsLoadFailed={channelsLoadFailed}
+            metaAdsLoadFailed={adsLoadFailed}
             onConnectAds={() => setSelected("meta_ads")}
             onConnectMetaDirect={connectMetaDirect}
           />
@@ -225,9 +262,9 @@ function MarketingConfigurationContent() {
             return (
               <section key={p} className={`card p-5 space-y-4 flex flex-col ${meta.advanced ? "bg-slate-50/60 border-slate-200" : ""}`}>
                 <div className="flex items-start justify-between gap-3">
-                  <div className="h-10 w-10 rounded-xl bg-teal-50 text-teal-800 border border-teal-100 flex items-center justify-center font-semibold text-xs" aria-hidden>{meta.icon}</div>
+                  <div className="h-10 w-10 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-100 flex items-center justify-center font-semibold text-xs" aria-hidden>{meta.icon}</div>
                   <div className="flex gap-2 items-center flex-wrap justify-end">
-                    {meta.optional && <span className="badge border bg-sky-50 text-sky-800 border-sky-200">Optional</span>}
+                    {meta.optional && <span className="badge border bg-teal-50 text-teal-800 border-teal-200">Optional</span>}
                     {meta.advanced && <span className="badge border bg-slate-100 text-slate-700 border-slate-200">Advanced</span>}
                     <span className={`badge border ${sm.tone}`}>{sm.label}</span>
                   </div>
@@ -279,26 +316,28 @@ function MarketingConfigurationContent() {
   );
 }
 
-function MetaHub({ metaAds, metaConnectAvailable, waHealth, channelAccounts, onConnectAds, onConnectMetaDirect }: { metaAds?: Integration; metaConnectAvailable: boolean | null; waHealth: WaHealthResponse | null; channelAccounts: ChannelAccount[]; onConnectAds: () => void; onConnectMetaDirect: () => void }) {
+function MetaHub({ metaAds, metaConnectAvailable, waHealth, channelAccounts, waLoadFailed = false, channelsLoadFailed = false, metaAdsLoadFailed = false, onConnectAds, onConnectMetaDirect }: { metaAds?: Integration; metaConnectAvailable: boolean | null; waHealth: WaHealthResponse | null; channelAccounts: ChannelAccount[]; waLoadFailed?: boolean; channelsLoadFailed?: boolean; metaAdsLoadFailed?: boolean; onConnectAds: () => void; onConnectMetaDirect: () => void }) {
   const adsStatus = metaAds?.status ?? "not_configured";
-  const adsOk = adsStatus === "read_access_verified";
-  const waOk = !!waHealth && ((waHealth.accounts?.verified ?? 0) > 0 || (waHealth.accounts?.active ?? 0) > 0);
+  const adsOk = !metaAdsLoadFailed && adsStatus === "read_access_verified";
+  const waVerifiedCount = waHealth?.accounts?.verified ?? 0;
+  const waOk = !waLoadFailed && waVerifiedCount > 0;
+  const waActiveUnverified = !waLoadFailed && !waOk && ((waHealth?.accounts?.active ?? 0) > 0);
   const waBlocked = (waHealth?.notes ?? []).some((n) => /131031|locked/i.test(n));
   const messenger = channelAccounts.find((c) => c.channel === "messenger" || c.channel === "facebook");
   const instagram = channelAccounts.find((c) => c.channel === "instagram");
-  const capiReady = !!(metaAds?.config?.datasetId && metaAds?.hasSecrets?.conversionsToken);
+  const capiReady = !metaAdsLoadFailed && !!(metaAds?.config?.datasetId && metaAds?.hasSecrets?.conversionsToken);
   const rows = [
-    { name: "Meta Ads reporting", status: adsOk ? "Connected (read-only)" : adsStatus === "not_configured" ? "Not connected" : "Saved / needs check", tone: adsOk ? "text-emerald-700 bg-emerald-50 border-emerald-200" : "text-slate-700 bg-slate-50 border-slate-200", detail: adsOk ? "Read-only spend, clicks, impressions, campaigns visible in Analysis." : "Connect Meta to see ad performance in NEXUS. No ad publishing/budget changes." , action: !adsOk && metaConnectAvailable ? <button className="btn-secondary text-xs" onClick={onConnectMetaDirect}>Connect</button> : <button className="btn-secondary text-xs" onClick={onConnectAds}>{adsOk ? "Manage" : "Set up"}</button> },
-    { name: "WhatsApp", status: waOk ? (waBlocked ? "Connected, but Meta blocked" : "Connected") : "Not connected", tone: waOk && !waBlocked ? "text-emerald-700 bg-emerald-50 border-emerald-200" : waBlocked ? "text-amber-800 bg-amber-50 border-amber-200" : "text-slate-700 bg-slate-50 border-slate-200", detail: waBlocked ? "Meta account lock (131031) must be resolved in Meta Business Support/Home. NEXUS cannot unlock it." : "Connect your WhatsApp Business account for inbox, templates, and messaging controls.", action: <Link href="/settings" className="btn-secondary text-xs inline-flex items-center justify-center">Open WhatsApp setup</Link> },
-    { name: "Conversions API (CAPI)", status: capiReady ? "Configured (test/dry-run available)" : "Not configured", tone: capiReady ? "text-emerald-700 bg-emerald-50 border-emerald-200" : "text-slate-700 bg-slate-50 border-slate-200", detail: "Safe by default. CAPI sends only when explicitly triggered with consent; dry-run is default. No automatic live uploads.", action: <button className="btn-secondary text-xs" onClick={onConnectAds}>Configure</button> },
-    { name: "Messenger", status: messenger ? "Account saved (scaffold)" : "Not connected", tone: messenger ? "text-amber-800 bg-amber-50 border-amber-200" : "text-slate-700 bg-slate-50 border-slate-200", detail: "Live Messenger sending requires Meta permissions, Page token/webhook setup, and app review where needed. Currently scaffolded.", action: <Link href="/settings" className="btn-secondary text-xs inline-flex items-center justify-center">Open channels</Link> },
-    { name: "Instagram", status: instagram ? "Account saved (scaffold)" : "Not connected", tone: instagram ? "text-amber-800 bg-amber-50 border-amber-200" : "text-slate-700 bg-slate-50 border-slate-200", detail: "Live Instagram messaging requires Meta permissions, IG/Page setup, webhook subscription, and app review where needed. Currently scaffolded.", action: <Link href="/settings" className="btn-secondary text-xs inline-flex items-center justify-center">Open channels</Link> },
+    { name: "Meta Ads reporting", status: metaAdsLoadFailed ? "Unavailable — could not load" : adsOk ? "Connected (read-only)" : adsStatus === "not_configured" ? "Not connected" : "Saved / needs check", tone: adsOk ? "text-emerald-700 bg-emerald-50 border-emerald-200" : metaAdsLoadFailed ? "text-amber-800 bg-amber-50 border-amber-200" : "text-slate-700 bg-slate-50 border-slate-200", detail: metaAdsLoadFailed ? "Could not load Meta Ads connection status. Reload connections before relying on this status." : adsOk ? "Read-only spend, clicks, impressions, campaigns visible in Analysis." : "Connect Meta to see ad performance in NEXUS. No ad publishing/budget changes." , action: !adsOk && metaConnectAvailable && !metaAdsLoadFailed ? <button className="btn-secondary text-xs" onClick={onConnectMetaDirect}>Connect</button> : <button className="btn-secondary text-xs" onClick={onConnectAds}>{adsOk ? "Manage" : "Set up"}</button> },
+    { name: "WhatsApp", status: waLoadFailed ? "Unavailable — could not load" : waOk ? (waBlocked ? "Connected, but Meta blocked" : "Connected") : waActiveUnverified ? "Active account saved — not verified" : "Not connected", tone: waOk && !waBlocked ? "text-emerald-700 bg-emerald-50 border-emerald-200" : waBlocked || waLoadFailed || waActiveUnverified ? "text-amber-800 bg-amber-50 border-amber-200" : "text-slate-700 bg-slate-50 border-slate-200", detail: waLoadFailed ? "Could not load WhatsApp health/status. Reload connections before relying on this status." : waBlocked ? "Meta account lock (131031) must be resolved in Meta Business Support/Home. NEXUS cannot unlock it." : waActiveUnverified ? "A WhatsApp account is active/saved but Meta verification has not been confirmed in loaded health data (verified count is 0). Open WhatsApp setup to verify." : "Connect your WhatsApp Business account for inbox, templates, and messaging controls.", action: <Link href="/settings" className="btn-secondary text-xs inline-flex items-center justify-center">Open WhatsApp setup</Link> },
+    { name: "Conversions API (CAPI)", status: metaAdsLoadFailed ? "Unavailable — could not load" : capiReady ? "Saved details — not verified live" : "Not configured", tone: capiReady ? "text-amber-800 bg-amber-50 border-amber-200" : metaAdsLoadFailed ? "text-amber-800 bg-amber-50 border-amber-200" : "text-slate-700 bg-slate-50 border-slate-200", detail: metaAdsLoadFailed ? "Could not load Meta Ads/CAPI configuration status. Reload connections before relying on this status." : "Safe by default. CAPI sends only when explicitly triggered with consent; dry-run is default. No automatic live uploads. Saved dataset/token details alone do not verify live CAPI sending.", action: <button className="btn-secondary text-xs" onClick={onConnectAds}>Configure</button> },
+    { name: "Messenger", status: channelsLoadFailed ? "Unavailable — could not load" : messenger ? "Account saved (scaffold)" : "Not connected", tone: channelsLoadFailed ? "text-amber-800 bg-amber-50 border-amber-200" : messenger ? "text-amber-800 bg-amber-50 border-amber-200" : "text-slate-700 bg-slate-50 border-slate-200", detail: channelsLoadFailed ? "Could not load channel accounts. Reload connections before relying on this status." : "Live Messenger sending requires Meta permissions, Page token/webhook setup, and app review where needed. Currently scaffolded.", action: <Link href="/settings" className="btn-secondary text-xs inline-flex items-center justify-center">Open channels</Link> },
+    { name: "Instagram", status: channelsLoadFailed ? "Unavailable — could not load" : instagram ? "Account saved (scaffold)" : "Not connected", tone: channelsLoadFailed ? "text-amber-800 bg-amber-50 border-amber-200" : instagram ? "text-amber-800 bg-amber-50 border-amber-200" : "text-slate-700 bg-slate-50 border-slate-200", detail: channelsLoadFailed ? "Could not load channel accounts. Reload connections before relying on this status." : "Live Instagram messaging requires Meta permissions, IG/Page setup, webhook subscription, and app review where needed. Currently scaffolded.", action: <Link href="/settings" className="btn-secondary text-xs inline-flex items-center justify-center">Open channels</Link> },
   ];
   return (
-    <section className="card p-5 space-y-4 border-blue-100 bg-blue-50/20">
+    <section className="card p-5 space-y-4 border-emerald-100 bg-emerald-50/20">
       <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
         <div className="space-y-1">
-          <div className="flex items-center gap-2"><span className="h-8 w-8 rounded-lg bg-blue-600 text-white flex items-center justify-center text-xs font-semibold">M</span><h2 className="text-lg font-semibold">Meta connections</h2></div>
+          <div className="flex items-center gap-2"><span className="h-8 w-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center text-xs font-semibold">M</span><h2 className="text-lg font-semibold">Meta connections</h2></div>
           <p className="text-sm text-slate-600 max-w-3xl">One place to manage Meta. Connect once, then see your progress for Ads, WhatsApp, CAPI, Messenger, and Instagram. NEXUS only uses read-only/reporting access unless you explicitly enable a safe action.</p>
         </div>
         <div className="flex gap-2 flex-wrap">
@@ -306,7 +345,8 @@ function MetaHub({ metaAds, metaConnectAvailable, waHealth, channelAccounts, onC
           <button className={metaConnectAvailable && !adsOk ? "btn-secondary" : "btn-primary"} onClick={onConnectAds}>{adsOk ? "Manage Meta Ads" : "Open Meta setup"}</button>
         </div>
       </div>
-      {!metaConnectAvailable && !adsOk && <Alert variant="warning">One-click Meta Connect needs a one-time server setup by your platform administrator (Meta app credentials and redirect URI). You can still save details manually in Meta Ads setup.</Alert>}
+      {!metaConnectAvailable && !adsOk && !metaAdsLoadFailed && <Alert variant="warning">One-click Meta Connect needs a one-time server setup by your platform administrator (Meta app credentials and redirect URI). You can still save details manually in Meta Ads setup.</Alert>}
+      {(metaAdsLoadFailed || waLoadFailed || channelsLoadFailed) && <Alert variant="warning">Some Meta connection statuses could not be loaded and are shown as unavailable above — reload connections before relying on them.</Alert>}
       <div className="grid gap-3 md:grid-cols-2">
         {rows.map((r) => (
           <div key={r.name} className="rounded-xl border bg-white p-4 flex flex-col gap-2">
@@ -388,7 +428,8 @@ function ProviderWizard({ provider, record, googleConnectAvailable, googleAdsPla
       const r = await api<VerifyResponse>(`/ads/configuration/${provider}/verify`, { method: "POST", body: "{}", signal: AbortSignal.timeout(90000) });
       onSaved(r.integration);
       const v = r.integration?.verification;
-      setMsg(v?.ok ? "Connection checked successfully." : friendlyVerifyMessage(provider, v?.message || "Connection check could not be completed.", r.integration));
+      if (v?.ok) setMsg("Connection checked successfully.");
+      else setError(friendlyVerifyMessage(provider, v?.message || "Connection check could not be completed.", r.integration));
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(""); }
   };
@@ -405,7 +446,7 @@ function ProviderWizard({ provider, record, googleConnectAvailable, googleAdsPla
 
   const loadGoogleAdsAccounts=useCallback(async()=>{
     setBusy('googleAdAccounts');setError('');
-    try {const r=await api<GoogleAdAccountsResponse>('/ads/google/ads/accounts',{signal:AbortSignal.timeout(90000)});setGoogleAdAccounts(r);if(!r.accounts.length)setMsg('No advertiser accounts found for this Google login. Check account access or ask your manager-account administrator.');}
+    try {const r=await api<GoogleAdAccountsResponse>('/ads/google/ads/accounts',{signal:AbortSignal.timeout(90000)});setGoogleAdAccounts(r);if(!r.accounts.length)setError('No advertiser accounts found for this Google login. Check account access or ask your manager-account administrator.');}
     catch(e){setError(errorMessage(e));}finally{setBusy('');}
   },[]);
   const selectGoogleAdsAccount=async(account:GoogleAdAccount)=>{
@@ -435,7 +476,7 @@ function ProviderWizard({ provider, record, googleConnectAvailable, googleAdsPla
     try {
       const r = await api<Ga4PropertiesResponse>("/ads/google/ga4/properties?includeStreams=true");
       setGa4Props(r);
-      if (!r?.accounts?.length) setMsg("No Google Analytics properties were found for this Google account. Check account access or use Advanced/manual setup.");
+      if (!r?.accounts?.length) setError("No Google Analytics properties were found for this Google account. Check account access or use Advanced/manual setup.");
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(""); }
   };
@@ -460,7 +501,7 @@ function ProviderWizard({ provider, record, googleConnectAvailable, googleAdsPla
 
   const loadScSites = useCallback(async () => {
     setBusy("scsites"); setError("");
-    try { const r = await api<ScSitesResponse>("/ads/google/search-console/sites"); setScSites(r); if (!r?.sites?.length) setMsg("No Search Console sites were found for this Google account."); }
+    try { const r = await api<ScSitesResponse>("/ads/google/search-console/sites"); setScSites(r); if (!r?.sites?.length) setError("No Search Console sites were found for this Google account."); }
     catch (e) { setError(errorMessage(e)); }
     finally { setBusy(""); }
   }, []);
@@ -512,7 +553,8 @@ function ProviderWizard({ provider, record, googleConnectAvailable, googleAdsPla
       setMsg("Ad account selected. Checking read access…");
       const result = await api<VerifyResponse>("/ads/configuration/meta_ads/verify", { method: "POST", body: "{}", signal: AbortSignal.timeout(90000) });
       onSaved(result.integration);
-      setMsg(result.integration.verification?.ok ? "Connected. Your read-only Meta Ads reporting is ready in Analysis." : "Account selected, but read access could not be confirmed. Try Check read access again.");
+      if (result.integration.verification?.ok) setMsg("Connected. Your read-only Meta Ads reporting is ready in Analysis.");
+      else setError("Account selected, but read access could not be confirmed. Try Check read access again.");
     } catch (e) { setMsg(""); setError(errorMessage(e)); }
     finally { setBusy(""); }
   };
@@ -527,7 +569,8 @@ function ProviderWizard({ provider, record, googleConnectAvailable, googleAdsPla
     // Discover sites after Google sign-in without requiring manual URL entry.
   }, [provider, record?.hasSecrets?.refreshToken, record?.hasSecrets?.accessToken, loadScSites]);
 
-  const hasReadAccess = (provider === "ga4" || provider === "search_console" || provider === "meta_ads" || provider === 'google_ads') && (record?.hasSecrets?.refreshToken || record?.hasSecrets?.accessToken);
+  const hasSavedAccess = (provider === "ga4" || provider === "search_console" || provider === "meta_ads" || provider === 'google_ads') && (record?.hasSecrets?.refreshToken || record?.hasSecrets?.accessToken);
+  const isVerified = record?.status === "read_access_verified";
   const helperNeededHint = provider === "ga4"
     ? (googleConnectAvailable
       ? "To show Google Analytics data in the NEXUS dashboard, read access is required. Connect with Google once (recommended) or add read access details with a technical helper."
@@ -548,7 +591,7 @@ function ProviderWizard({ provider, record, googleConnectAvailable, googleAdsPla
 
   return (
     <div className="space-y-5">
-      <button className="text-sm text-teal-700 hover:underline" onClick={onBack}>← All connections</button>
+      <button className="text-sm text-emerald-700 hover:underline" onClick={onBack}>← All connections</button>
       <section className="card p-5 space-y-2">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -575,7 +618,7 @@ function ProviderWizard({ provider, record, googleConnectAvailable, googleAdsPla
           <details><summary className="cursor-pointer text-sm text-slate-600">Advanced account numbers (platform admin)</summary><div className="pt-3"><GoogleAdsFields config={config} setCfg={setCfg} busy={!!busy} /></div></details>
         </div>}
         {provider === "meta_ads" && <div className="space-y-3">
-          {!hasReadAccess ? <p className="text-sm text-slate-600">Connect with Meta below, then choose an ad account from your list.</p> : <>
+          {!hasSavedAccess ? <p className="text-sm text-slate-600">Connect with Meta below, then choose an ad account from your list.</p> : <>
             <p className="text-sm text-slate-600">Choose the ad account whose performance you want to see. NEXUS will check read access automatically.</p>
             <button type="button" className="btn-secondary" onClick={() => loadMetaAccounts()} disabled={!!busy || dirty}>{busy === "metaAccounts" ? "Loading accounts…" : "Refresh ad accounts"}</button>
             {metaAccounts?.accounts.length === 0 && <Alert variant="warning">No ad accounts were found for this Meta login. Check that this Facebook user has access to an ad account, then refresh or reconnect.</Alert>}
@@ -598,20 +641,20 @@ function ProviderWizard({ provider, record, googleConnectAvailable, googleAdsPla
         <StepHeader n={2} title={provider === "ga4" ? "Connect read access (required for dashboard data)" : provider === "search_console" ? "Connect read access (optional)" : provider === "meta_ads" ? "Connect Meta (read-only reporting)" : provider === "bigquery" ? "Advanced setup status (not live)" : "Check the connection (optional)"} subtitle={provider === "ga4" ? "To display Google Analytics metrics in NEXUS, read access to your GA4 reports is required. Connect Google and pick your property — no token copy/paste needed." : provider === "search_console" ? "Connect Google to read Search Console search performance for your site. Read-only and optional." : provider === "meta_ads" ? "Connect with Meta to grant read-only access to your ad account performance. NEXUS will not publish ads, change budgets, or upload conversions." : provider === "bigquery" ? "BigQuery is a power/enterprise scaffold only. NEXUS does not run live BigQuery queries in this build." : "Save your details first. An automatic check confirms NEXUS can read the right account — it won’t change anything."} />
 
         {provider === "ga4" && (
-          <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-4 space-y-3">
-            <p className="font-medium text-teal-900">{hasReadAccess ? "Google read access connected" : "Read access is required"}</p>
-            <p className="text-sm text-slate-700">{hasReadAccess ? "NEXUS has read-only access saved. Pick your GA4 property below (recommended) or save property details manually, then check read access." : helperNeededHint}</p>
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 space-y-3">
+            <p className="font-medium text-emerald-900">{isVerified ? "Google read access connected & checked" : hasSavedAccess ? "Google read access saved — not yet verified" : "Read access is required"}</p>
+            <p className="text-sm text-slate-700">{isVerified ? "NEXUS has verified read-only access. Pick your GA4 property below (recommended) or save property details manually if needed." : hasSavedAccess ? "NEXUS has read-only access details saved, but this is not yet verified. Pick your GA4 property below (recommended) or save property details manually, then run \"Check read access\"." : helperNeededHint}</p>
             <div className="flex flex-wrap gap-3 items-center">
               {googleConnectAvailable ? (
-                <button type="button" className="btn-primary" onClick={() => connectGoogle("ga4")} disabled={!!busy || dirty}>{busy === "connect" ? "Opening Google…" : hasReadAccess ? "Reconnect with Google" : "Connect with Google"}</button>
+                <button type="button" className="btn-primary" onClick={() => connectGoogle("ga4")} disabled={!!busy || dirty}>{busy === "connect" ? "Opening Google…" : hasSavedAccess ? "Reconnect with Google" : "Connect with Google"}</button>
               ) : (
                 <Alert variant="warning">One-click Google Connect is not set up on this server yet. A one-time platform setup is needed. You can use Advanced/manual read access details below.</Alert>
               )}
-              {hasReadAccess && <button type="button" className="btn-secondary" onClick={loadGa4Properties} disabled={!!busy || dirty}>{busy === "ga4props" ? "Loading properties…" : "Pick your GA4 property"}</button>}
+              {hasSavedAccess && <button type="button" className="btn-secondary" onClick={loadGa4Properties} disabled={!!busy || dirty}>{busy === "ga4props" ? "Loading properties…" : "Pick your GA4 property"}</button>}
               {dirty && <span className="text-sm text-amber-800">Save your changes before connecting.</span>}
             </div>
             {ga4Props?.accounts && (
-              <div className="space-y-3 border-t border-teal-200 pt-3">
+              <div className="space-y-3 border-t border-emerald-200 pt-3">
                 <p className="text-sm font-medium text-slate-900">Select a Google Analytics property</p>
                 {ga4Props.accounts.map((a) => (
                   <div key={a.accountId || a.displayName} className="space-y-2">
@@ -631,21 +674,21 @@ function ProviderWizard({ provider, record, googleConnectAvailable, googleAdsPla
         )}
 
         {provider === "search_console" && (
-          <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-4 space-y-3">
-            <p className="font-medium text-sky-900">{hasReadAccess ? "Google read access connected" : "Optional: connect Search Console"}</p>
+          <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-4 space-y-3">
+            <p className="font-medium text-teal-900">{isVerified ? "Google read access connected & checked" : hasSavedAccess ? "Google read access saved — not yet verified" : "Optional: connect Search Console"}</p>
             <p className="text-sm text-slate-700">Search Console shows Google Search queries, clicks, impressions, CTR, and average position. It is read-only, optional, and data may be delayed. It is different from GA4 session data.</p>
             <div className="flex flex-wrap gap-3 items-center">
               {googleConnectAvailable ? (
-                <button type="button" className="btn-primary" onClick={() => connectGoogle("search_console")} disabled={!!busy || dirty}>{busy === "connect" ? "Opening Google…" : hasReadAccess ? "Reconnect with Google" : "Connect Search Console"}</button>
+                <button type="button" className="btn-primary" onClick={() => connectGoogle("search_console")} disabled={!!busy || dirty}>{busy === "connect" ? "Opening Google…" : hasSavedAccess ? "Reconnect with Google" : "Connect Search Console"}</button>
               ) : (
                 <Alert variant="warning">One-click Google Connect is not set up on this server yet. A technical helper can add read access details below.</Alert>
               )}
-              {hasReadAccess && <button type="button" className="btn-secondary" onClick={loadScSites} disabled={!!busy || dirty}>{busy === "scsites" ? "Loading sites…" : "Pick your site"}</button>}
+              {hasSavedAccess && <button type="button" className="btn-secondary" onClick={loadScSites} disabled={!!busy || dirty}>{busy === "scsites" ? "Loading sites…" : "Pick your site"}</button>}
               {dirty && <span className="text-sm text-amber-800">Save your changes before connecting.</span>}
             </div>
             {scSites?.sites?.length === 0 && <Alert variant="warning">No accessible Search Console sites were found for this Google account. Add and verify your website in Google Search Console, or sign in with an account that already has site access. GA4 access alone does not grant Search Console access.</Alert>}
             {scSites?.sites && (
-              <div className="space-y-2 border-t border-sky-200 pt-3">
+              <div className="space-y-2 border-t border-teal-200 pt-3">
                 <p className="text-sm font-medium text-slate-900">Select a Search Console site</p>
                 {scSites.sites.map((s) => (
                   <div key={s.siteUrl} className="rounded-lg border bg-white p-3 text-sm flex flex-col md:flex-row md:items-center md:justify-between gap-2">
@@ -658,12 +701,12 @@ function ProviderWizard({ provider, record, googleConnectAvailable, googleAdsPla
           </div>
         )}
 
-        {provider === 'google_ads' && <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-4 space-y-3">
-          <p className="font-medium text-teal-900">Connect Google Ads in two clicks</p>
+        {provider === 'google_ads' && <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 space-y-3">
+          <p className="font-medium text-emerald-900">Connect Google Ads in two clicks</p>
           <p className="text-sm text-slate-700">1. Sign in and grant Google Ads access. 2. Choose a discovered advertiser account. NEXUS holds the platform developer token; you never need to paste one. Account access is read-only here, not ad publishing.</p>
           <div className="flex flex-wrap gap-2">
-            <button className="btn-primary" type="button" disabled={!!busy || !googleConnectAvailable || !googleAdsPlatformReady} onClick={()=>connectGoogle('google_ads')}>{busy==='connect'?'Opening Google…':hasReadAccess?'Reconnect Google Ads':'Connect with Google'}</button>
-            {hasReadAccess && <button className="btn-secondary" type="button" disabled={!!busy||!googleAdsPlatformReady} onClick={loadGoogleAdsAccounts}>{busy==='googleAdAccounts'?'Checking…':'Refresh accounts'}</button>}
+            <button className="btn-primary" type="button" disabled={!!busy || !googleConnectAvailable || !googleAdsPlatformReady} onClick={()=>connectGoogle('google_ads')}>{busy==='connect'?'Opening Google…':hasSavedAccess?'Reconnect Google Ads':'Connect with Google'}</button>
+            {hasSavedAccess && <button className="btn-secondary" type="button" disabled={!!busy||!googleAdsPlatformReady} onClick={loadGoogleAdsAccounts}>{busy==='googleAdAccounts'?'Checking…':'Refresh accounts'}</button>}
           </div>
           {!googleConnectAvailable && <Alert variant="warning">Platform setup required: the operator must configure the Google OAuth app. This is not a user credential.</Alert>}
           {!googleAdsPlatformReady && <Alert variant="warning">Platform setup required: the operator must obtain and configure a Google Ads API developer token. No Google Ads connection or publishing can be claimed until it is available.</Alert>}
@@ -671,12 +714,12 @@ function ProviderWizard({ provider, record, googleConnectAvailable, googleAdsPla
         </div>}
 
         {provider === "meta_ads" && (
-          <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4 space-y-3">
-            <p className="font-medium text-blue-900">{hasReadAccess ? "Meta read access connected" : "Connect Meta for read-only ad reporting"}</p>
-            <p className="text-sm text-slate-700">{hasReadAccess ? "Meta sign-in is complete. Choose your ad account above to finish connecting reporting." : "Connect with Meta to let NEXUS read your ad account performance (spend, clicks, impressions, campaigns). NEXUS will not publish ads, change budgets, or send conversions."}</p>
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 space-y-3">
+            <p className="font-medium text-emerald-900">{isVerified ? "Meta read access connected & checked" : hasSavedAccess ? "Meta read access saved — not yet verified" : "Connect Meta for read-only ad reporting"}</p>
+            <p className="text-sm text-slate-700">{isVerified ? "Meta read access is verified. Choose your ad account above if needed to finish connecting reporting." : hasSavedAccess ? "Meta access details are saved, but read access is not yet verified. Choose your ad account above, then run \"Check read access\" to confirm reporting." : "Connect with Meta to let NEXUS read your ad account performance (spend, clicks, impressions, campaigns). NEXUS will not publish ads, change budgets, or send conversions."}</p>
             <div className="flex flex-wrap gap-3 items-center">
               {metaConnectAvailable ? (
-                <button type="button" className="btn-primary" onClick={connectMeta} disabled={!!busy || dirty}>{busy === "connectMeta" ? "Opening Meta…" : hasReadAccess ? "Reconnect with Meta" : "Connect with Meta"}</button>
+                <button type="button" className="btn-primary" onClick={connectMeta} disabled={!!busy || dirty}>{busy === "connectMeta" ? "Opening Meta…" : hasSavedAccess ? "Reconnect with Meta" : "Connect with Meta"}</button>
               ) : (
                 <Alert variant="warning">One-click Meta Connect is not set up on this server yet. A one-time platform setup is needed (Meta app credentials and redirect URI). You can use Advanced/manual read access details below.</Alert>
               )}
@@ -700,7 +743,7 @@ function ProviderWizard({ provider, record, googleConnectAvailable, googleAdsPla
 
         {provider !== "bigquery" && provider !== 'google_ads' && (
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700 space-y-2">
-            <button type="button" className="text-teal-700 underline font-medium" onClick={() => setShowHelper((v) => !v)}>
+            <button type="button" className="text-emerald-700 underline font-medium" onClick={() => setShowHelper((v) => !v)}>
               {showHelper ? "Hide technical helper setup" : (provider === "ga4" || provider === "search_console") ? "Advanced: manual read access details (technical helper)" : "I have a technical helper / connection details"}
             </button>
           </div>
@@ -752,7 +795,7 @@ function ProviderWizard({ provider, record, googleConnectAvailable, googleAdsPla
 function StepHeader({ n, title, subtitle }: { n: number; title: string; subtitle: string }) {
   return (
     <div className="flex gap-3 items-start">
-      <div className="h-7 w-7 rounded-full bg-teal-700 text-white text-sm font-semibold flex items-center justify-center shrink-0" aria-hidden>{n}</div>
+      <div className="h-7 w-7 rounded-full bg-emerald-700 text-white text-sm font-semibold flex items-center justify-center shrink-0" aria-hidden>{n}</div>
       <div>
         <h3 className="font-semibold">{title}</h3>
         <p className="text-sm text-slate-600 mt-0.5">{subtitle}</p>
@@ -774,7 +817,7 @@ function Field({ id, label, hint, value, onChange, placeholder, busy, type = "te
 function Help({ title, children }: { title: string; children: ReactNode }) {
   return (
     <details className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm">
-      <summary className="cursor-pointer font-medium text-teal-800">{title}</summary>
+      <summary className="cursor-pointer font-medium text-emerald-800">{title}</summary>
       <div className="mt-3 space-y-2 text-slate-700">{children}</div>
     </details>
   );
@@ -789,7 +832,7 @@ function Ga4Fields({ config, setCfg, busy }: { config: Record<string, string>; s
       </div>
       <Help title="Where do I find these?">
         <ol className="list-decimal pl-5 space-y-1">
-          <li>Open <a className="text-teal-700 underline" href="https://analytics.google.com/" target="_blank" rel="noopener noreferrer">Google Analytics</a> and choose your website property.</li>
+          <li>Open <a className="text-emerald-700 underline" href="https://analytics.google.com/" target="_blank" rel="noopener noreferrer">Google Analytics</a> and choose your website property.</li>
           <li>Click <b>Admin</b> (gear icon) → <b>Property details</b> to copy the <b>Property ID</b> (number).</li>
           <li>In Admin → <b>Data streams</b> → your website stream, copy the <b>Measurement ID</b> (starts with G-).</li>
         </ol>
@@ -808,7 +851,7 @@ function GoogleAdsFields({ config, setCfg, busy }: { config: Record<string, stri
       </div>
       <Help title="Where do I find these?">
         <ol className="list-decimal pl-5 space-y-1">
-          <li>Open <a className="text-teal-700 underline" href="https://ads.google.com/" target="_blank" rel="noopener noreferrer">Google Ads</a>.</li>
+          <li>Open <a className="text-emerald-700 underline" href="https://ads.google.com/" target="_blank" rel="noopener noreferrer">Google Ads</a>.</li>
           <li>Your account number appears at the top right (you can click it to copy). Use the advertiser account that owns the campaigns.</li>
           <li>If an agency/manager account is used, its Manager (MCC) number can also be found at the top of Google Ads when viewing that manager account.</li>
         </ol>
@@ -827,8 +870,8 @@ function MetaAdsFields({ config, setCfg, busy }: { config: Record<string, string
       </div>
       <Help title="Where do I find these?">
         <ol className="list-decimal pl-5 space-y-1">
-          <li>Open <a className="text-teal-700 underline" href="https://adsmanager.facebook.com/" target="_blank" rel="noopener noreferrer">Meta Ads Manager</a> and select the correct ad account. The account ID is shown in the account selector and in the page URL (after <code>act=</code>).</li>
-          <li>For a Dataset/Pixel ID, open <a className="text-teal-700 underline" href="https://business.facebook.com/events_manager2/" target="_blank" rel="noopener noreferrer">Events Manager</a> → your data source → Settings.</li>
+          <li>Open <a className="text-emerald-700 underline" href="https://adsmanager.facebook.com/" target="_blank" rel="noopener noreferrer">Meta Ads Manager</a> and select the correct ad account. The account ID is shown in the account selector and in the page URL (after <code>act=</code>).</li>
+          <li>For a Dataset/Pixel ID, open <a className="text-emerald-700 underline" href="https://business.facebook.com/events_manager2/" target="_blank" rel="noopener noreferrer">Events Manager</a> → your data source → Settings.</li>
         </ol>
         <p>Make sure the ad account is active and in good standing in Meta. NEXUS cannot fix account restrictions.</p>
       </Help>
@@ -844,7 +887,7 @@ function SearchConsoleFields({ config, setCfg, busy }: { config: Record<string, 
       </div>
       <Help title="Where do I find this?">
         <ol className="list-decimal pl-5 space-y-1">
-          <li>Open <a className="text-teal-700 underline" href="https://search.google.com/search-console" target="_blank" rel="noopener noreferrer">Google Search Console</a>.</li>
+          <li>Open <a className="text-emerald-700 underline" href="https://search.google.com/search-console" target="_blank" rel="noopener noreferrer">Google Search Console</a>.</li>
           <li>Select the property for your website. The site URL is shown in the property selector.</li>
         </ol>
         <p>Search Console data is read-only, may be delayed, and shows Google Search performance (queries, clicks, impressions, CTR, position). It is not the same as GA4 sessions.</p>

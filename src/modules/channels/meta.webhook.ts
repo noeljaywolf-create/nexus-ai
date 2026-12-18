@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { env } from "../../config/env.js";
 import { enqueueWebhook, hashPayload } from "../webhooks/webhook-queue.service.js";
+import { pool } from "../../db.js";
 
 function headerValue(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
@@ -46,7 +47,17 @@ export async function metaWebhookRoutes(app: FastifyInstance): Promise<void> {
     }
 
     const payloadHash = hashPayload(rawBody);
-    const enqueued = await enqueueWebhook("meta", payloadHash, request.body);
+    let enqueueOrgId: string | null = null;
+    try {
+      const bodyRec = request.body as { object?: string; entry?: Array<{ id?: string }> } | null;
+      const entryId = String(bodyRec?.entry?.[0]?.id ?? "");
+      if (entryId) {
+        const channel = bodyRec?.object === "instagram" ? "instagram" : "messenger";
+        const resolved = await pool.query("SELECT channel_account_org($1, $2) AS organization_id", [channel, entryId]);
+        enqueueOrgId = (resolved.rows[0]?.organization_id as string | undefined) ?? null;
+      }
+    } catch { enqueueOrgId = null; }
+    const enqueued = await enqueueWebhook("meta", payloadHash, request.body, enqueueOrgId);
     return reply.code(200).send({ received: true, duplicate: enqueued.duplicate });
   });
 }

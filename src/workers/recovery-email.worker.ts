@@ -1,21 +1,10 @@
 import { env } from "../config/env.js";
 import { drainRecoveryEmailQueue, drainEmailChangeQueue } from "../modules/auth/recovery-email.service.js";
 
-const DRAIN_TIMEOUT_MS = 60_000;
-
-async function withDrainTimeout<T>(label: string, promise: Promise<T>, ms = DRAIN_TIMEOUT_MS): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
+// Drains are awaited to completion — never raced against a timer. A race
+// would abandon the drain while it keeps claiming/sending jobs, overlapping
+// the next tick and racing pool shutdown (duplicate reset emails). Each send
+// is bounded by SMTP connection/socket timeouts in the mailer instead.
 
 function logDrainError(label: string, error: unknown): void {
   const err = error instanceof Error ? error : new Error(String(error));
@@ -31,12 +20,12 @@ export function startRecoveryEmailWorker(): () => Promise<void> {
     running = true;
     try {
       try {
-        await withDrainTimeout("recovery-email.drain", drainRecoveryEmailQueue());
+        await drainRecoveryEmailQueue();
       } catch (error) {
         logDrainError("recovery-email.drain", error);
       }
       try {
-        await withDrainTimeout("email-change.drain", drainEmailChangeQueue());
+        await drainEmailChangeQueue();
       } catch (error) {
         logDrainError("email-change.drain", error);
       }

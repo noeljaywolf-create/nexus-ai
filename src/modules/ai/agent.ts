@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { getLlmAdapter } from "./llm/registry.js";
-import type { LlmMessage } from "./llm/types.js";
+import type { LlmMessage, LlmUsage } from "./llm/types.js";
 
 export interface AgentConfig {
   provider: string;
@@ -21,6 +21,8 @@ export interface AgentInput {
   history: LlmMessage[];
   latestMessage: string;
   inventoryContext?: string | null;
+  /** Caller deadline covering primary + repair calls; aborts the HTTP request. */
+  signal?: AbortSignal;
 }
 
 export interface AgentDecision {
@@ -39,6 +41,14 @@ export interface AgentDecision {
   reasoning?: string | null;
   infoUsed?: string[] | undefined;
   infoMissing?: string[] | undefined;
+  usage?: LlmUsage | undefined;
+}
+
+function addUsage(a: LlmUsage | undefined, b: LlmUsage | undefined): LlmUsage | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  const sum = (x?: number, y?: number) => (x == null && y == null ? undefined : (x ?? 0) + (y ?? 0));
+  return { promptTokens: sum(a.promptTokens, b.promptTokens), completionTokens: sum(a.completionTokens, b.completionTokens), totalTokens: sum(a.totalTokens, b.totalTokens) };
 }
 
 const decisionSchema = z.object({
@@ -56,6 +66,43 @@ const decisionSchema = z.object({
   info_used: z.array(z.string().max(300)).max(8).optional(),
   info_missing: z.array(z.string().max(300)).max(8).optional(),
 });
+
+function normEnum(value: unknown, synonyms: Record<string, string>, allowed: string[]): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const k = value.trim().toLowerCase();
+  if (allowed.includes(k)) return k;
+  return synonyms[k];
+}
+
+/**
+ * Tolerant pre-parse normalization for small/local models: case/synonym enum
+ * variants map to the canonical values, unknown optional enums are dropped
+ * instead of failing the whole decision, score is coerced/clamped, and
+ * boolean-ish strings/numbers coerce. Required fields stay strict.
+ */
+export function normalizeDecisionInput(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const o: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+  const urgency = normEnum(o.urgency, { urgent: "high", critical: "high", asap: "high", normal: "medium", moderate: "medium", standard: "medium", minor: "low", none: "low" }, ["low", "medium", "high"]);
+  if (urgency) o.urgency = urgency; else delete o.urgency;
+  const sentiment = normEnum(o.sentiment, { happy: "positive", glad: "positive", sad: "negative", angry: "negative", frustrated: "negative", ok: "neutral", okay: "neutral", fine: "neutral" }, ["positive", "neutral", "negative"]);
+  if (sentiment) o.sentiment = sentiment; else delete o.sentiment;
+  if (typeof o.score === "string" && o.score.trim() && !Number.isNaN(Number(o.score))) o.score = Number(o.score);
+  if (typeof o.score === "number") o.score = Math.min(100, Math.max(0, o.score));
+  for (const k of ["qualified", "handoff"] as const) {
+    const v = o[k];
+    if (typeof v === "string") {
+      const s = v.trim().toLowerCase();
+      if (["true", "yes", "1"].includes(s)) o[k] = true;
+      else if (["false", "no", "0"].includes(s)) o[k] = false;
+    } else if (typeof v === "number") o[k] = v !== 0;
+  }
+  return o;
+}
+
+function parseDecision(text: string) {
+  return decisionSchema.parse(normalizeDecisionInput(parseJsonObject(text)));
+}
 
 function clipText(s: string, max: number): string {
   const t = s.replace(/\s+/g, " ").trim();
@@ -285,9 +332,37 @@ export async function decideReply(input: AgentInput): Promise<AgentDecision> {
       baseUrl: input.config.baseUrl,
       temperature: input.config.temperature,
       maxTokens: 900,
+      provider: input.config.provider,
+      signal: input.signal,
     });
 
-    const parsed = decisionSchema.parse(parseJsonObject(result.text));
+    let usage = result.usage;
+    let parsed: ReturnType<typeof parseDecision>;
+    try {
+      parsed = parseDecision(result.text);
+    } catch {
+      // One repair retry for malformed/invalid JSON (common with small local
+      // models). Transport/provider errors never reach here — they fall to
+      // the outer catch — and a second failure also falls back safely.
+      const retry = await adapter.complete({
+        system: buildSystemPrompt(input),
+        messages: [
+          ...input.history,
+          { role: "user", content: input.latestMessage },
+          { role: "assistant", content: result.text.slice(0, 2000) },
+          { role: "user", content: 'Your previous reply did not match the required JSON schema. Return ONLY corrected JSON with exactly these fields: reply (string), intent (string), qualified (boolean), score (0-100), handoff (boolean), handoff_reason (string or null), sentiment (positive|neutral|negative), urgency (low|medium|high), entities (string array), next_actions (string array), reasoning (string). No markdown, no explanation.' },
+        ],
+        model: input.config.model,
+        apiKey: input.config.apiKey,
+        baseUrl: input.config.baseUrl,
+        temperature: 0,
+        maxTokens: 900,
+        provider: input.config.provider,
+        signal: input.signal,
+      });
+      usage = addUsage(usage, retry.usage);
+      parsed = parseDecision(retry.text);
+    }
     return {
       source: "llm",
       reply: parsed.reply,
@@ -303,6 +378,7 @@ export async function decideReply(input: AgentInput): Promise<AgentDecision> {
       reasoning: parsed.reasoning ?? null,
       infoUsed: parsed.info_used,
       infoMissing: parsed.info_missing,
+      usage,
     };
   } catch (error) {
     console.warn(`[ai] provider "${input.config.provider}" failed, using rule-based fallback: ${(error as Error).message}`);

@@ -6,6 +6,7 @@ const DEFAULT_MODEL = "gpt-4o-mini";
 interface ChatCompletionResponse {
   model?: string;
   choices?: Array<{ message?: { content?: string } }>;
+  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
 }
 
 export const openAiAdapter: LlmAdapter = {
@@ -17,8 +18,11 @@ export const openAiAdapter: LlmAdapter = {
     }
 
     const model = request.model ?? DEFAULT_MODEL;
+    // Catalogue provider id (groq/openrouter/...) drives allowlists + attribution,
+    // not the shared OpenAI-compatible kind.
+    const provider = request.provider ?? "openai";
 
-    const data = await postLlmJson<ChatCompletionResponse>("openai", request.baseUrl, "/v1/chat/completions",
+    const data = await postLlmJson<ChatCompletionResponse>(provider, request.baseUrl, "/v1/chat/completions",
       { authorization: `Bearer ${request.apiKey}` }, {
         model,
         temperature: request.temperature ?? 0.3,
@@ -28,12 +32,15 @@ export const openAiAdapter: LlmAdapter = {
           { role: "system", content: request.system },
           ...request.messages,
         ],
-      }, 15_000);
+      }, 15_000, request.signal);
     const text = data.choices?.[0]?.message?.content;
     if (!text) {
       throw new Error("OpenAI returned an empty completion");
     }
 
-    return { text, provider: "openai", model: data.model ?? model };
+    return {
+      text, provider, model: data.model ?? model,
+      usage: data.usage ? { promptTokens: data.usage.prompt_tokens, completionTokens: data.usage.completion_tokens, totalTokens: data.usage.total_tokens } : undefined,
+    };
   },
 };

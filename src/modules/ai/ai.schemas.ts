@@ -1,16 +1,17 @@
 ﻿import { z } from "zod";
+import { PROVIDER_CATALOGUE } from "../../config/provider-catalogue.js";
 
 export const capabilityNameSchema = z.enum(["chat", "content_text", "image", "video"]);
 
-export const capabilityProviderSchema = z.enum([
-  "fallback",
-  "openai",
-  "anthropic",
-  "gemini",
-  "ollama",
-  "openai_compatible",
-  "runway",
-]);
+/** Every catalogue provider id (chat + media kinds), derived from the single route table. */
+export const capabilityProviderSchema = z.enum(
+  PROVIDER_CATALOGUE.map((e) => e.id) as [string, ...string[]],
+);
+
+/** Legacy chat providers: catalogue entries that can serve chat. */
+export const chatProviderSchema = z.enum(
+  PROVIDER_CATALOGUE.filter((e) => e.capabilities.includes("chat")).map((e) => e.id) as [string, ...string[]],
+);
 
 export const capabilityConfigSchema = z.object({
   provider: capabilityProviderSchema.optional(),
@@ -26,7 +27,7 @@ export const updateAiConfigSchema = z
     // Legacy/global fields (backward compatible) - treated as chat/default
     enabled: z.boolean().optional(),
     autoReply: z.boolean().optional(),
-    provider: z.enum(["fallback", "openai", "anthropic", "gemini", "ollama"]).optional(),
+    provider: chatProviderSchema.optional(),
     model: z.string().max(200).nullable().optional(),
     /** Write-only: encrypted at rest, never returned. */
     apiKey: z.string().max(500).optional(),

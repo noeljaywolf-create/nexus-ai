@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { withTenantTransaction } from "../../db.js";
 import { notFound } from "../../errors.js";
+import { recordAudit } from "../audit/audit.service.js";
 
 export const searchContactsQuerySchema = z.object({
   search: z.string().trim().max(200).optional(),
@@ -44,12 +45,13 @@ export async function searchContacts(
   query: SearchContactsQuery,
 ): Promise<{ contacts: ContactDto[]; total: number }> {
   return withTenantTransaction(organizationId, userId, async (client) => {
-    const params: unknown[] = [];
-    let where = "";
+    const params: unknown[] = [organizationId];
+    const clauses: string[] = ["organization_id = $1"];
     if (query.search) {
       params.push(`%${query.search}%`);
-      where = `WHERE name ILIKE $1 OR phone ILIKE $1 OR wa_id ILIKE $1 OR email ILIKE $1`;
+      clauses.push(`(name ILIKE $${params.length} OR phone ILIKE $${params.length} OR wa_id ILIKE $${params.length} OR email ILIKE $${params.length})`);
     }
+    const where = `WHERE ${clauses.join(" AND ")}`;
 
     const count = await client.query(
       `SELECT count(*)::int AS total FROM contacts ${where}`,
@@ -71,6 +73,29 @@ export async function searchContacts(
   });
 }
 
+export const createContactSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  waId: z.string().trim().max(64).optional(),
+  phone: z.string().trim().max(64).optional(),
+  email: z.string().trim().email().max(320).optional().or(z.literal("")),
+  tags: z.array(z.string().trim().min(1).max(50)).max(20).optional(),
+});
+
+export type CreateContactInput = z.infer<typeof createContactSchema>;
+
+export async function createContact(organizationId: string, userId: string, input: CreateContactInput): Promise<ContactDto> {
+  return withTenantTransaction(organizationId, userId, async (client) => {
+    const { rows } = await client.query(
+      `INSERT INTO contacts (organization_id, name, wa_id, phone, email, tags, consent_status)
+       VALUES ($1,$2,$3,$4,$5,$6,'unknown') RETURNING *`,
+      [organizationId, input.name, input.waId || null, input.phone || null, input.email || null, input.tags ?? []],
+    );
+    const dto = toDto(rows[0] as Record<string, unknown>);
+    await recordAudit({ organizationId, actorUserId: userId, action: "contact.created", resourceType: "contact", resourceId: dto.id, metadata: { hasWaId: !!input.waId, hasPhone: !!input.phone } }, client);
+    return dto;
+  });
+}
+
 export interface ContactJourney {
   contact: ContactDto;
   attribution: { confidence: "high" | "medium" | "low" | "none"; signals: string[] };
@@ -80,17 +105,17 @@ export interface ContactJourney {
 
 export async function getContactJourney(organizationId: string, userId: string | null, contactId: string): Promise<ContactJourney> {
   return withTenantTransaction(organizationId, userId, async (client) => {
-    const c = await client.query("SELECT * FROM contacts WHERE id = $1", [contactId]);
+    const c = await client.query("SELECT * FROM contacts WHERE id = $1 AND organization_id = $2", [contactId, organizationId]);
     if (!c.rows[0]) throw notFound("Contact not found");
     const contact = toDto(c.rows[0] as Record<string, unknown>);
 
-    const convs = await client.query(`SELECT id, channel, status, campaign_id, last_message_at, created_at, updated_at FROM conversations WHERE contact_id = $1 ORDER BY updated_at DESC`, [contactId]);
+    const convs = await client.query(`SELECT id, channel, status, campaign_id, last_message_at, created_at, updated_at FROM conversations WHERE contact_id = $1 AND organization_id = $2 ORDER BY updated_at DESC`, [contactId, organizationId]);
     const leads = await client.query(`SELECT l.id, l.campaign_id, l.conversation_id, l.status, l.score, l.source, l.created_at, l.updated_at, c.name AS campaign_name
-                 FROM campaign_leads l JOIN campaigns c ON c.id = l.campaign_id WHERE l.contact_id = $1 ORDER BY l.updated_at DESC`, [contactId]);
+                 FROM campaign_leads l JOIN campaigns c ON c.id = l.campaign_id WHERE l.contact_id = $1 AND l.organization_id = $2 AND c.organization_id = $2 ORDER BY l.updated_at DESC`, [contactId, organizationId]);
     const orders = await client.query(`SELECT id, campaign_id, conversation_id, lead_id, status, currency, total_cents, external_id, created_at, updated_at, placed_at
-                 FROM orders WHERE contact_id = $1 ORDER BY created_at DESC`, [contactId]);
+                 FROM orders WHERE contact_id = $1 AND organization_id = $2 ORDER BY created_at DESC`, [contactId, organizationId]);
     const events = await client.query(`SELECT id, campaign_id, event_type, external_id, metadata, occurred_at, created_at
-                 FROM tracking_events WHERE contact_id = $1 ORDER BY occurred_at DESC, created_at DESC LIMIT 200`, [contactId]);
+                 FROM tracking_events WHERE contact_id = $1 AND organization_id = $2 ORDER BY occurred_at DESC, created_at DESC LIMIT 200`, [contactId, organizationId]);
 
     const timeline: Array<{ type: string; at: string; data: Record<string, unknown> }> = [];
     for (const row of events.rows) timeline.push({ type: `tracking.${row.event_type}`, at: (row.occurred_at as Date).toISOString(), data: { id: row.id, campaignId: row.campaign_id, externalId: row.external_id, metadata: row.metadata ?? {} } });

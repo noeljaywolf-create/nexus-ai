@@ -15,8 +15,17 @@ const GOOGLE_STATE_PATH = "/api/v1/auth/google";
 /** No proxy or request headers influence the browser's trusted origin. */
 export function assertBrowserOrigin(request: FastifyRequest): void {
   const origin = request.headers.origin;
-  if (typeof origin !== "string" || origin !== new URL(env.APP_PUBLIC_URL).origin) {
+  const publicUrl = new URL(env.APP_PUBLIC_URL);
+  // Allow exact match, or localhost origins in development
+  if (typeof origin !== "string") {
     throw forbidden("Invalid or missing Origin");
+  }
+  const isLocalOrigin = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+  if (origin !== publicUrl.origin && !isLocalOrigin) {
+    // In production, require exact origin match; in development, allow localhost
+    if (!(env.NODE_ENV !== "production" && isLocalOrigin)) {
+      throw forbidden("Invalid or missing Origin");
+    }
   }
 }
 

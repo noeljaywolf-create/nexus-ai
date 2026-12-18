@@ -5,6 +5,7 @@ import { recordAudit } from "../audit/audit.service.js";
 import { createApprovalRequest, evaluateAction } from "../approvals/approvals.service.js";
 import { getAccountById } from "../whatsapp/whatsapp.accounts.js";
 import { enqueueOutbound } from "../whatsapp/outbound.service.js";
+import { getWhatsappControls } from "../whatsapp/whatsapp.controls.js";
 
 interface BroadcastPlan {
   campaignId: string;
@@ -92,6 +93,9 @@ export async function buildBroadcastPlan(organizationId: string, userId: string 
 
 export async function executeBroadcastPlan(organizationId: string, userId: string | null, plan: BroadcastPlan, approvalRequestId?: string | null): Promise<{ queued: number; skipped: number; messageIds: string[]; receipts: Array<{ contactId: string; waId: string; conversationId?: string; messageId: string; status: "queued" }> }> {
   return withTenantTransaction(organizationId, userId, async (client) => {
+    // Stamp the effective delivery mode at queue time so queued rows are
+    // honestly distinguishable as live vs recorded-only before processing.
+    const effectiveMode = (await getWhatsappControls(organizationId, client)).sendMode;
     let queued = 0;
     const messageIds: string[] = [];
     const receipts: Array<{ contactId: string; waId: string; conversationId?: string; messageId: string; status: "queued" }> = [];
@@ -113,7 +117,7 @@ export async function executeBroadcastPlan(organizationId: string, userId: strin
       const { rows: msgRows } = await client.query(
         `INSERT INTO messages (organization_id, conversation_id, direction, sender, provider_message_id, type, body, status, metadata)
          VALUES ($1,$2,'outbound','system',NULL,'template',$3,'queued',$4::jsonb) RETURNING id`,
-        [organizationId, conversationId, body, JSON.stringify({ broadcast: true, campaignId: plan.campaignId, approvalRequestId: approvalRequestId ?? null })],
+        [organizationId, conversationId, body, JSON.stringify({ broadcast: true, campaignId: plan.campaignId, approvalRequestId: approvalRequestId ?? null, mode: effectiveMode })],
       );
       const messageId = msgRows[0].id as string;
       await enqueueOutbound(client, { organizationId, messageId, accountId: plan.whatsappAccountId, recipient: r.waId, payload: { kind: "template", input: plan.template } });
@@ -173,6 +177,18 @@ export async function executeApprovedBroadcast(organizationId: string, userId: s
     template: payload.template,
     segment: payload.segment,
   });
+  // Preview binding: the approver approved a specific recipient count. Consent
+  // freshness may shrink the rebuilt plan (opt-outs are safe and proceed), but
+  // it may never grow beyond what was approved — abort instead of sending to
+  // people nobody approved. Approvals created without a frozen preview count
+  // cannot be verified and are refused.
+  const approvedCount = payload?.preview?.recipientCount;
+  if (typeof approvedCount !== "number" || !Number.isFinite(approvedCount)) {
+    throw badRequest("Approval has no frozen recipient preview; refusing to execute an unverifiable broadcast.");
+  }
+  if (plan.recipients.length > approvedCount) {
+    throw badRequest(`Broadcast plan grew from the approved ${approvedCount} recipients to ${plan.recipients.length}; refusing to execute. Request a new approval for the current segment.`);
+  }
   // Rebuild at execution time for safety/consent freshness; still approval-gated.
   const res = await executeBroadcastPlan(organizationId, userId, { campaignId: plan.campaignId, channel: plan.channel, whatsappAccountId: plan.whatsappAccountId, template: plan.template, segment: plan.segment, recipients: plan.recipients, skipped: plan.skipped }, approvalRequestId);
   return res;

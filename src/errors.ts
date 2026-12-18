@@ -25,6 +25,16 @@ export function notFound(message = "Not found"): AppError {
   return new AppError(404, message, "NOT_FOUND");
 }
 
-export function conflict(message: string): AppError {
-  return new AppError(409, message, "CONFLICT");
+export function conflict(message: string, code = "CONFLICT"): AppError {
+  return new AppError(409, message, code);
+}
+
+/** Provider/network rate limiting: retryable by the client. */
+export function rateLimited(message: string, code = "RATE_LIMITED"): AppError {
+  return new AppError(429, message, code);
+}
+
+/** Temporary infrastructure/provider unavailability (not an internal fault). */
+export function serviceUnavailable(message: string, code = "SERVICE_UNAVAILABLE"): AppError {
+  return new AppError(503, message, code);
 }

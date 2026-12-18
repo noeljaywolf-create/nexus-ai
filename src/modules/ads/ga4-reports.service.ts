@@ -45,6 +45,10 @@ async function ga4Fetch(url: string, init: RequestInit): Promise<any> {
   return body;
 }
 
+/** In-flight request coalescing: identical concurrent provider calls share one HTTP request (quota protection). */
+const inFlightTokenRequests = new Map<string, Promise<string>>();
+const inFlightReports = new Map<string, Promise<any>>();
+
 async function getAccessToken(config: Record<string, any>, secrets: Record<string, string>, tenantKey: string): Promise<string> {
   const clientId = (config.clientId || env.GOOGLE_OAUTH_CLIENT_ID || "").trim();
   const clientSecret = (secrets.clientSecret || env.GOOGLE_OAUTH_CLIENT_SECRET || "").trim();
@@ -53,15 +57,26 @@ async function getAccessToken(config: Record<string, any>, secrets: Record<strin
     const cacheKey = `ga4:token:${tenantKey}`;
     const cached = cacheGet<string>(cacheKey);
     if (cached) return cached;
-    const auth = await ga4Fetch("https://oauth2.googleapis.com/token", {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: "refresh_token" }),
-    });
-    if (typeof auth?.access_token !== "string" || !auth.access_token) throw new Error("Google sign-in details could not be used. Read access is required to show GA4 data in the dashboard.");
-    cacheSet(cacheKey, auth.access_token, Math.max(60_000, ((Number(auth.expires_in) || 3600) - 120) * 1000));
-    return auth.access_token;
+    // Concurrent dashboard + optimization loads must not each refresh the token.
+    const pending = inFlightTokenRequests.get(cacheKey);
+    if (pending) return pending;
+    const job = (async () => {
+      const auth = await ga4Fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: "refresh_token" }),
+      });
+      if (typeof auth?.access_token !== "string" || !auth.access_token) throw new Error("Google sign-in details could not be used. Read access is required to show GA4 data in the dashboard.");
+      cacheSet(cacheKey, auth.access_token, Math.max(60_000, ((Number(auth.expires_in) || 3600) - 120) * 1000));
+      return auth.access_token as string;
+    })().finally(() => inFlightTokenRequests.delete(cacheKey));
+    inFlightTokenRequests.set(cacheKey, job);
+    return job;
   }
+  // A refresh token exists but client credentials are missing: the stored
+  // initial access token is almost certainly expired — never fall back to it
+  // (that masked revocation behind endless 401s). Say what's wrong instead.
+  if (refreshToken) throw new Error("Google sign-in configuration is incomplete (client credentials missing); reconnect Google Analytics in Analytics & ads setup.");
   if (secrets.accessToken) return secrets.accessToken;
   throw new Error("Read access to Google Analytics is required to show GA4 data in the dashboard. Connect read access in Analytics & ads setup.");
 }
@@ -93,11 +108,31 @@ async function runReport(token: string, propertyId: string, body: any): Promise<
       rowCount: hasRows ? 1 : 0,
     };
   }
-  return ga4Fetch(`https://analyticsdata.googleapis.com/v1beta/properties/${propertyId}:runReport`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  // Coalesce identical in-flight reports and back off once on a rate limit
+  // (GA4 quota is per property; parallel dashboard loads otherwise burn it).
+  const key = `${propertyId}:${JSON.stringify(body)}`;
+  const pending = inFlightReports.get(key);
+  if (pending) return pending;
+  const job = (async () => {
+    try {
+      return await ga4Fetch(`https://analyticsdata.googleapis.com/v1beta/properties/${propertyId}:runReport`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (!/rate limit/i.test(message)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 1200 + Math.floor(Math.random() * 800)));
+      return await ga4Fetch(`https://analyticsdata.googleapis.com/v1beta/properties/${propertyId}:runReport`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    }
+  })().finally(() => inFlightReports.delete(key));
+  inFlightReports.set(key, job);
+  return job;
 }
 
 function safeReport(token: string, propertyId: string, name: string, body: any, out: Record<string, any>, errors: string[]) {
@@ -210,6 +245,8 @@ export async function getGa4DashboardReport(organizationId: string, userId: stri
     ],
     note: "Showing Google Analytics (GA4) report data for the connected property (read-only). Metrics/dimensions listed are those available to this property via the GA4 API; standard report views are shown below.",
   };
-  cacheSet(cacheKey, result);
+  // Do not cache results that contain per-report errors (e.g. a transient 429)
+  // for the full TTL — serve them once, then refetch.
+  if (errors.length === 0) cacheSet(cacheKey, result);
   return result;
 }

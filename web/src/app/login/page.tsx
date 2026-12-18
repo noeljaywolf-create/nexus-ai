@@ -86,7 +86,7 @@ function LoginForm() {
     <div className="min-h-screen grid lg:grid-cols-2">
       <div className="hidden lg:flex flex-col justify-between p-12 bg-slate-950 text-white">
         <div>
-          <div className="text-2xl font-semibold tracking-tight">NEXUS <span className="text-teal-300">AI</span></div>
+          <div className="text-2xl font-semibold tracking-tight">NEXUS <span className="text-emerald-300">AI</span></div>
           <p className="mt-4 max-w-md text-slate-300">One platform to run conversations, marketing, approvals, and growth — with AI that asks before important decisions.</p>
         </div>
         <div className="grid grid-cols-2 gap-4 text-sm text-slate-300">
@@ -120,7 +120,7 @@ function LoginForm() {
             <div>
               <div className="flex items-center justify-between">
                 <label className="label mb-0" htmlFor="password">Password</label>
-                <Link href="/forgot-password" className="text-sm font-medium text-teal-700 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700">Forgot password?</Link>
+                <Link href="/forgot-password" className="text-sm font-medium text-emerald-700 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700">Forgot password?</Link>
               </div>
               <div className="relative">
                 <input
@@ -136,7 +136,7 @@ function LoginForm() {
                 />
                 <button
                   type="button"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700"
                   onClick={() => setShowPassword(v => !v)}
                   aria-label={showPassword ? "Hide password" : "Show password"}
                 >
@@ -149,7 +149,7 @@ function LoginForm() {
             {err && <Alert variant="error">{err}</Alert>}
             <button className="btn-primary w-full" disabled={loading || googleLoading}>{loading ? "Signing in…" : "Sign in"}</button>
           </form>
-          <p className="mt-6 text-sm text-slate-500">New to NEXUS AI? <Link href="/register" className="font-medium text-teal-700 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700">Create a workspace</Link></p>
+          <p className="mt-6 text-sm text-slate-500">New to NEXUS AI? <Link href="/register" className="font-medium text-emerald-700 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700">Create a workspace</Link></p>
         </div>
       </div>
     </div>

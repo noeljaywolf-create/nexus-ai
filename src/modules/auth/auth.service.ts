@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { pool, withTenantTransaction, withTransaction } from "../../db.js";
 import { env } from "../../config/env.js";
@@ -128,18 +128,34 @@ export async function login(
 
   // Serialize session creation with password changes/resets. Otherwise a
   // login checked against the old hash could create a session after revocation.
-  const { user, session } = await withTransaction(async (client) => {
-    const { rows } = await client.query(
-      "SELECT id, full_name, email, password_hash FROM users WHERE lower(email) = $1 FOR UPDATE",
-      [email],
-    );
-    const user = rows[0];
-    if (!user || !verifyPassword(input.password, user.password_hash as string)) {
-      console.warn(JSON.stringify({ event: "auth.login_failed", email }));
-      throw unauthorized("Invalid email or password");
+  let failedUserId: string | null = null;
+  const attempt = await (async () => {
+    try {
+      return { ok: true as const, value: await withTransaction(async (client) => {
+        const { rows } = await client.query(
+          "SELECT id, full_name, email, password_hash FROM users WHERE lower(email) = $1 FOR UPDATE",
+          [email],
+        );
+        const user = rows[0];
+        if (!user || !verifyPassword(input.password, user.password_hash as string)) {
+          failedUserId = user?.id ?? null;
+          throw unauthorized("Invalid email or password");
+        }
+        return { user, session: await sessions.createSession(user.id as string, client) };
+      }) };
+    } catch (error) {
+      return { ok: false as const, error };
     }
-    return { user, session: await sessions.createSession(user.id as string, client) };
-  });
+  })();
+  if (!attempt.ok) {
+    // Never log the raw email (PII): a short hash still correlates attempts.
+    const emailHash = createHash("sha256").update(email).digest("hex").slice(0, 12);
+    console.warn(JSON.stringify({ event: "auth.login_failed", emailHash }));
+    // Durable security telemetry for alerting; must never lock a user out.
+    await recordAudit({ organizationId: null, actorUserId: failedUserId, action: "auth.login_failed", metadata: {}, ipAddress: audit?.ipAddress ?? null, userAgent: audit?.userAgent ?? null }, pool).catch(() => undefined);
+    throw attempt.error;
+  }
+  const { user, session } = attempt.value;
   const userId = user.id as string;
 
   // Pre-tenant audit event (organization_id NULL) — invisible to tenants.

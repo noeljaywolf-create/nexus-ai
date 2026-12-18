@@ -207,12 +207,13 @@ export async function rejectKnowledgeItem(organizationId: string, userId: string
   });
 }
 
-/** Returns active, governed learnings to inject into AI/assist context (kept compact). */
-export async function getActiveLearnedKnowledgeContext(client: pg.PoolClient, maxChars = 3000): Promise<string | null> {
+/** Returns active, governed learnings to inject into AI/assist context (kept compact, tenant-scoped). */
+export async function getActiveLearnedKnowledgeContext(client: pg.PoolClient, organizationId: string, maxChars = 3000): Promise<string | null> {
   try {
     const { rows } = await client.query(
       `SELECT item_type, title, content FROM knowledge_items
-       WHERE status = 'active' ORDER BY updated_at DESC, created_at DESC LIMIT 20`,
+       WHERE organization_id = $1 AND status = 'active' ORDER BY updated_at DESC, created_at DESC LIMIT 20`,
+      [organizationId],
     );
     if (!rows.length) return null;
     const header = "Governed learnings (approved, from real work):";

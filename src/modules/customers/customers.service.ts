@@ -34,6 +34,54 @@ function toDto(row: Record<string, unknown>): CustomerDto {
  * rows to this organization. Even if a bug passed another org's
  * customer id, Postgres would return zero rows.
  */
+/**
+ * Row-by-row customer import (same contract as inventory import: the client
+ * sends parsed rows, each row is isolated by a savepoint, and per-row failures
+ * are reported instead of aborting the batch). customer:create permission is
+ * enforced by the route.
+ */
+export async function importCustomers(
+  organizationId: string,
+  userId: string,
+  rows: Array<Record<string, unknown>>,
+): Promise<{ imported: CustomerDto[]; failed: Array<{ row: number; reason: string }> }> {
+  return withTenantTransaction(organizationId, userId, async (client) => {
+    const imported: CustomerDto[] = [];
+    const failed: Array<{ row: number; reason: string }> = [];
+    const cell = (row: Record<string, unknown>, ...keys: string[]): string => {
+      for (const key of keys) {
+        const value = row[key];
+        if (typeof value === "string" && value.trim()) return value.trim();
+        if (typeof value === "number" && Number.isFinite(value)) return String(value);
+      }
+      return "";
+    };
+    for (let i = 0; i < rows.length; i++) {
+      const rowNo = i + 1;
+      const row = rows[i] ?? {};
+      const name = cell(row, "name", "fullname", "full_name", "customer", "contact");
+      const email = cell(row, "email", "e-mail");
+      const phone = cell(row, "phone", "phonenumber", "phone_number", "wa_id", "whatsapp");
+      if (!name) { failed.push({ row: rowNo, reason: "Missing customer name" }); continue; }
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { failed.push({ row: rowNo, reason: `Invalid email "${email}"` }); continue; }
+      if (phone && !/^[+\d][\d\s()-]{2,29}$/.test(phone)) { failed.push({ row: rowNo, reason: `Invalid phone "${phone}"` }); continue; }
+      try {
+        await client.query("SAVEPOINT import_row");
+        const { rows: inserted } = await client.query(
+          `INSERT INTO customers (organization_id, name, phone, email) VALUES ($1,$2,$3,$4) RETURNING *`,
+          [organizationId, name.slice(0, 200), phone || null, email || null],
+        );
+        await client.query("RELEASE SAVEPOINT import_row");
+        imported.push(toDto(inserted[0]));
+      } catch (error) {
+        await client.query("ROLLBACK TO SAVEPOINT import_row").catch(() => undefined);
+        failed.push({ row: rowNo, reason: error instanceof Error ? error.message.slice(0, 160) : "Insert failed" });
+      }
+    }
+    return { imported, failed };
+  });
+}
+
 export async function listCustomers(
   organizationId: string,
   userId: string,

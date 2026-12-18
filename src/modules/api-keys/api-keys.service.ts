@@ -131,9 +131,10 @@ export async function revokeApiKey(
 
 /**
  * Resolves a bearer token to its key + tenant BEFORE any tenant context
- * exists. api_keys deliberately has no RLS for this reason (the lookup is by
- * an unguessable 256-bit hash, the same trade-off as session tokens).
- * Returns null for unknown, revoked, or malformed tokens.
+ * exists. api_keys is RLS-protected, so the context-less lookup goes through
+ * the controlled SECURITY DEFINER function api_key_lookup() (by an
+ * unguessable 256-bit hash, the same trade-off as session tokens).
+ * Returns null for unknown, revoked, expired or malformed tokens.
  */
 export async function authenticateApiKey(
   token: string,
@@ -142,10 +143,7 @@ export async function authenticateApiKey(
 
   const keyHash = hashToken(token);
   const { rows } = await pool.query(
-    `SELECT id, organization_id, name, scopes
-     FROM api_keys
-      WHERE key_hash = $1 AND revoked_at IS NULL
-        AND (expires_at IS NULL OR expires_at > now())`,
+    `SELECT id, organization_id, name, scopes FROM api_key_lookup($1)`,
     [keyHash],
   );
   const row = rows[0];
@@ -153,7 +151,7 @@ export async function authenticateApiKey(
 
   // Best-effort usage timestamp; never block the request on it.
   void pool
-    .query("UPDATE api_keys SET last_used_at = now() WHERE id = $1", [row.id])
+    .query("SELECT api_key_touch($1)", [row.id])
     .catch(() => undefined);
 
   return {

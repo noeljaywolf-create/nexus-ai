@@ -34,7 +34,7 @@ export async function processFollowupsForOrg(organizationId: string, limit = 20)
 
     const candidates = await client.query(
       `SELECT c.id, c.contact_id, c.whatsapp_account_id, c.last_inbound_at, c.last_message_at,
-              c.status, c.followup_count, c.last_followup_at,
+              c.status, c.followup_count, c.last_followup_at, c.automation_revision,
               ct.wa_id, ct.name, ct.consent_status, ct.opt_out,
               lm.direction AS last_direction
        FROM conversations c
@@ -72,6 +72,10 @@ export async function processFollowupsForOrg(organizationId: string, limit = 20)
         const canText = windowOpen(lastInboundAt) && Boolean(cfg.followup_text);
         const canTemplate = Boolean(cfg.followup_template_name) && row.consent_status === "opted_in";
         if (!canText && !canTemplate) {
+          // Defer instead of skipping silently: without this, ineligible
+          // conversations stay at the head of the oldest-first candidate
+          // window forever and starve eligible follow-ups behind them.
+          await client.query(`UPDATE conversations SET next_followup_at = now() + make_interval(mins => $2), updated_at = now() WHERE id = $1`, [row.id, delayMinutes]);
           await client.query("RELEASE SAVEPOINT followup_candidate");
           continue;
         }
@@ -129,12 +133,19 @@ export async function processFollowupsForOrg(organizationId: string, limit = 20)
           [organizationId, row.id, messageType, text, JSON.stringify({ followup: true, attempt: Number(row.followup_count ?? 0) + 1, mode: canText ? "text" : "template" })],
         );
         const messageId = msgRows[0].id as string;
-        await enqueueOutbound(client, { organizationId, messageId, accountId, recipient: waId, payload });
+        // Capture the automation revision so outbound can cancel this job if
+        // AI is paused/handed off (revision bump) before the worker sends;
+        // followup.service's paused/status checks above only apply at enqueue.
+        await enqueueOutbound(client, { organizationId, messageId, accountId, recipient: waId, payload, automationRevision: Number(row.automation_revision ?? 0) });
 
+        // followup_count is NOT incremented here: it is counted in
+        // outbound.service (countFollowupOnce) only when the job is accepted/
+        // recorded, so queued-but-undelivered/cancelled follow-ups do not
+        // consume an attempt. last_/next_followup_at below remain the
+        // anti-duplicate scheduling guard at enqueue time.
         await client.query(
           `UPDATE conversations
-           SET followup_count = followup_count + 1,
-               last_followup_at = now(),
+           SET last_followup_at = now(),
                next_followup_at = now() + make_interval(mins => $2),
                last_message_at = now(),
                updated_at = now()
@@ -151,6 +162,9 @@ export async function processFollowupsForOrg(organizationId: string, limit = 20)
         await client.query("RELEASE SAVEPOINT followup_candidate");
       } catch (error) {
         await client.query("ROLLBACK TO SAVEPOINT followup_candidate").catch(() => {});
+        // Back off an erroring candidate so it cannot monopolize every drain;
+        // the savepoint rollback undid any partial writes, this deferral sticks.
+        await client.query(`UPDATE conversations SET next_followup_at = now() + make_interval(mins => LEAST($2, 60)), updated_at = now() WHERE id = $1`, [row.id, delayMinutes]).catch(() => {});
         const err = error instanceof Error ? error : new Error(String(error));
         console.error("[followup] candidate failed", {
           organizationId,

@@ -1,8 +1,10 @@
 import type pg from "pg";
 import { pool, withTenantTransaction } from "../../db.js";
 import { recordAudit } from "../audit/audit.service.js";
-import { decideReply, needsHumanReview } from "../ai/agent.js";
-import { getAiConfigRow, toAgentConfig } from "../ai/ai.service.js";
+import { decideReply, needsHumanReview, ruleBasedDecision } from "../ai/agent.js";
+import { aiInboundRateExceeded, getAiConfigRow, recordAiUsage, toAgentConfig } from "../ai/ai.service.js";
+import { reserveAiBudget, settleAiReservation } from "../ai/ai-budget.js";
+import { emitDomainEvent } from "../../events/domain-events.js";
 import { getActiveLearnedKnowledgeContext } from "../learning/learning.service.js";
 import { enqueueOutbound, recordDeliveryReceipt, type DeliveryReceipt } from "./outbound.service.js";
 import { recordConsent } from "../contacts/consent.service.js";
@@ -16,7 +18,7 @@ import {
 import { extractInboundMedia, recordInboundMedia } from "./whatsapp.media.js";
 import { getInventoryPromptContext } from "../inventory/inventory.service.js";
 
-const INBOUND_LLM_TIMEOUT_MS = 12_000;
+const INBOUND_LLM_TIMEOUT_MS = 60_000;
 
 async function withLlmTimeout<T>(promise: Promise<T>, ms = INBOUND_LLM_TIMEOUT_MS, label = "LLM call"): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -315,17 +317,21 @@ async function loadHistory(
 /* Inbound message pipeline                                            */
 /* ------------------------------------------------------------------ */
 
-async function handleInboundMessage(
-  client: pg.PoolClient,
-  params: {
-    organizationId: string;
-    account: WhatsappAccountRow;
-    message: WhatsAppInboundMessage;
-    profileName: string | null;
-  },
-): Promise<void> {
+async function handleInboundMessage(params: {
+  organizationId: string;
+  account: WhatsappAccountRow;
+  message: WhatsAppInboundMessage;
+  profileName: string | null;
+}): Promise<void> {
   const { organizationId, account, message, profileName } = params;
   if (!message.from || !message.id) return;
+  const fromWa = message.from;
+  const msgId = message.id;
+
+  // Phase A (short tx): ingest + snapshot everything the LLM needs. The
+  // provider call then runs with NO transaction held; phase B re-locks and
+  // re-checks automation state before persisting any reply.
+  const snapshot = await withTenantTransaction(organizationId, null, async (client) => {
 
   // Different payloads may contain the same message. Do not reopen the window
   // or generate a second reply on replay, including concurrent queue jobs.
@@ -340,7 +346,7 @@ async function handleInboundMessage(
   const contact = await upsertContact(
     client,
     organizationId,
-    message.from,
+    fromWa,
     profileName,
   );
 
@@ -405,6 +411,12 @@ async function handleInboundMessage(
     },
     client,
   );
+  // Domain event: only for genuinely new inbound rows (the duplicate check
+  // above returned early), in the same transaction as the message.
+  await emitDomainEvent(client, {
+    organizationId, eventType: "conversation.received", aggregateType: "conversation", aggregateId: conversation.id,
+    payload: { providerMessageId: message.id, messageType: message.type ?? "text", campaignId: campaign?.id ?? null, hasMedia: Boolean(extractInboundMedia(message)) },
+  });
 
   let currentContact = contact;
   let currentConversation = conversation;
@@ -447,23 +459,113 @@ async function handleInboundMessage(
     campaignId: conversation.campaign_id,
     contactId: contact.id,
     eventType: "reply",
-    externalId: message.id,
+    externalId: msgId,
     metadata: { conversationId: conversation.id },
   });
 
-  await maybeReplyWithAi(client, {
-    organizationId,
-    account,
-    contact: currentContact,
-    conversation: currentConversation,
-    campaignId: conversation.campaign_id,
-    campaignGoal: campaign?.goal ?? null,
-    latestMessage: body,
-    providerMessageId: message.id,
+    return await prepareAiReply(client, {
+      organizationId,
+      account,
+      contact: currentContact,
+      conversation: currentConversation,
+      campaignId: conversation.campaign_id,
+      campaignGoal: campaign?.goal ?? null,
+      latestMessage: body,
+      providerMessageId: msgId,
+    });
+  });
+
+  if (!snapshot) return;
+
+  let decision: Awaited<ReturnType<typeof decideReply>> | null = null;
+  let llmError: Error | null = null;
+  let latencyMs: number | null = null;
+  let reservationId: string | null = null;
+  if (!snapshot.configError && !snapshot.budgetExceeded && !snapshot.rateLimited) {
+    // Atomic budget reservation BEFORE the provider call: concurrent requests
+    // serialize on the org row, so two calls cannot both pass on the same
+    // remaining budget (the old check-then-act race).
+    const reservation = await reserveAiBudget(organizationId, null, {
+      capability: "chat", provider: snapshot.config.provider, model: snapshot.config.model,
+      estimatedTokens: 4096,
+    });
+    if (!reservation.ok) {
+      snapshot.budgetExceeded = true;
+    } else {
+      reservationId = reservation.reservationId;
+    }
+  }
+  if (!snapshot.configError && !snapshot.budgetExceeded && !snapshot.rateLimited) {
+    const startedAt = Date.now();
+    // The AbortController is the real deadline: it cancels the in-flight
+    // provider HTTP request (primary + any repair call). withLlmTimeout's
+    // race remains only as a backstop so a hung adapter cannot block forever.
+    const llmAbort = new AbortController();
+    const llmAbortTimer = setTimeout(() => llmAbort.abort(new Error("WhatsApp inbound AI reply timed out")), INBOUND_LLM_TIMEOUT_MS);
+    try {
+      decision = await withLlmTimeout(
+        decideReply({
+          organizationName: snapshot.organizationName,
+          contactName: snapshot.contact.name,
+          campaignGoal: snapshot.campaignGoal,
+          config: snapshot.config,
+          history: snapshot.history,
+          latestMessage: snapshot.latestMessage,
+          inventoryContext: snapshot.combinedContext,
+          signal: llmAbort.signal,
+        }),
+        INBOUND_LLM_TIMEOUT_MS,
+        "WhatsApp inbound AI reply",
+      );
+    } catch (error) {
+      // Timeout/provider failure still leaves staff a rule-based draft
+      // (persist marks fallback-sourced replies for human review) instead
+      // of silence for the customer.
+      decision = {
+        ...ruleBasedDecision({
+          organizationName: snapshot.organizationName,
+          contactName: snapshot.contact.name,
+          campaignGoal: snapshot.campaignGoal,
+          config: snapshot.config,
+          history: snapshot.history,
+          latestMessage: snapshot.latestMessage,
+          inventoryContext: snapshot.combinedContext,
+        }),
+        source: "fallback",
+        handoffReason: `llm_timeout_or_error: ${(error as Error).message?.slice(0, 200) ?? "unknown"}`,
+      };
+    } finally {
+      clearTimeout(llmAbortTimer);
+    }
+    latencyMs = Date.now() - startedAt;
+  }
+
+  await withTenantTransaction(organizationId, null, async (client) => {
+    await persistAiReply(client, snapshot, { decision, llmError, latencyMs, reservationId });
   });
 }
 
-async function maybeReplyWithAi(
+interface AiReplySnapshot {
+  organizationId: string;
+  account: WhatsappAccountRow;
+  contact: ContactRow;
+  conversationId: string;
+  automationRevision: number;
+  campaignId: string | null;
+  campaignGoal: string | null;
+  latestMessage: string;
+  providerMessageId: string;
+  config: ReturnType<typeof toAgentConfig>;
+  effectiveAutoReply: boolean;
+  configError: { message: string; provider: string | null } | null;
+  budgetExceeded: boolean;
+  rateLimited: boolean;
+  organizationName: string;
+  history: Awaited<ReturnType<typeof loadHistory>>;
+  combinedContext: string | null;
+}
+
+async function prepareAiReply(
   client: pg.PoolClient,
   params: {
     organizationId: string;
@@ -475,93 +577,218 @@ async function maybeReplyWithAi(
     latestMessage: string;
     providerMessageId: string;
   },
-): Promise<void> {
+): Promise<AiReplySnapshot | null> {
   const { organizationId, account, contact, conversation } = params;
+  if (contact.opt_out || contact.consent_status === "opted_out") return null;
+  if (conversation.automation_paused || conversation.status === "handoff") return null;
 
-  if (contact.opt_out || contact.consent_status === "opted_out") return;
-  if (conversation.automation_paused || conversation.status === "handoff") return;
+  let config: ReturnType<typeof toAgentConfig> = {
+    provider: "fallback",
+    model: null,
+    apiKey: null,
+    baseUrl: null,
+    systemPrompt: null,
+    knowledge: null,
+    temperature: 0.3,
+    handoffThreshold: 40,
+  };
+  let effectiveAutoReply = false; // no explicit activation => drafts only
+  let configError: AiReplySnapshot["configError"] = null;
+  try {
+    const configRow = await getAiConfigRow(organizationId, client);
+    const configProvider = configRow?.provider ?? null;
+    const effectiveEnabled = configRow ? configRow.enabled : true; // safe default: on
+    if (!effectiveEnabled) return null;
+    effectiveAutoReply = configRow ? configRow.auto_reply : false;
+    // decryptSecret inside toAgentConfig can throw (rotated/legacy/broken key).
+    // Capture it here: phase B persists the inbound with an audited handoff
+    // instead of rolling back and retrying to dead untraced.
+    try {
+      config = configRow
+        ? toAgentConfig(configRow)
+        : {
+            provider: "fallback",
+            model: null,
+            apiKey: null,
+            baseUrl: null,
+            systemPrompt: null,
+            knowledge: null,
+            temperature: 0.3,
+            handoffThreshold: 40,
+          };
+    } catch (error) {
+      configError = { message: (error as Error).message?.slice(0, 500) ?? "unknown", provider: configProvider };
+    }
+  } catch (error) {
+    configError = { message: (error as Error).message?.slice(0, 500) ?? "unknown", provider: null };
+  }
 
-  const configRow = await getAiConfigRow(organizationId, client);
-  const effectiveEnabled = configRow ? configRow.enabled : true; // safe default: on
-  if (!effectiveEnabled) return;
+  const base: AiReplySnapshot = {
+    organizationId,
+    account,
+    contact,
+    conversationId: conversation.id,
+    automationRevision: conversation.automation_revision,
+    campaignId: params.campaignId,
+    campaignGoal: params.campaignGoal,
+    latestMessage: params.latestMessage,
+    providerMessageId: params.providerMessageId,
+    config,
+    effectiveAutoReply,
+    configError,
+    budgetExceeded: false,
+    rateLimited: false,
+    organizationName: "this business",
+    history: [],
+    combinedContext: null,
+  };
+  if (configError) return base;
 
-  const effectiveAutoReply = configRow ? configRow.auto_reply : false; // no explicit activation => drafts only
-  const config = configRow
-    ? toAgentConfig(configRow)
-    : {
-        provider: "fallback",
-        model: null,
-        apiKey: null,
-        baseUrl: null,
-        systemPrompt: null,
-        knowledge: null,
-        temperature: 0.3,
-        handoffThreshold: 40,
-      };
-
+  // Budget is enforced atomically by reserveAiBudget just before the LLM call
+  // (outside this snapshot tx); only the hourly inbound cap is read here.
+  base.rateLimited = await aiInboundRateExceeded(client, organizationId);
   const { rows: orgRows } = await client.query(
     "SELECT name FROM organizations WHERE id = $1",
     [organizationId],
   );
-  const organizationName =
-    (orgRows[0]?.name as string | undefined) ?? "this business";
+  base.organizationName = (orgRows[0]?.name as string | undefined) ?? "this business";
+  base.history = await loadHistory(client, conversation.id, params.providerMessageId);
+  const inventoryContext = await getInventoryPromptContext(client, organizationId).catch(() => null);
+  const learnedContext = await getActiveLearnedKnowledgeContext(client, organizationId).catch(() => null);
+  base.combinedContext = [inventoryContext, learnedContext].filter(Boolean).join("\n\n") || null;
+  return base;
+}
 
-  const history = await loadHistory(
-    client,
-    conversation.id,
-    params.providerMessageId,
+async function persistAiReply(
+  client: pg.PoolClient,
+  snapshot: AiReplySnapshot,
+  outcome: { decision: Awaited<ReturnType<typeof decideReply>> | null; llmError: Error | null; latencyMs: number | null; reservationId: string | null },
+): Promise<void> {
+  const { organizationId, account, contact } = snapshot;
+  // Settle the budget reservation exactly once and record the provider usage,
+  // on EVERY path after the provider call happened (including skips): the
+  // tokens were spent regardless of whether the reply is persisted.
+  let settled = false;
+  const settle = async (forceRecord: boolean) => {
+    if (settled) return;
+    settled = true;
+    await settleAiReservation(client, outcome.reservationId, {
+      organizationId, userId: null, capability: "chat",
+      provider: snapshot.config.provider, model: snapshot.config.model,
+      usage: outcome.decision?.usage, latencyMs: outcome.latencyMs, source: "whatsapp_inbound", forceRecord,
+    });
+  };
+  await lockConversation(client, snapshot.conversationId);
+  const convRes = await client.query(
+    `SELECT status, automation_paused, automation_revision, last_inbound_at, campaign_id FROM conversations WHERE id = $1`,
+    [snapshot.conversationId],
   );
-  const inventoryContext = await getInventoryPromptContext(client).catch(() => null);
-  const learnedContext = await getActiveLearnedKnowledgeContext(client).catch(() => null);
-  const combinedContext = [inventoryContext, learnedContext].filter(Boolean).join("\n\n") || null;
-
-  let decision: Awaited<ReturnType<typeof decideReply>>;
-  try {
-    decision = await withLlmTimeout(
-      decideReply({
-        organizationName,
-        contactName: contact.name,
-        campaignGoal: params.campaignGoal,
-        config,
-        history,
-        latestMessage: params.latestMessage,
-        inventoryContext: combinedContext,
-      }),
-      INBOUND_LLM_TIMEOUT_MS,
-      "WhatsApp inbound AI reply",
-    );
-  } catch (error) {
-    console.warn(
-      `[whatsapp] AI reply skipped for conversation ${conversation.id}; LLM failed or timed out:`,
-      (error as Error).message,
-    );
-    await recordAudit(
-      {
-        organizationId,
-        actorUserId: null,
-        action: "ai.reply_skipped",
-        resourceType: "conversation",
-        resourceId: conversation.id,
-        metadata: {
-          reason: "llm_timeout_or_error",
-          message: (error as Error).message?.slice(0, 500),
-          provider: config.provider,
-        },
-      },
-      client,
-    );
+  const freshConv = convRes.rows[0];
+  const contactRes = await client.query(
+    `SELECT opt_out, consent_status, wa_id FROM contacts WHERE id = $1`,
+    [contact.id],
+  );
+  const freshContact = contactRes.rows[0];
+  if (!freshConv || !freshContact || freshConv.automation_paused || freshConv.status === "handoff" ||
+      freshConv.automation_revision !== snapshot.automationRevision ||
+      freshContact.opt_out || freshContact.consent_status === "opted_out") {
+    // The provider call already happened: settle its usage before skipping.
+    await settle(Boolean(outcome.decision));
+    await recordAudit({
+      organizationId, actorUserId: null, action: "ai.reply_skipped",
+      resourceType: "conversation", resourceId: snapshot.conversationId,
+      metadata: { reason: "automation_changed_during_llm", provider: snapshot.config.provider },
+    }, client);
     return;
   }
 
+  if (snapshot.rateLimited) {
+    await recordAudit({
+      organizationId, actorUserId: null, action: "ai.reply_skipped",
+      resourceType: "conversation", resourceId: snapshot.conversationId,
+      metadata: { reason: "org_rate_limited", provider: snapshot.config.provider },
+    }, client);
+    return;
+  }
+
+  if (snapshot.configError || snapshot.budgetExceeded) {
+    const reason = snapshot.configError ? "ai_config_decrypt_or_config_error" : "ai_budget_exceeded";
+    console.warn(
+      `[whatsapp] AI reply skipped for conversation ${snapshot.conversationId}; ${reason}:`,
+      snapshot.configError?.message ?? "monthly AI token budget exceeded",
+    );
+    await cancelUnsent(client, { conversationId: snapshot.conversationId }, true, "AI_PAUSED");
+    await client.query(
+      `UPDATE conversations
+       SET status = 'handoff',
+           automation_paused = true,
+           automation_revision = automation_revision + 1,
+           last_message_at = now(), updated_at = now()
+       WHERE id = $1`,
+      [snapshot.conversationId],
+    );
+    if (snapshot.campaignId) {
+      await upsertLead(client, {
+        organizationId,
+        campaignId: snapshot.campaignId,
+        contactId: contact.id,
+        conversationId: snapshot.conversationId,
+        status: "handoff",
+        score: 0,
+        source: "ai",
+      });
+      await recordTrackingEvent(client, {
+        organizationId,
+        campaignId: snapshot.campaignId,
+        contactId: contact.id,
+        eventType: "handoff",
+        externalId: `${snapshot.providerMessageId}:handoff`,
+        metadata: { reason },
+      });
+    }
+    await recordAudit({
+      organizationId, actorUserId: null, action: "ai.reply_skipped",
+      resourceType: "conversation", resourceId: snapshot.conversationId,
+      metadata: {
+        reason,
+        message: snapshot.configError?.message ?? "monthly AI token budget exceeded",
+        provider: snapshot.configError?.provider ?? snapshot.config.provider,
+        requestedProvider: snapshot.configError?.provider ?? snapshot.config.provider,
+        handoff: true,
+      },
+    }, client);
+    return;
+  }
+
+  if (outcome.llmError || !outcome.decision) {
+    console.warn(
+      `[whatsapp] AI reply skipped for conversation ${snapshot.conversationId}; LLM failed or timed out:`,
+      outcome.llmError?.message,
+    );
+    await settle(true);
+    await recordAudit({
+      organizationId, actorUserId: null, action: "ai.reply_skipped",
+      resourceType: "conversation", resourceId: snapshot.conversationId,
+      metadata: {
+        reason: "llm_timeout_or_error",
+        message: outcome.llmError?.message?.slice(0, 500),
+        provider: snapshot.config.provider,
+      },
+    }, client);
+    return;
+  }
+
+  const decision = outcome.decision;
+  const effectiveAutoReply = snapshot.effectiveAutoReply;
   // A failed provider must not silently fall back to generic live replies.
   // Repeated answers, partnership requests, and frustrated customers require a human.
-  const handoff = decision.handoff || (effectiveAutoReply && needsHumanReview(params.latestMessage, decision, history));
+  const handoff = decision.handoff || (effectiveAutoReply && needsHumanReview(snapshot.latestMessage, decision, snapshot.history));
   const handoffReason = decision.handoffReason ?? (handoff ? decision.source === 'fallback'
     ? 'AI provider unavailable; automatic fallback blocked' : 'Conversation needs human review' : null);
   let status = "draft";
 
-  if (effectiveAutoReply && !handoff && contact.wa_id && conversation.last_inbound_at &&
-      Date.now() - conversation.last_inbound_at.getTime() < env.WHATSAPP_SERVICE_WINDOW_HOURS * 3_600_000) {
+  if (effectiveAutoReply && !handoff && freshContact.wa_id && freshConv.last_inbound_at &&
+      Date.now() - (freshConv.last_inbound_at as Date).getTime() < env.WHATSAPP_SERVICE_WINDOW_HOURS * 3_600_000) {
     status = "queued";
   }
 
@@ -573,7 +800,7 @@ async function maybeReplyWithAi(
       RETURNING id`,
     [
       organizationId,
-      conversation.id,
+      snapshot.conversationId,
       null,
       decision.reply,
       status,
@@ -583,8 +810,8 @@ async function maybeReplyWithAi(
         qualified: decision.qualified,
         handoff,
         handoffReason,
-        provider: decision.source === 'llm' ? config.provider : 'fallback',
-        requestedProvider: config.provider,
+        provider: decision.source === 'llm' ? snapshot.config.provider : 'fallback',
+        requestedProvider: snapshot.config.provider,
         autoReply: effectiveAutoReply,
         whatsappAccountId: account.id,
         phoneNumberId: account.phone_number_id,
@@ -593,15 +820,15 @@ async function maybeReplyWithAi(
   );
 
   if (handoff) {
-    await cancelUnsent(client, { conversationId: conversation.id }, true, "AI_PAUSED");
+    await cancelUnsent(client, { conversationId: snapshot.conversationId }, true, "AI_PAUSED");
   }
 
-  if (status === "queued" && contact.wa_id && !handoff) {
+  if (status === "queued" && freshContact.wa_id && !handoff) {
     await enqueueOutbound(client, {
       organizationId, messageId: queuedMessage.rows[0].id as string,
-      accountId: account.id, recipient: contact.wa_id,
+      accountId: account.id, recipient: freshContact.wa_id,
       payload: { kind: "text", text: decision.reply },
-      automationRevision: conversation.automation_revision,
+      automationRevision: freshConv.automation_revision,
     });
   }
 
@@ -618,10 +845,10 @@ async function maybeReplyWithAi(
          automation_revision = CASE WHEN $3::boolean THEN automation_revision + 1 ELSE automation_revision END,
          last_message_at = now(), updated_at = now()
      WHERE id = $1`,
-    [conversation.id, conversationStatus, handoff],
+    [snapshot.conversationId, conversationStatus, handoff],
   );
 
-  if (params.campaignId) {
+  if (snapshot.campaignId) {
     const leadStatus = handoff
       ? "handoff"
       : decision.qualified
@@ -630,9 +857,9 @@ async function maybeReplyWithAi(
 
     await upsertLead(client, {
       organizationId,
-      campaignId: params.campaignId,
+      campaignId: snapshot.campaignId,
       contactId: contact.id,
-      conversationId: conversation.id,
+      conversationId: snapshot.conversationId,
       status: leadStatus,
       score: decision.score,
       source: "ai",
@@ -641,24 +868,26 @@ async function maybeReplyWithAi(
     if (decision.qualified) {
       await recordTrackingEvent(client, {
         organizationId,
-        campaignId: params.campaignId,
+        campaignId: snapshot.campaignId,
         contactId: contact.id,
         eventType: "qualified",
-        externalId: `${params.providerMessageId}:qualified`,
+        externalId: `${snapshot.providerMessageId}:qualified`,
         metadata: { score: decision.score, intent: decision.intent },
       });
     }
     if (handoff) {
       await recordTrackingEvent(client, {
         organizationId,
-        campaignId: params.campaignId,
+        campaignId: snapshot.campaignId,
         contactId: contact.id,
         eventType: "handoff",
-        externalId: `${params.providerMessageId}:handoff`,
+        externalId: `${snapshot.providerMessageId}:handoff`,
         metadata: { reason: handoffReason },
       });
     }
   }
+
+  await settle(true);
 
   await recordAudit(
     {
@@ -670,14 +899,14 @@ async function maybeReplyWithAi(
           ? "ai.reply_queued"
           : "ai.reply_drafted",
       resourceType: "conversation",
-      resourceId: conversation.id,
+      resourceId: snapshot.conversationId,
       metadata: {
         intent: decision.intent,
         score: decision.score,
         qualified: decision.qualified,
         handoff,
-        provider: decision.source === 'llm' ? config.provider : 'fallback',
-        requestedProvider: config.provider,
+        provider: decision.source === 'llm' ? snapshot.config.provider : 'fallback',
+        requestedProvider: snapshot.config.provider,
       },
     },
     client,
@@ -716,35 +945,28 @@ export async function processWebhookPayload(
         continue;
       }
 
-      await withTenantTransaction(organizationId, null, async (client) => {
-        if (value.messages && value.messages.length > 0) {
-          const account = await getAccountByPhoneNumberId(
-            organizationId,
-            phoneNumberId,
-            client,
+      if (value.messages && value.messages.length > 0) {
+        const account = await withTenantTransaction(organizationId, null, async (client) =>
+          getAccountByPhoneNumberId(organizationId, phoneNumberId, client),
+        );
+        if (!account) {
+          console.warn(
+            `[whatsapp] account ${phoneNumberId} is no longer active for org ${organizationId}`,
           );
-          if (!account) {
-            console.warn(
-              `[whatsapp] account ${phoneNumberId} is no longer active for org ${organizationId}`,
-            );
-            return;
-          }
-
-          const profileName = value.contacts?.[0]?.profile?.name ?? null;
-          for (const message of value.messages ?? []) {
-            await handleInboundMessage(client, {
-              organizationId,
-              account,
-              message,
-              profileName,
-            });
-          }
+          continue;
         }
-        if (value.statuses && value.statuses.length > 0) {
+        const profileName = value.contacts?.[0]?.profile?.name ?? null;
+        for (const message of value.messages ?? []) {
+          await handleInboundMessage({ organizationId, account, message, profileName });
+        }
+      }
+      if (value.statuses && value.statuses.length > 0) {
+        const statuses = value.statuses;
+        await withTenantTransaction(organizationId, null, async (client) => {
           const account = await getAccountByPhoneNumberId(organizationId, phoneNumberId, client);
-          if (account) await handleStatuses(client, organizationId, account.id, value.statuses);
-        }
-      });
+          if (account) await handleStatuses(client, organizationId, account.id, statuses);
+        });
+      }
     }
   }
 }

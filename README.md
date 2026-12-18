@@ -10,7 +10,7 @@ NEXUS brings customer messages, AI assistance, human handoffs, inventory, orders
 
 - The Shared Inbox, tenant-scoped conversations, assignments, order links, and guarded WhatsApp processing are application workflows. Their existence does **not** prove an AI provider can reply accurately or within the inbound deadline.
 - The Inbox displays tenant-scoped records from the API. Linked orders are recorded through the order workflow; a conversation link does not by itself prove payment, inventory reservation, or WhatsApp delivery. The browser-only retailer fixture and its screenshots have been removed.
-- **Last verified local AI finding (2026-12-03):** workspace `12345` had Ollama `qwen2.5:3b` selected and auto-reply **off**. An application dry-run exceeded the provider's 30-second timeout; inbound processing has a 12-second AI deadline. A direct Ollama probe took about 37 seconds and falsely asserted stock status when stock was unknown. The previously saved OpenAI key returned HTTP 401. None of these results qualifies as a reliable live chatbot. The attempted smaller-model download was interrupted by a server restart; no successful app-level dry-run or activation was established here. Recheck current workspace settings before operating.
+- **AI provider model (current):** providers are developer-configured routes in one catalogue (`src/config/provider-catalogue.ts`, served at `GET /ai/provider-catalogue`); tenants pick a provider + model and paste their own key — they never type a server URL. The deployment default for new workspaces is **Groq**; the local Ollama agent remains selectable per workspace. Per-workspace chat config lives in one row (`ai_configs`); capability rows only override copy/image/video. Auto-reply activates only after a live provider probe against the saved config, and every LLM call is metered (`ai_usage_events`) against a per-workspace monthly token budget (default 5M, `AI_BUDGET_TOKENS_PER_ORG_PER_MONTH`) plus a per-org inbound hourly cap — one tenant's abuse cannot consume another tenant's quota. Transactional questions (stock/price/delivery/refunds) always require human review. Recheck workspace settings before operating; stored provider keys from before a server-key rotation must be re-entered (`keyError` in Settings).
 - Incoming stock, price, reservation, delivery, and refund enquiries require human review even if an LLM returns valid JSON. That guard is not a substitute for verified inventory grounding, latency testing, and repeatable factual evaluation. **Do not enable live auto-reply merely because a model is installed.**
 
 ## The problem
@@ -60,7 +60,7 @@ NEXUS connects these workflows around a shared customer record:
 | Data | PostgreSQL 17, `pg`, SQL migrations | Relational records, transactions, tenant isolation, and durable jobs |
 | Authorization | Session-backed JWTs, RBAC, scoped API keys, PostgreSQL RLS | User, tool, and tenant access controls |
 | Background work | PostgreSQL queues and Node.js workers | Webhook processing, outbound dispatch, follow-ups, and recovery mail |
-| AI | OpenAI, Anthropic, Gemini, Ollama adapters; deterministic fallback | Pluggable inference behind a common interface |
+| AI | Catalogue-driven providers (local Ollama default route, OpenAI, Anthropic, Gemini, Groq, OpenRouter, OpenAI-compatible, Runway media), deterministic fallback | One developer-configured route table; tenants BYOK per workspace |
 | Integrations | Google OAuth/APIs, Meta Graph API, Nodemailer | Analytics, messaging, and recovery email |
 | Tooling | npm, `tsx`, TypeScript compiler, Node assertions | Development, builds, and regression tests |
 
@@ -111,7 +111,7 @@ LLM_OLLAMA_BASE_URLS=http://127.0.0.1:11434
 LLM_PRIVATE_BASE_URLS=http://127.0.0.1:11434
 ```
 
-Restart the API so it reads the updated allowlists. A workspace user can then open **Settings → Customer service agent → Local AI**, find installed models, select one, save it, and run a dry-run test. The user's workspace choice is stored per tenant; OpenAI is **not** the default chat provider. Installing a model never selects it for a workspace or enables automatic WhatsApp replies. Activation remains an explicit user action after a successful provider check, subject to consent, handoff, and WhatsApp-window rules. A cloud API cannot reach Ollama on the user's laptop unless the operator has provisioned and approved an endpoint reachable from that API host.
+Restart the API so it reads the updated allowlists. A workspace user can then use **Settings → Connect AI** (provider step): select “Local agent (Ollama on this server)”, find installed models, pick one, save, run the dry-run test, then turn on automatic replies. Installing a model never selects it for a workspace or enables automatic WhatsApp replies. Activation remains an explicit user action after a successful provider check, subject to consent, handoff, and WhatsApp-window rules. A cloud API cannot reach Ollama on the user's laptop unless the operator has provisioned and approved an endpoint reachable from that API host.
 
 ### 1. Install and configure
 

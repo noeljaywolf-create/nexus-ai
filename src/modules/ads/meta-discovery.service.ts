@@ -10,7 +10,7 @@ type AdAccount = { adAccountId: string; name: string; currency: string | null };
 const fields = 'id,account_id,name,currency';
 
 async function readGraph(path: string, token: string, params: Record<string, string>, fetcher: typeof fetch) {
-  const url = new URL(`https://graph.facebook.com/${env.WHATSAPP_API_VERSION}/${path}`);
+  const url = new URL(`https://graph.facebook.com/${env.META_GRAPH_VERSION}/${path}`);
   for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
   let response: Response;
   try {
@@ -39,8 +39,16 @@ async function snapshot(org: string, user: string) {
   const row = await withTenantTransaction(org, user, async c =>
     (await c.query("SELECT * FROM marketing_integrations WHERE organization_id=$1 AND provider='meta_ads'", [org])).rows[0]);
   if (!row) throw badRequest('Connect with Meta before choosing an ad account.');
-  const secrets = JSON.parse(decryptSecret(row.secrets_encrypted));
-  if (!secrets.accessToken) throw badRequest('Reconnect with Meta before choosing an ad account.');
+  let secrets: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(decryptSecret(row.secrets_encrypted));
+    secrets = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+  } catch {
+    // Rotated/legacy/corrupt ciphertext is a recoverable connection state,
+    // never an internal server fault. Do not substitute an empty token.
+    throw conflict('Stored Meta credentials cannot be read. Reconnect with Meta before choosing an ad account.');
+  }
+  if (typeof secrets.accessToken !== 'string' || !secrets.accessToken) throw badRequest('Reconnect with Meta before choosing an ad account.');
   return { row, token: secrets.accessToken as string };
 }
 

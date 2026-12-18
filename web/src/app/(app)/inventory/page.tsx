@@ -184,32 +184,12 @@ export default function InventoryPage() {
       const idx = (name: string) => headers.indexOf(name.toLowerCase());
       const nameI = [ "name", "title", "product", "item", "product_name", "item_name" ].map(idx).find(i => i >= 0) ?? -1;
       if (nameI < 0) { setErr("CSV must include a 'name' column (also accepted: title, product, item)."); return; }
-      const skuI = idx("sku"), descI = idx("description"), catI = idx("category"), priceI = idx("price"), curI = idx("currency"), stockI = idx("stockquantity"), trackI = idx("trackstock"), statusI = idx("status");
-      let created = 0, failed = 0; const errors: string[] = [];
-      for (let r = 1; r < rows.length; r++) {
-        const row = rows[r];
-        const get = (i: number) => (i >= 0 && i < row.length ? row[i].trim() : "");
-        const name = get(nameI);
-        if (!name) continue;
-        const priceStr = get(priceI);
-        let unitPriceCents: number | null = null;
-        if (priceStr) { const n = Number(priceStr); if (Number.isFinite(n) && n >= 0) unitPriceCents = Math.round(n * 100); }
-        const currency = (get(curI) || "USD").toUpperCase().slice(0, 3) || "USD";
-        const stockStr = get(stockI);
-        const stockQuantity = stockStr ? Math.trunc(Number(stockStr) || 0) : 0;
-        const trackStr = get(trackI).toLowerCase();
-        const trackStock = trackStr ? !(trackStr === "false" || trackStr === "0" || trackStr === "no") : true;
-        const st = (get(statusI) || "active").toLowerCase();
-        const stVal: InventoryForm["status"] = st === "inactive" ? "inactive" : st === "archived" ? "archived" : "active";
-        const payload = {
-          name, sku: get(skuI) || null, description: get(descI) || null, category: get(catI) || null,
-          unitPriceCents, currency, stockQuantity, trackStock, status: stVal,
-        };
-        try { await api(`/inventory`, { method: "POST", body: JSON.stringify(payload) }); created++; }
-        catch (e: unknown) { failed++; if (errors.length < 3) errors.push(`${name}: ${getErrorMessage(e, "Failed")}`); }
-      }
-      setMsg(`Import complete: ${created} added${failed ? `, ${failed} failed` : ""}. ${created ? "Active items are available to the assistant for accurate availability/pricing context." : ""}`);
-      if (errors.length) setErr(`Some rows failed: ${errors.join(" | ")}`);
+      const objects = rows.slice(1).map((row) => Object.fromEntries(headers.map((h, i) => [h, i < row.length ? row[i].trim() : ""])));
+      const res = await api<{ imported?: unknown[]; failed?: Array<{ row: number; reason: string }> }>("/inventory/import", { method: "POST", body: JSON.stringify({ rows: objects }) });
+      const created = (res.imported ?? []).length;
+      const failures = res.failed ?? [];
+      setMsg(`Import complete: ${created} added${failures.length ? `, ${failures.length} failed` : ""}. ${created ? "Active items are available to the assistant for accurate availability/pricing context." : ""}`);
+      if (failures.length) setErr(`Some rows failed: ${failures.slice(0, 3).map((f) => `Row ${f.row}: ${f.reason}`).join(" | ")}${failures.length > 3 ? ` (and ${failures.length - 3} more)` : ""}`);
       await load();
     } catch (e: unknown) { setErr(getErrorMessage(e, "Import failed")); }
     finally { setImporting(false); if (fileRef.current) fileRef.current.value = ""; }
@@ -281,7 +261,7 @@ export default function InventoryPage() {
               <td data-label="Price">{priceLabel(it)}</td>
               <td data-label="Stock"><span className={`${it.trackStock && it.stockQuantity <= 0 ? "text-amber-700" : "text-slate-700"}`}>{stockLabel(it)}</span></td>
               <td data-label="Status"><span className={`badge ${it.status === "active" ? "bg-emerald-100 text-emerald-700" : it.status === "inactive" ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-700"}`}>{it.status}</span></td>
-              <td data-label="Actions" className="whitespace-nowrap"><div className="flex flex-wrap gap-2"><button type="button" className="btn-secondary text-xs text-teal-700" onClick={() => startEdit(it)}>Edit</button><button type="button" className="btn-secondary text-xs text-red-700" onClick={() => void remove(it.id)} disabled={busy}>Delete</button></div></td>
+              <td data-label="Actions" className="whitespace-nowrap"><div className="flex flex-wrap gap-2"><button type="button" className="btn-secondary text-xs text-emerald-700" onClick={() => startEdit(it)}>Edit</button><button type="button" className="btn-secondary text-xs text-red-700" onClick={() => void remove(it.id)} disabled={busy}>Delete</button></div></td>
             </tr>
           ))}
           {!loading && items.length === 0 ? <tr><td colSpan={7} className="p-0"><EmptyState title={err ? "Inventory unavailable" : "No inventory items yet"} description={err ? "We could not load inventory. Check the error above and try again." : "Add products/services so the assistant can share accurate availability and pricing (international, multi-currency). You can also import a CSV."} action={<button type="button" className="btn-secondary" onClick={() => void load()}>Refresh</button>} /></td></tr> : null}

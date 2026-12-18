@@ -1,4 +1,5 @@
-import { AppIcon } from "@/components/app-icon";
+import Link from "next/link";
+import { AppIcon, type AppIconName } from "@/components/app-icon";
 
 export function displayStatus(value: string) {
   return ({
@@ -31,8 +32,15 @@ export function apiError(error: unknown) {
   return error instanceof Error ? error.message : "The request failed. Try again.";
 }
 
-export function Empty({ title, description }: { title: string; description: string }) {
-  return <div className="ws-empty"><AppIcon name="inbox" /><strong>{title}</strong><p>{description}</p></div>;
+/**
+ * Unified empty state: what belongs here + a single next action.
+ * The action is optional and must point at a real route the caller owns —
+ * never render an action that implies data or delivery that does not exist.
+ */
+export function Empty({ title, description, icon = "inbox", actionHref, actionLabel, onAction }: { title: string; description: string; icon?: AppIconName; actionHref?: string; actionLabel?: string; onAction?: () => void }) {
+  return <div className="ws-empty"><AppIcon name={icon} /><strong>{title}</strong><p>{description}</p>
+    {onAction && actionLabel && <button type="button" className="ws-control ws-empty-action" onClick={onAction}>{actionLabel}</button>}
+    {!onAction && actionHref && actionLabel && <Link href={actionHref} className="ws-control ws-empty-action">{actionLabel}</Link>}</div>;
 }
 
 export function Time({ date, short }: { date: string; short?: boolean }) {

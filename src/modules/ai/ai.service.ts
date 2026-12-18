@@ -6,9 +6,14 @@ import { decideReply } from "./agent.js";
 import type { AgentConfig, AgentDecision } from "./agent.js";
 import type { UpdateAiConfigInput, CapabilityName } from "./ai.schemas.js";
 import { approvedLlmBaseUrl } from "./llm/safe-http.js";
-import { badRequest } from "../../errors.js";
+import { badRequest, forbidden } from "../../errors.js";
 import { getInventoryPromptContext } from "../inventory/inventory.service.js";
 import { getActiveLearnedKnowledgeContext } from "../learning/learning.service.js";
+import { env } from "../../config/env.js";
+import { normalizeBaseUrl, parseBaseUrls } from "../../config/outbound-urls.js";
+import { adapterKindFor, catalogueById } from "../../config/provider-catalogue.js";
+import { getWhatsappControls } from "../whatsapp/whatsapp.controls.js";
+import { reserveAiBudget, settleAiReservation } from "./ai-budget.js";
 
 export interface AiConfigRow {
   organization_id: string;
@@ -51,6 +56,7 @@ export interface PublicCapabilityConfig {
   baseUrl: string | null;
   enabled: boolean;
   hasApiKey: boolean;
+  keyError?: boolean;
   source: "configured" | "legacy" | "default";
 }
 
@@ -61,6 +67,7 @@ export interface PublicAiConfig {
   model: string | null;
   baseUrl: string | null;
   hasApiKey: boolean;
+  keyError?: boolean;
   systemPrompt: string | null;
   knowledge: string | null;
   temperature: number;
@@ -75,6 +82,13 @@ export interface PublicAiConfig {
   };
   sla: { replyDueMinutes: number; replyOverdueMinutes: number; handoffOverdueMinutes: number };
   capabilities: PublicCapabilityConfig[];
+  /** Set on update responses when this save turned auto-reply off due to a provider/key change. */
+  autoReplyReset?: boolean;
+}
+
+export interface AiAuditContext {
+  ipAddress?: string | null;
+  userAgent?: string | null;
 }
 
 export interface ResolvedCapability {
@@ -85,6 +99,7 @@ export interface ResolvedCapability {
   baseUrl: string | null;
   enabled: boolean;
   source: "configured" | "legacy" | "default";
+  keyError?: boolean;
 }
 
 const CAPABILITIES: CapabilityName[] = ["chat", "content_text", "image", "video"];
@@ -117,48 +132,139 @@ export async function getCapabilityRows(organizationId: string, client: pg.PoolC
   }
 }
 
+/**
+ * Deployment default provider for workspaces with no saved config: Groq
+ * (developer-configured catalogue route; the tenant supplies their own key
+ * to activate it). Existing saved tenant choices are never overridden.
+ */
+export function deploymentDefaultProviderId(): string {
+  return "groq";
+}
+
+/**
+ * Resolve the effective route for a provider id. Tenants pick a catalogue
+ * provider; the stored base URL is the catalogue route unless the tenant
+ * supplied a different operator-approved URL. A stale cross-provider URL
+ * (previous provider's catalogue route) remaps to the new provider's route.
+ */
+function resolveTenantBaseUrl(
+  providerId: string,
+  requested: string | null | undefined,
+  opts: { existingProviderId?: string | null; existingBaseUrl?: string | null } = {},
+): string | null {
+  if (adapterKindFor(providerId) === "fallback") return null;
+  const wanted = requested !== undefined ? requested : (opts.existingBaseUrl ?? null);
+  const entry = catalogueById(providerId);
+  if (wanted) {
+    try {
+      return approvedLlmBaseUrl(providerId, wanted);
+    } catch (e) {
+      const prevBase = catalogueById(opts.existingProviderId)?.baseUrl;
+      if (prevBase && wanted === prevBase && entry?.baseUrl) return entry.baseUrl;
+      if (requested !== undefined) throw e;
+      return entry?.baseUrl ?? null;
+    }
+  }
+  return entry?.baseUrl ?? null;
+}
+
 function legacyToAgentDefaults(row: AiConfigRow | null) {
   if (!row) return null;
+  const decrypted = tryDecryptSecret(row.api_key_encrypted);
   return {
     provider: row.provider,
     model: row.model,
-    apiKey: row.api_key_encrypted ? decryptSecret(row.api_key_encrypted) : null,
+    apiKey: decrypted.value,
+    keyError: decrypted.keyError,
     baseUrl: row.base_url,
     enabled: row.enabled,
   };
 }
 
-export function resolveCapability(capability: CapabilityName, legacy: AiConfigRow | null, capRows: CapabilityRow[]): ResolvedCapability {
+/** Public-config only: a broken/rotated stored key must surface as keyError, not throw. */
+function tryDecryptSecret(value: string | null | undefined): { value: string | null; keyError: boolean } {
+  if (!value) return { value: null, keyError: false };
+  try {
+    return { value: decryptSecret(value), keyError: false };
+  } catch {
+    return { value: null, keyError: true };
+  }
+}
+
+function legacyToAgentDefaultsSafe(row: AiConfigRow | null) {
+  if (!row) return null;
+  const decrypted = tryDecryptSecret(row.api_key_encrypted);
+  return {
+    provider: row.provider,
+    model: row.model,
+    apiKey: decrypted.value,
+    keyError: decrypted.keyError,
+    baseUrl: row.base_url,
+    enabled: row.enabled,
+  };
+}
+
+/**
+ * The single capability resolver. Chat is NOT a capability row: it always
+ * resolves from the legacy ai_configs row (the same row inbound WhatsApp,
+ * Meta, Assist, tests and activation use), so there is exactly one chat
+ * truth per workspace. Capability rows only override content_text/image/video.
+ * Decrypt failures surface as keyError instead of throwing.
+ */
+export function resolveCapabilitySafe(capability: CapabilityName, legacy: AiConfigRow | null, capRows: CapabilityRow[]): ResolvedCapability {
+  if (capability === "chat") {
+    const leg = legacyToAgentDefaultsSafe(legacy);
+    if (leg) {
+      return { capability, provider: leg.provider, model: leg.model, apiKey: leg.apiKey, keyError: leg.keyError, baseUrl: leg.baseUrl, enabled: leg.enabled, source: "legacy" };
+    }
+    const defId = deploymentDefaultProviderId();
+    return { capability, provider: defId, model: null, apiKey: null, keyError: false, baseUrl: catalogueById(defId)?.baseUrl ?? null, enabled: true, source: "default" };
+  }
   const row = capRows.find((r) => r.capability === capability);
   if (row) {
+    const decrypted = tryDecryptSecret(row.api_key_encrypted);
     return {
       capability,
       provider: row.provider,
       model: row.model,
-      apiKey: row.api_key_encrypted ? decryptSecret(row.api_key_encrypted) : null,
+      apiKey: decrypted.value,
+      keyError: decrypted.keyError,
       baseUrl: row.base_url,
       enabled: row.enabled,
       source: "configured",
     };
   }
-  const leg = legacyToAgentDefaults(legacy);
+  const leg = legacyToAgentDefaultsSafe(legacy);
   if (leg) {
-    if (capability === "chat" || capability === "content_text") {
-      return { capability, ...leg, source: "legacy" };
+    if (capability === "content_text") {
+      return { capability, provider: leg.provider, model: leg.model, apiKey: leg.apiKey, keyError: leg.keyError, baseUrl: leg.baseUrl, enabled: leg.enabled, source: "legacy" };
     }
     if (capability === "image") {
-      // legacy config can drive OpenAI-compatible image gen if key+compatible endpoint/provider present
-      const canImage = !!leg.apiKey && (leg.provider === "openai" || !!leg.baseUrl);
+      const canImage = !!leg.apiKey && (adapterKindFor(leg.provider) === "openai" || !!leg.baseUrl);
       return canImage
-        ? { capability, provider: leg.provider === "openai" ? "openai_compatible" : "openai_compatible", model: leg.model, apiKey: leg.apiKey, baseUrl: leg.baseUrl, enabled: leg.enabled, source: "legacy" }
+        ? { capability, provider: "openai_compatible", model: null, apiKey: leg.apiKey, keyError: leg.keyError, baseUrl: leg.baseUrl, enabled: leg.enabled, source: "legacy" }
         : { capability, provider: "openai_compatible", model: null, apiKey: null, baseUrl: null, enabled: false, source: "default" };
     }
-    // video has no legacy mapping
     return { capability, provider: "runway", model: null, apiKey: null, baseUrl: null, enabled: false, source: "default" };
   }
-  if (capability === "chat" || capability === "content_text") return { capability, provider: "fallback", model: null, apiKey: null, baseUrl: null, enabled: true, source: "default" };
+  if (capability === "content_text") return { capability, provider: "fallback", model: null, apiKey: null, baseUrl: null, enabled: true, source: "default" };
   if (capability === "image") return { capability, provider: "openai_compatible", model: null, apiKey: null, baseUrl: null, enabled: false, source: "default" };
   return { capability, provider: "runway", model: null, apiKey: null, baseUrl: null, enabled: false, source: "default" };
+}
+
+async function getResolvedCapabilitiesSafe(organizationId: string, client: pg.PoolClient): Promise<ResolvedCapability[]> {
+  const legacy = await getAiConfigRow(organizationId, client);
+  const rows = await getCapabilityRows(organizationId, client);
+  return CAPABILITIES.map((c) => resolveCapabilitySafe(c, legacy, rows));
+}
+
+/**
+ * Execution-path resolver. Identical to the safe resolver: one truth for
+ * every consumer. Decrypt failures degrade to keyError + no key instead of
+ * throwing (inbound WhatsApp keeps its own strict path via toAgentConfig).
+ */
+export function resolveCapability(capability: CapabilityName, legacy: AiConfigRow | null, capRows: CapabilityRow[]): ResolvedCapability {
+  return resolveCapabilitySafe(capability, legacy, capRows);
 }
 
 export async function getResolvedCapabilities(organizationId: string, client: pg.PoolClient): Promise<ResolvedCapability[]> {
@@ -168,19 +274,21 @@ export async function getResolvedCapabilities(organizationId: string, client: pg
 }
 
 export function toPublicAiConfig(row: AiConfigRow | null, caps: ResolvedCapability[]): PublicAiConfig {
-  const legacyCaps: PublicCapabilityConfig[] = caps.map((c) => ({ capability: c.capability, provider: c.provider, model: c.model, baseUrl: c.baseUrl, enabled: c.enabled, hasApiKey: !!c.apiKey, source: c.source }));
+  const legacyCaps: PublicCapabilityConfig[] = caps.map((c) => ({ capability: c.capability, provider: c.provider, model: c.model, baseUrl: c.baseUrl, enabled: c.enabled, hasApiKey: !!c.apiKey && !c.keyError, keyError: Boolean(c.keyError), source: c.source }));
   if (!row) {
+    const defId = deploymentDefaultProviderId();
     return {
-      enabled: true, autoReply: false, provider: "fallback", model: null, baseUrl: null, hasApiKey: false,
+      enabled: true, autoReply: false, provider: defId, model: null, baseUrl: catalogueById(defId)?.baseUrl ?? null, hasApiKey: false, keyError: false,
       systemPrompt: null, knowledge: null, temperature: 0.3, handoffThreshold: 40,
       followup: { enabled: false, delayMinutes: 1440, maxAttempts: 2, templateName: null, templateLanguage: "en_US", text: null },
       sla: { replyDueMinutes: 30, replyOverdueMinutes: 120, handoffOverdueMinutes: 60 },
       capabilities: legacyCaps,
     };
   }
+  const legacyKey = tryDecryptSecret(row.api_key_encrypted);
   return {
     enabled: row.enabled, autoReply: row.auto_reply, provider: row.provider, model: row.model, baseUrl: row.base_url,
-    hasApiKey: Boolean(row.api_key_encrypted), systemPrompt: row.system_prompt, knowledge: row.knowledge,
+    hasApiKey: Boolean(row.api_key_encrypted) && !legacyKey.keyError, keyError: legacyKey.keyError, systemPrompt: row.system_prompt, knowledge: row.knowledge,
     temperature: Number(row.temperature), handoffThreshold: row.handoff_threshold,
     followup: { enabled: Boolean(row.followup_enabled), delayMinutes: Number(row.followup_delay_minutes ?? 1440), maxAttempts: Number(row.followup_max_attempts ?? 2), templateName: row.followup_template_name ?? null, templateLanguage: row.followup_template_language ?? "en_US", text: row.followup_text ?? null },
     sla: { replyDueMinutes: Number(row.sla_reply_due_minutes ?? 30), replyOverdueMinutes: Number(row.sla_reply_overdue_minutes ?? 120), handoffOverdueMinutes: Number(row.sla_handoff_overdue_minutes ?? 60) },
@@ -188,22 +296,45 @@ export function toPublicAiConfig(row: AiConfigRow | null, caps: ResolvedCapabili
   };
 }
 
-/** Internal only: decrypts the provider key for the agent (chat). */
+/**
+ * Internal only: decrypts the provider key for the agent (chat).
+ * Fills catalogue defaults (model/route) when the stored row has none, so a
+ * tenant who picked e.g. Groq with no explicit model/base URL still routes
+ * correctly. Registry resolves the stored provider id to its adapter kind.
+ */
 export function toAgentConfig(row: AiConfigRow): AgentConfig {
+  const entry = catalogueById(row.provider);
   return {
-    provider: row.provider, model: row.model,
+    provider: row.provider, model: row.model ?? entry?.defaultModel ?? null,
     apiKey: row.api_key_encrypted ? decryptSecret(row.api_key_encrypted) : null,
-    baseUrl: row.base_url, systemPrompt: row.system_prompt, knowledge: row.knowledge,
+    baseUrl: row.base_url ?? entry?.baseUrl ?? null, systemPrompt: row.system_prompt, knowledge: row.knowledge,
     temperature: Number(row.temperature), handoffThreshold: row.handoff_threshold,
   };
 }
 
-export function resolvedToAgentConfig(legacy: AiConfigRow | null, cap: ResolvedCapability): AgentConfig {
+/** Safe twin of toAgentConfig for dry-runs: broken key degrades to no-key (fallback decision), never throws. */
+export function safeAgentConfigFromRow(row: AiConfigRow): AgentConfig {
+  const entry = catalogueById(row.provider);
+  const dec = tryDecryptSecret(row.api_key_encrypted);
   return {
-    provider: cap.provider === "openai_compatible" ? "openai" : cap.provider,
-    model: cap.model,
+    provider: row.provider, model: row.model ?? entry?.defaultModel ?? null,
+    apiKey: dec.value,
+    baseUrl: row.base_url ?? entry?.baseUrl ?? null, systemPrompt: row.system_prompt, knowledge: row.knowledge,
+    temperature: Number(row.temperature), handoffThreshold: row.handoff_threshold,
+  };
+}
+
+function fallbackAgentConfig(): AgentConfig {
+  return { provider: "fallback", model: null, apiKey: null, baseUrl: null, systemPrompt: null, knowledge: null, temperature: 0.3, handoffThreshold: 40 };
+}
+
+export function resolvedToAgentConfig(legacy: AiConfigRow | null, cap: ResolvedCapability): AgentConfig {
+  const entry = catalogueById(cap.provider);
+  return {
+    provider: cap.provider,
+    model: cap.model ?? entry?.defaultModel ?? null,
     apiKey: cap.apiKey,
-    baseUrl: cap.baseUrl,
+    baseUrl: cap.baseUrl ?? entry?.baseUrl ?? null,
     systemPrompt: legacy?.system_prompt ?? null,
     knowledge: legacy?.knowledge ?? null,
     temperature: legacy ? Number(legacy.temperature) : 0.3,
@@ -214,7 +345,7 @@ export function resolvedToAgentConfig(legacy: AiConfigRow | null, cap: ResolvedC
 export async function getAiConfig(organizationId: string, userId: string | null): Promise<PublicAiConfig> {
   return withTenantTransaction(organizationId, userId, async (client) => {
     const legacy = await getAiConfigRow(organizationId, client);
-    const caps = await getResolvedCapabilities(organizationId, client);
+    const caps = await getResolvedCapabilitiesSafe(organizationId, client);
     return toPublicAiConfig(legacy, caps);
   });
 }
@@ -244,7 +375,7 @@ async function upsertCapability(client: pg.PoolClient, organizationId: string, c
   const providerRaw = input?.provider ?? row?.provider ?? (capability === "video" ? "runway" : capability === "image" ? "openai_compatible" : "fallback");
   const provider = typeof providerRaw === "string" && providerRaw.trim() ? providerRaw.trim() : (capability === "video" ? "runway" : capability === "image" ? "openai_compatible" : "fallback");
   const model = input?.model !== undefined ? (input.model || null) : (row?.model ?? null);
-  const baseUrl = input?.baseUrl !== undefined ? (input.baseUrl || null) : (row?.base_url ?? null);
+  const baseUrl = resolveTenantBaseUrl(provider, input?.baseUrl, { existingProviderId: row?.provider ?? null, existingBaseUrl: row?.base_url ?? null });
   const enabled = input?.enabled ?? row?.enabled ?? true;
 
   await client.query(
@@ -257,16 +388,49 @@ async function upsertCapability(client: pg.PoolClient, organizationId: string, c
   );
 }
 
-export async function updateAiConfig(organizationId: string, userId: string, input: UpdateAiConfigInput): Promise<PublicAiConfig> {
+export async function updateAiConfig(organizationId: string, userId: string, input: UpdateAiConfigInput, audit?: AiAuditContext): Promise<PublicAiConfig> {
   return withTenantTransaction(organizationId, userId, async (client) => {
     const existing = await getAiConfigRow(organizationId, client);
     if (input.autoReply === true && !existing?.auto_reply) throw badRequest('Use Enable auto-reply after a live provider check. Saving settings cannot activate automatic sending.');
-    const providerChanged = input.provider !== undefined || input.model !== undefined || input.baseUrl !== undefined || input.apiKey !== undefined ||
-      input.clearApiKey === true || input.enabled === false || input.capabilities?.chat !== undefined;
 
-    // Upsert per-capability configs if provided
+    // Backward-compat bridge: a capabilities.chat payload is chat config (the
+    // legacy row is the single chat truth), never a separate override row.
+    const chatCap = input.capabilities?.chat;
+    const eff = {
+      provider: input.provider ?? chatCap?.provider,
+      model: input.model !== undefined ? input.model : chatCap?.model,
+      apiKey: input.apiKey ?? chatCap?.apiKey,
+      clearApiKey: input.clearApiKey ?? chatCap?.clearApiKey,
+      baseUrl: input.baseUrl !== undefined ? input.baseUrl : chatCap?.baseUrl,
+      enabled: input.enabled ?? chatCap?.enabled,
+    };
+    const hasLegacyFields =
+      eff.provider !== undefined || eff.model !== undefined || eff.apiKey !== undefined || eff.clearApiKey !== undefined ||
+      eff.baseUrl !== undefined || eff.enabled !== undefined || input.autoReply !== undefined ||
+      input.systemPrompt !== undefined || input.knowledge !== undefined || input.temperature !== undefined ||
+      input.handoffThreshold !== undefined || input.followupEnabled !== undefined || input.followupDelayMinutes !== undefined ||
+      input.followupMaxAttempts !== undefined || input.followupTemplateName !== undefined || input.followupTemplateLanguage !== undefined ||
+      input.followupText !== undefined || input.slaReplyDueMinutes !== undefined || input.slaReplyOverdueMinutes !== undefined ||
+      input.slaHandoffOverdueMinutes !== undefined;
+
+    // Defense-in-depth (routes already require ai:manage): only the workspace
+    // owner may set/clear provider keys. System callers without a membership
+    // row keep working; real members below owner are refused before any write.
+    const wantsKeyChange =
+      !!(eff.clearApiKey || (eff.apiKey && eff.apiKey.trim())) ||
+      Object.values(input.capabilities ?? {}).some((c) => !!((c as any)?.apiKey?.trim() || (c as any)?.clearApiKey));
+    if (wantsKeyChange && userId) {
+      const { rows: memberRows } = await client.query(`SELECT role FROM memberships WHERE organization_id=$1 AND user_id=$2`, [organizationId, userId]);
+      const role = memberRows[0]?.role as string | undefined;
+      if (role && role !== "owner") {
+        throw forbidden("Only the workspace owner can change AI provider keys. Ask the owner to update the key in Settings.");
+      }
+    }
+
+    // Upsert per-capability override configs (content_text/image/video only)
     if (input.capabilities) {
       for (const [cap, cfg] of Object.entries(input.capabilities)) {
+        if (cap === "chat") continue;
         try {
           await upsertCapability(client, organizationId, cap as CapabilityName, cfg);
         } catch (err: any) {
@@ -279,19 +443,32 @@ export async function updateAiConfig(organizationId: string, userId: string, inp
     }
 
     let apiKeyEncrypted = existing?.api_key_encrypted ?? null;
-    if (input.clearApiKey) apiKeyEncrypted = null;
-    else if (input.apiKey && input.apiKey.trim().length > 0) apiKeyEncrypted = encryptSecret(input.apiKey.trim());
+    let keyChanged = false;
+    if (eff.clearApiKey) { apiKeyEncrypted = null; keyChanged = !!existing?.api_key_encrypted; }
+    else if (eff.apiKey && eff.apiKey.trim().length > 0) { apiKeyEncrypted = encryptSecret(eff.apiKey.trim()); keyChanged = true; }
 
-    const provider = input.provider ?? existing?.provider ?? "fallback";
-    const model = input.model !== undefined ? input.model : existing?.model ?? null;
-    const baseUrl = input.baseUrl !== undefined ? (input.baseUrl || null) : existing?.base_url ?? null;
-    // Only enforce legacy LLM allowlist validation when explicitly configuring legacy chat provider
-    if (input.provider !== undefined || input.baseUrl !== undefined) {
-      if (provider === "fallback") {
-        // allow null base
-      } else if (provider === "openai" || provider === "anthropic" || provider === "gemini" || provider === "ollama") {
-        try { approvedLlmBaseUrl(provider as "openai" | "anthropic" | "gemini" | "ollama", baseUrl); } catch (e) { /* allow custom endpoints in capability mode; legacy strictness best-effort */ if (input.provider !== undefined) throw e; }
-      }
+    const provider = eff.provider ?? existing?.provider ?? "fallback";
+    const model = eff.model !== undefined ? eff.model : existing?.model ?? null;
+    const baseUrl = (eff.provider !== undefined || eff.baseUrl !== undefined)
+      ? resolveTenantBaseUrl(provider, eff.baseUrl, { existingProviderId: existing?.provider ?? null, existingBaseUrl: existing?.base_url ?? null })
+      : existing?.base_url ?? null;
+    const enabledNow = eff.enabled ?? existing?.enabled ?? true;
+    // Value-based change detection: re-saving identical settings must not
+    // reset auto-reply; only an actual provider/model/route/key/enabled change does.
+    const providerChanged = existing ? (
+      provider !== existing.provider ||
+      model !== existing.model ||
+      baseUrl !== existing.base_url ||
+      keyChanged ||
+      (enabledNow === false && existing.enabled === true)
+    ) : false;
+
+    // Routing-only save (no legacy fields): never touch the legacy row, its
+    // updated_at, or auto_reply.
+    if (!hasLegacyFields) {
+      const capsOnly = await getResolvedCapabilitiesSafe(organizationId, client);
+      await recordAudit({ organizationId, actorUserId: userId, action: "ai.config_updated", resourceType: "ai_config", resourceId: organizationId, metadata: { provider: existing?.provider ?? null, model: existing?.model ?? null, enabled: existing?.enabled ?? true, keyChanged: false, keyCleared: false, autoReplyBefore: existing?.auto_reply ?? false, autoReplyAfter: existing?.auto_reply ?? false, cancelledQueuedJobs: 0, capabilities: input.capabilities ? Object.keys(input.capabilities) : [] }, ipAddress: audit?.ipAddress ?? null, userAgent: audit?.userAgent ?? null }, client);
+      return toPublicAiConfig(existing, capsOnly);
     }
     const systemPrompt = input.systemPrompt !== undefined ? input.systemPrompt : existing?.system_prompt ?? null;
     const knowledge = input.knowledge !== undefined ? input.knowledge : existing?.knowledge ?? null;
@@ -332,15 +509,69 @@ export async function updateAiConfig(organizationId: string, userId: string, inp
                  followup_enabled, followup_delay_minutes, followup_max_attempts,
                  followup_template_name, followup_template_language, followup_text,
                  sla_reply_due_minutes, sla_reply_overdue_minutes, sla_handoff_overdue_minutes`,
-       [organizationId, input.enabled ?? existing?.enabled ?? true, providerChanged ? false : (input.autoReply ?? existing?.auto_reply ?? false), provider, model, apiKeyEncrypted, baseUrl, systemPrompt, knowledge, temperature, handoffThreshold, followupEnabled, followupDelayMinutes, followupMaxAttempts, followupTemplateName, followupTemplateLanguage, followupText, slaReplyDueMinutes, slaReplyOverdueMinutes, slaHandoffOverdueMinutes],
+       [organizationId, enabledNow, providerChanged ? false : (input.autoReply ?? existing?.auto_reply ?? false), provider, model, apiKeyEncrypted, baseUrl, systemPrompt, knowledge, temperature, handoffThreshold, followupEnabled, followupDelayMinutes, followupMaxAttempts, followupTemplateName, followupTemplateLanguage, followupText, slaReplyDueMinutes, slaReplyOverdueMinutes, slaHandoffOverdueMinutes],
     );
-    if(existing?.auto_reply && !rows[0].auto_reply) await cancelQueuedAiReplies(client,organizationId);
+    let cancelledQueuedJobs = 0;
+    if(existing?.auto_reply && !rows[0].auto_reply) cancelledQueuedJobs = await cancelQueuedAiReplies(client,organizationId);
+    const autoReplyReset = !!(existing?.auto_reply && !rows[0].auto_reply && providerChanged);
 
-    await recordAudit({ organizationId, actorUserId: userId, action: "ai.config_updated", resourceType: "ai_config", resourceId: organizationId, metadata: { provider, enabled: input.enabled ?? existing?.enabled ?? true, capabilities: input.capabilities ? Object.keys(input.capabilities) : [] } }, client);
+    await recordAudit({ organizationId, actorUserId: userId, action: "ai.config_updated", resourceType: "ai_config", resourceId: organizationId, metadata: { provider, model, enabled: enabledNow, keyChanged, keyCleared: !!eff.clearApiKey, autoReplyBefore: existing?.auto_reply ?? false, autoReplyAfter: rows[0].auto_reply, cancelledQueuedJobs, capabilities: input.capabilities ? Object.keys(input.capabilities) : [] }, ipAddress: audit?.ipAddress ?? null, userAgent: audit?.userAgent ?? null }, client);
 
-    const caps = await getResolvedCapabilities(organizationId, client);
-    return toPublicAiConfig(rows[0] as AiConfigRow, caps);
+    const caps = await getResolvedCapabilitiesSafe(organizationId, client);
+    const pub = toPublicAiConfig(rows[0] as AiConfigRow, caps);
+    pub.autoReplyReset = autoReplyReset;
+    return pub;
   });
+}
+
+export interface AiUsageInput {
+  organizationId: string;
+  userId?: string | null | undefined;
+  capability: string;
+  provider: string;
+  model?: string | null | undefined;
+  usage?: { promptTokens?: number | undefined; completionTokens?: number | undefined; totalTokens?: number | undefined } | undefined;
+  latencyMs?: number | null;
+  source: string;
+  /** Record a row even when the provider reported no token usage (media calls). */
+  forceRecord?: boolean;
+}
+
+/** Record provider-reported token usage. No-op when the provider reported none. */
+export async function recordAiUsage(client: pg.PoolClient, input: AiUsageInput): Promise<void> {
+  if (!input.usage && !input.forceRecord) return;
+  await client.query(
+    `INSERT INTO ai_usage_events (organization_id, user_id, capability, provider, model, prompt_tokens, completion_tokens, total_tokens, latency_ms, source)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    [input.organizationId, input.userId ?? null, input.capability, input.provider, input.model ?? null,
+     input.usage?.promptTokens ?? null, input.usage?.completionTokens ?? null, input.usage?.totalTokens ?? null,
+     input.latencyMs ?? null, input.source],
+  );
+}
+
+/** True when the workspace has exhausted its operator-set monthly token budget (0 = unlimited). */
+export async function aiBudgetExceeded(client: pg.PoolClient, organizationId: string): Promise<boolean> {
+  const budget = env.AI_BUDGET_TOKENS_PER_ORG_PER_MONTH;
+  if (!budget || budget <= 0) return false;
+  const { rows } = await client.query(
+    `SELECT COALESCE(SUM(total_tokens),0)::bigint AS used FROM ai_usage_events
+     WHERE organization_id = $1 AND created_at >= date_trunc('month', now())`,
+    [organizationId],
+  );
+  return Number(rows[0]?.used ?? 0) >= budget;
+}
+
+/** True when the workspace hit its per-hour inbound AI call cap (abuse isolation between tenants). */
+export async function aiInboundRateExceeded(client: pg.PoolClient, organizationId: string): Promise<boolean> {
+  const max = env.AI_INBOUND_MAX_CALLS_PER_HOUR_PER_ORG;
+  if (!max || max <= 0) return false;
+  const { rows } = await client.query(
+    `SELECT count(*)::int AS n FROM ai_usage_events
+     WHERE organization_id = $1 AND source IN ('whatsapp_inbound','meta_inbound')
+       AND created_at >= now() - interval '1 hour'`,
+    [organizationId],
+  );
+  return Number(rows[0]?.n ?? 0) >= max;
 }
 
 async function cancelQueuedAiReplies(client:pg.PoolClient,organizationId:string):Promise<number> {
@@ -351,22 +582,24 @@ async function cancelQueuedAiReplies(client:pg.PoolClient,organizationId:string)
 }
 
 /** Explicit workspace activation. A live provider probe must succeed; a fallback draft never qualifies. */
-export async function setAiAutoReply(organizationId: string, userId: string, enabled: boolean) {
+export async function setAiAutoReply(organizationId: string, userId: string, enabled: boolean, audit?: AiAuditContext) {
   if (!enabled) return withTenantTransaction(organizationId,userId,async client => {
     await client.query(`INSERT INTO ai_configs(organization_id,enabled,auto_reply,provider) VALUES($1,true,false,'fallback')
       ON CONFLICT(organization_id) DO UPDATE SET auto_reply=false,updated_at=now()`,[organizationId]);
     // Cancel unsent AI jobs only. Sending/unknown outcomes must be reconciled, never called cancelled.
     const cancelled=await cancelQueuedAiReplies(client,organizationId);
-    await recordAudit({organizationId,actorUserId:userId,action:'ai.auto_reply_disabled',resourceType:'ai_config',resourceId:organizationId,metadata:{cancelledQueuedJobs:cancelled}},client);
+    await recordAudit({organizationId,actorUserId:userId,action:'ai.auto_reply_disabled',resourceType:'ai_config',resourceId:organizationId,metadata:{cancelledQueuedJobs:cancelled},ipAddress:audit?.ipAddress ?? null,userAgent:audit?.userAgent ?? null},client);
     return {enabled:false,providerVerified:false,cancelledQueuedJobs:cancelled,message:'Automatic replies disabled. In-flight sends may still need provider reconciliation.'};
   });
   const snapshot=await withTenantTransaction(organizationId,userId,async client => {
     const row=await getAiConfigRow(organizationId,client);
     if(!row?.enabled || !row.api_key_encrypted && row.provider !== 'ollama' || row.provider === 'fallback')
       throw badRequest('Configure and save an enabled, working AI chat provider before enabling auto-reply. Rule-based drafts cannot auto-send.');
+    if(row.provider !== 'ollama' && row.api_key_encrypted && tryDecryptSecret(row.api_key_encrypted).keyError)
+      throw badRequest('The saved API key cannot be read (it was encrypted with a previous server key). Re-enter the provider API key in AI settings, save, then enable auto-reply again. Automatic replies remain off.');
     return {provider:row.provider,model:row.model,apiKeyEncrypted:row.api_key_encrypted,baseUrl:row.base_url,updatedAt:(await client.query('SELECT updated_at FROM ai_configs WHERE organization_id=$1',[organizationId])).rows[0].updated_at};
   });
-  const decision=await testAi(organizationId,userId,'Hello, I would like to know more about your business.');
+  const decision=await testAi(organizationId,userId,'Hello, I would like to know more about your business.', undefined, audit);
   if(decision.source !== 'llm' || !decision.reply?.trim()) {
     const rejectedKey = snapshot.provider === 'openai' && decision.handoffReason?.includes('HTTP 401');
     throw badRequest(rejectedKey
@@ -380,25 +613,39 @@ export async function setAiAutoReply(organizationId: string, userId: string, ena
       row.base_url!==snapshot.baseUrl || current.updated_at.getTime()!==snapshot.updatedAt.getTime())
       throw badRequest('AI settings changed during the provider test. Run activation again.');
     await client.query('UPDATE ai_configs SET auto_reply=true,updated_at=now() WHERE organization_id=$1',[organizationId]);
-    await recordAudit({organizationId,actorUserId:userId,action:'ai.auto_reply_enabled',resourceType:'ai_config',resourceId:organizationId,metadata:{provider:row.provider,model:row.model,providerVerified:true}},client);
-    return {enabled:true,providerVerified:true,provider:row.provider,message:'Provider responded; automatic replies enabled for this workspace. Existing consent, handoff and WhatsApp window checks remain in force.'};
+    await recordAudit({organizationId,actorUserId:userId,action:'ai.auto_reply_enabled',resourceType:'ai_config',resourceId:organizationId,metadata:{provider:row.provider,model:row.model,providerVerified:true},ipAddress:audit?.ipAddress ?? null,userAgent:audit?.userAgent ?? null},client);
+    const controls = await getWhatsappControls(organizationId, client);
+    const warnings: string[] = [];
+    if (controls.sendMode !== 'live') warnings.push('WhatsApp sending is currently recorded-only (log mode): auto-replies will be recorded, not delivered, until live sending is enabled for this workspace.');
+    if (!controls.receiveEnabled) warnings.push('WhatsApp receiving is paused for this workspace: inbound messages will not be accepted while paused.');
+    const baseMessage = 'Provider responded; automatic replies enabled for this workspace. Existing consent, handoff and WhatsApp window checks remain in force.';
+    return {enabled:true,providerVerified:true,provider:row.provider,deliveryMode:controls.sendMode,warnings,message:warnings.length ? `${baseMessage} ${warnings.join(' ')}` : baseMessage};
   });
 }
 
 /** Dry-run: returns the decision the agent would make for a sample message. */
-export async function testAi(organizationId: string, userId: string | null, message: string, capability?: string): Promise<AgentDecision> {
-  return withTenantTransaction(organizationId, userId, async (client) => {
+export async function testAi(organizationId: string, userId: string | null, message: string, capability?: string, audit?: AiAuditContext): Promise<AgentDecision> {
+  // Snapshot config/contexts in a short transaction, call the provider with
+  // NO transaction held, then record usage+audit in a second short tx.
+  const snapshot = await withTenantTransaction(organizationId, userId, async (client) => {
+    // Tests spend real provider tokens too — enforce the same monthly budget
+    // as inbound traffic (check-then-act races remain a documented limitation).
+    if (await aiBudgetExceeded(client, organizationId)) {
+      throw badRequest("Monthly AI token budget exceeded for this workspace. Provider tests are paused until the budget resets or the operator raises it.");
+    }
     const configRow = await getAiConfigRow(organizationId, client);
-    const caps = await getResolvedCapabilities(organizationId, client);
-    const chatCap = caps.find((c) => c.capability === "chat");
-    const contentCap = caps.find((c) => c.capability === "content_text");
-    const useCap = capability === "content_text" ? (contentCap || chatCap) : chatCap;
-    const fallbackCap: ResolvedCapability = { capability: "chat", provider: "fallback", model: null, apiKey: null, baseUrl: null, enabled: true, source: "default" };
-    // The default test must exercise the same legacy chat provider used by
-    // inbound WhatsApp, not a separately resolved capability or fallback.
-    const config = !capability && configRow
-      ? toAgentConfig(configRow)
-      : resolvedToAgentConfig(configRow, useCap || fallbackCap);
+    // The default/chat test must exercise the same legacy chat provider used
+    // by inbound WhatsApp. Capability overrides are resolved only when asked.
+    let config: AgentConfig;
+    if (!capability || capability === "chat") {
+      config = configRow ? safeAgentConfigFromRow(configRow) : fallbackAgentConfig();
+    } else if (capability === "content_text") {
+      const caps = await getResolvedCapabilities(organizationId, client);
+      const contentCap = caps.find((c) => c.capability === "content_text")!;
+      config = resolvedToAgentConfig(configRow, contentCap);
+    } else {
+      throw badRequest(`The ${capability} provider cannot be tested with the chat dry-run.`);
+    }
 
     let organizationName = "this business";
     try {
@@ -408,18 +655,98 @@ export async function testAi(organizationId: string, userId: string | null, mess
       // ignore and use fallback name
     }
 
-    const inventoryContext = await getInventoryPromptContext(client).catch(() => null);
-    const learnedContext = await getActiveLearnedKnowledgeContext(client).catch(() => null);
+    const inventoryContext = await getInventoryPromptContext(client, organizationId).catch(() => null);
+    const learnedContext = await getActiveLearnedKnowledgeContext(client, organizationId).catch(() => null);
     const combinedContext = [inventoryContext, learnedContext].filter(Boolean).join("\n\n") || null;
-    return decideReply({
-      organizationName,
-      contactName: null,
-      campaignGoal: null,
-      config: config.provider ? config : { provider: "fallback", model: null, apiKey: null, baseUrl: null, systemPrompt: null, knowledge: null, temperature: 0.3, handoffThreshold: 40 },
-      history: [],
-      latestMessage: message,
-      inventoryContext: combinedContext,
+    return { config, organizationName, combinedContext };
+  });
+
+  // Atomic reservation before the provider call (same budget as inbound).
+  const reservation = await reserveAiBudget(organizationId, userId, {
+    capability: capability ?? "chat", provider: snapshot.config.provider, model: snapshot.config.model, estimatedTokens: 4096,
+  });
+  if (!reservation.ok) {
+    throw badRequest("Monthly AI token budget exceeded for this workspace. Provider tests are paused until the budget resets or the operator raises it.");
+  }
+  const startedAt = Date.now();
+  const decision = await decideReply({
+    organizationName: snapshot.organizationName,
+    contactName: null,
+    campaignGoal: null,
+    config: snapshot.config.provider ? snapshot.config : { provider: "fallback", model: null, apiKey: null, baseUrl: null, systemPrompt: null, knowledge: null, temperature: 0.3, handoffThreshold: 40 },
+    history: [],
+    latestMessage: message,
+    inventoryContext: snapshot.combinedContext,
+  });
+  const latencyMs = Date.now() - startedAt;
+
+  await withTenantTransaction(organizationId, userId, async (client) => {
+    await settleAiReservation(client, reservation.reservationId, {
+      organizationId, userId, capability: capability ?? "chat",
+      provider: snapshot.config.provider, model: snapshot.config.model,
+      usage: decision.usage, latencyMs, source: "test", forceRecord: true,
     });
+    await recordAudit({ organizationId, actorUserId: userId, action: "ai.test_run", resourceType: "ai_config", resourceId: organizationId, metadata: { capability: capability ?? "chat", provider: snapshot.config.provider, source: decision.source ?? "fallback", handoff: decision.handoff === true, ok: decision.source === "llm" }, ipAddress: audit?.ipAddress ?? null, userAgent: audit?.userAgent ?? null }, client);
+  });
+  return decision;
+}
+
+/** Audits a local-availability probe (operator-machine fingerprint surface). */
+export async function recordLocalAvailabilityCheck(organizationId: string, userId: string | null, available: boolean, audit?: AiAuditContext): Promise<void> {
+  await withTenantTransaction(organizationId, userId, async (client) => {
+    await recordAudit({ organizationId, actorUserId: userId, action: "ai.local_availability_checked", resourceType: "ai_config", resourceId: organizationId, metadata: { available }, ipAddress: audit?.ipAddress ?? null, userAgent: audit?.userAgent ?? null }, client);
+  });
+}
+
+export interface AiUsageSummary {
+  calls: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  budgetTokensPerMonth: number;
+  remainingTokens: number | null;
+  budgetExceeded: boolean;
+  /** Tokens held by in-flight reservations (counted against the budget). */
+  reservedTokensActive: number;
+  byCapability: Array<{ capability: string; provider: string; calls: number; totalTokens: number }>;
+}
+
+/** This month's AI usage for the workspace (tenant-visible quota state). */
+export async function getAiUsageSummary(organizationId: string, userId: string | null): Promise<AiUsageSummary> {
+  return withTenantTransaction(organizationId, userId, async (client) => {
+    const totals = await client.query(
+      `SELECT count(*)::int AS calls,
+              COALESCE(SUM(prompt_tokens),0)::bigint AS prompt_tokens,
+              COALESCE(SUM(completion_tokens),0)::bigint AS completion_tokens,
+              COALESCE(SUM(total_tokens),0)::bigint AS total_tokens
+       FROM ai_usage_events WHERE organization_id = $1 AND created_at >= date_trunc('month', now())`,
+      [organizationId],
+    );
+    const byCap = await client.query(
+      `SELECT capability, provider, count(*)::int AS calls, COALESCE(SUM(total_tokens),0)::bigint AS total_tokens
+       FROM ai_usage_events WHERE organization_id = $1 AND created_at >= date_trunc('month', now())
+       GROUP BY capability, provider ORDER BY total_tokens DESC`,
+      [organizationId],
+    );
+    const budget = env.AI_BUDGET_TOKENS_PER_ORG_PER_MONTH;
+    const used = Number(totals.rows[0]?.total_tokens ?? 0);
+    const reservedRows = await client.query(
+      `SELECT COALESCE(SUM(reserved_tokens),0)::bigint AS reserved FROM ai_budget_reservations
+       WHERE organization_id = $1 AND status='reserved' AND expires_at > now()`,
+      [organizationId],
+    );
+    const reserved = Number(reservedRows.rows[0]?.reserved ?? 0);
+    return {
+      calls: Number(totals.rows[0]?.calls ?? 0),
+      promptTokens: Number(totals.rows[0]?.prompt_tokens ?? 0),
+      completionTokens: Number(totals.rows[0]?.completion_tokens ?? 0),
+      totalTokens: used,
+      budgetTokensPerMonth: budget,
+      remainingTokens: budget > 0 ? Math.max(0, budget - used - reserved) : null,
+      budgetExceeded: budget > 0 && used + reserved >= budget,
+      reservedTokensActive: reserved,
+      byCapability: byCap.rows.map((r) => ({ capability: r.capability as string, provider: r.provider as string, calls: Number(r.calls), totalTokens: Number(r.total_tokens) })),
+    };
   });
 }
 

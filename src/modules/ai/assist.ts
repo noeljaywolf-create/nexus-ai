@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { getLlmAdapter } from "./llm/registry.js";
 import type { AgentConfig } from "./agent.js";
+import type { LlmUsage } from "./llm/types.js";
 
 export interface AssistInput {
   organizationName: string;
@@ -24,8 +25,11 @@ export interface AgentAssist {
   keyFacts?: string[] | undefined;
   reasoning?: string | null;
   provider: string;
+  /** Provider that was requested when `fallback` is true (attribution honesty). */
+  requestedProvider?: string;
   fallback: boolean;
   snapshotId?: string | undefined;
+  usage?: LlmUsage | undefined;
 }
 
 const assistSchema = z.object({
@@ -180,6 +184,7 @@ export async function generateAssist(input: AssistInput): Promise<AgentAssist> {
       baseUrl: input.config.baseUrl,
       temperature: Math.min(0.5, input.config.temperature ?? 0.3),
       maxTokens: 1100,
+      provider: input.config.provider,
     });
     const parsed = assistSchema.parse(parseJsonObject(result.text));
     return {
@@ -194,10 +199,14 @@ export async function generateAssist(input: AssistInput): Promise<AgentAssist> {
       reasoning: parsed.reasoning ?? null,
       provider: input.config.provider,
       fallback: false,
+      usage: result.usage,
     };
   } catch (error) {
     console.warn(`[ai] assist provider "${input.config.provider}" failed, using fallback: ${(error as Error).message}`);
     const fb = ruleBasedAssist(input);
-    return { ...fb, provider: input.config.provider };
+    // Keep provider="fallback": rule-based output must never be attributed to
+    // the paid provider in usage/audit/UI. The intended provider is recorded
+    // separately as requestedProvider.
+    return { ...fb, requestedProvider: input.config.provider };
   }
 }

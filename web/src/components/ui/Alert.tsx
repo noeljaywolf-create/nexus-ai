@@ -6,14 +6,14 @@ const variantStyles: Record<AlertVariant, string> = {
   error: "border-red-200 bg-red-50 text-red-800",
   success: "border-emerald-200 bg-emerald-50 text-emerald-800",
   warning: "border-amber-200 bg-amber-50 text-amber-800",
-  info: "border-sky-200 bg-sky-50 text-sky-800",
+  info: "border-teal-200 bg-teal-50 text-teal-800",
 };
 
 const dismissStyles: Record<AlertVariant, string> = {
   error: "text-red-600 hover:bg-red-100 focus-visible:outline-red-600",
   success: "text-emerald-600 hover:bg-emerald-100 focus-visible:outline-emerald-600",
   warning: "text-amber-600 hover:bg-amber-100 focus-visible:outline-amber-600",
-  info: "text-sky-600 hover:bg-sky-100 focus-visible:outline-sky-600",
+  info: "text-teal-600 hover:bg-teal-100 focus-visible:outline-teal-600",
 };
 
 export interface AlertProps extends Omit<HTMLAttributes<HTMLDivElement>, "title"> {

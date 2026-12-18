@@ -9,6 +9,17 @@ import { verifyWhatsAppAccount } from "./whatsapp.verification.js";
 import { getWhatsappSetup } from "./whatsapp.setup.js";
 import { getWhatsappControls } from './whatsapp.controls.js';
 
+/** A rotated/legacy/corrupt stored credential is a recoverable state, not an internal fault. */
+function tryDecrypt(value: string | null | undefined): string | null {
+  if (!value) return null;
+  try { return decryptSecret(value); } catch { return null; }
+}
+function requireDecrypt(value: string | null | undefined, message: string): string {
+  const decrypted = tryDecrypt(value);
+  if (decrypted === null) throw conflict(message);
+  return decrypted;
+}
+
 export interface WhatsappAccountRow {
   id: string;
   organization_id: string;
@@ -137,16 +148,17 @@ export async function verifyAccount(organizationId: string, userId: string, acco
     if (!rows[0]) throw notFound("WhatsApp account not found");
     return rows[0];
   });
+  if (setup.secretError) throw conflict('Stored Meta app credentials cannot be read. Reconfigure WhatsApp setup before verifying an account.');
   const verification = await verifyWhatsAppAccount({
     phoneNumberId: account.phone_number_id,
-    accessToken: decryptSecret(account.access_token_encrypted),
+    accessToken: requireDecrypt(account.access_token_encrypted, 'Stored WhatsApp credentials cannot be read. Reconnect the account before verification.'),
     ...(account.waba_id ? { wabaId: account.waba_id } : {}),
   }, { force: true, appId: setup.appId, appSecret: setup.appSecret });
   return withTenantTransaction(organizationId, userId, async (client) => {
     const config = await client.query("SELECT * FROM whatsapp_setup WHERE organization_id=$1 FOR UPDATE", [organizationId]);
     const current = config.rows[0];
     if ((current?.app_id ?? env.WHATSAPP_APP_ID ?? null) !== setup.appId ||
-        (current ? decryptSecret(current.app_secret_encrypted) : env.WHATSAPP_APP_SECRET ?? null) !== setup.appSecret) {
+        (current ? tryDecrypt(current.app_secret_encrypted) : env.WHATSAPP_APP_SECRET ?? null) !== setup.appSecret) {
       throw conflict("Meta app settings changed during verification. Please verify again.");
     }
     const { rows } = await client.query(`UPDATE whatsapp_accounts SET verified_at=$2, verified_app_id=$3,
@@ -242,7 +254,7 @@ export async function getActiveAccount(
 }
 
 export function accountAccessToken(account: WhatsappAccountRow): string {
-  return decryptSecret(account.access_token_encrypted);
+  return requireDecrypt(account.access_token_encrypted, 'Stored WhatsApp credentials cannot be read. Reconnect the account before sending.');
 }
 
 function toPublic(row: Record<string, unknown>, appId: string | null = env.WHATSAPP_APP_ID ?? null): PublicWhatsappAccount {

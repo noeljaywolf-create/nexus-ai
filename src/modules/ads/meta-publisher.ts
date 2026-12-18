@@ -60,21 +60,61 @@ export function buildMetaAdPayloads(input: {
   return { campaign, adset, creative, ad: { name: `${name} · ad`, status: "PAUSED" } };
 }
 
+/**
+ * A classified Meta publishing failure.
+ * definitive=true: Meta responded with a non-retryable client error, so NO
+ * object was created and a corrected retry is safe.
+ * definitive=false: the outcome is ambiguous (network, timeout, 5xx, rate
+ * limit) and may have succeeded — reconcile before any retry.
+ */
+export class MetaPublishError extends Error {
+  constructor(message: string, readonly definitive: boolean, readonly status?: number | undefined, readonly providerCode?: string | undefined) {
+    super(message);
+    this.name = "MetaPublishError";
+  }
+}
+
+// Meta error codes meaning "try later", not "your request is invalid".
+const TRANSIENT_META_CODES = new Set([1, 2, 4, 17, 32, 613, 80000, 80001, 80002, 80003, 80004, 80005, 80006]);
+
 /** HTTPS-only Meta endpoint; caller persists each ID before proceeding. Never retry an unknown POST. */
 export async function postMetaAdObject(path: string, body: Payload, token: string): Promise<string> {
   if (!/^(?:act_\d{1,30}\/)?(?:campaigns|adsets|adcreatives|ads)$/.test(path)) throw new Error("Invalid Meta publishing path");
   if (!path.endsWith('/adcreatives') && body.status !== 'PAUSED') throw new Error('Only PAUSED Meta objects may be created');
   const { env } = await import("../../config/env.js");
-  const url = `https://graph.facebook.com/${env.WHATSAPP_API_VERSION}/${path}`;
+  const url = `https://graph.facebook.com/${env.META_GRAPH_VERSION}/${path}`;
   let response: Response;
   try {
     response = await fetch(url, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(15000) });
-  } catch { throw new Error("Meta publishing outcome unknown; reconcile in Ads Manager before any retry"); }
-  if (!response.ok) throw new Error(`Meta rejected ad creation (HTTP ${response.status}); reconcile before retry`);
+  } catch {
+    throw new MetaPublishError("Meta publishing outcome unknown; reconcile in Ads Manager before any retry", false);
+  }
+  if (!response.ok) {
+    const raw = await response.text().catch(() => "");
+    let providerCode: string | undefined;
+    let providerMessage = "";
+    try {
+      const parsed = JSON.parse(raw) as { error?: { code?: unknown; error_subcode?: unknown; message?: unknown } };
+      if (parsed.error?.code != null) providerCode = String(parsed.error.code);
+      if (parsed.error?.error_subcode != null) providerCode = `${providerCode ?? ""}/${String(parsed.error.error_subcode)}`;
+      if (typeof parsed.error?.message === "string") providerMessage = parsed.error.message.slice(0, 200);
+    } catch { /* non-JSON body: treat as ambiguous */ }
+    const code = providerCode ? Number(providerCode.split("/")[0]) : NaN;
+    const transient = response.status === 408 || response.status === 425 || response.status === 429 || response.status >= 500
+      || TRANSIENT_META_CODES.has(code);
+    const definitive = !transient && response.status >= 400 && response.status < 500;
+    // Never echo tokens; the provider message is bounded and carries no secret.
+    throw new MetaPublishError(
+      definitive
+        ? `Meta rejected ad creation (HTTP ${response.status}${providerCode ? `, code ${providerCode}` : ""})${providerMessage ? `: ${providerMessage}` : ""}. Nothing was created; fix the issue and request again.`
+        : `Meta publishing outcome unknown (HTTP ${response.status}${providerCode ? `, code ${providerCode}` : ""}); reconcile in Ads Manager before any retry`,
+      definitive, response.status, providerCode,
+    );
+  }
   const data = await response.json().catch(() => null) as { id?: unknown } | null;
   if (typeof data?.id !== "string" || !/^\d{1,30}$/.test(data.id))
-    throw new Error("Meta publishing outcome unknown: no valid ID returned; reconcile before retry");
+    throw new MetaPublishError("Meta publishing outcome unknown: no valid ID returned; reconcile before retry", false);
   return data.id;
 }
 

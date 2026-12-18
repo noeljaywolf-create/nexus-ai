@@ -1,11 +1,11 @@
 import { pool, withTenantTransaction } from "../../db.js";
 import { recordAudit } from "../audit/audit.service.js";
-import { decideReply } from "../ai/agent.js";
-import { getAiConfigRow, toAgentConfig } from "../ai/ai.service.js";
+import { decideReply, needsHumanReview, ruleBasedDecision } from "../ai/agent.js";
+import { aiBudgetExceeded, aiInboundRateExceeded, getAiConfigRow, recordAiUsage, toAgentConfig } from "../ai/ai.service.js";
 import { getInventoryPromptContext } from "../inventory/inventory.service.js";
 import { getActiveLearnedKnowledgeContext } from "../learning/learning.service.js";
 
-const INBOUND_LLM_TIMEOUT_MS = 12_000;
+const INBOUND_LLM_TIMEOUT_MS = 60_000;
 
 async function withLlmTimeout<T>(promise: Promise<T>, ms = INBOUND_LLM_TIMEOUT_MS, label = "LLM call"): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -77,11 +77,13 @@ async function ingestNormalized(msg: NormalizedMetaMessage): Promise<void> {
     console.warn(`[meta] no active channel_account for ${msg.channel} ${msg.accountExternalId}`);
     return;
   }
-  await withTenantTransaction(organizationId, null, async (client) => {
+
+  // Phase A (short tx): ingest + snapshot everything the LLM needs.
+  const snapshot = await withTenantTransaction(organizationId, null, async (client) => {
     // Dedupe by provider message id
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`${organizationId}:${msg.messageId}`]);
     const dup = await client.query(`SELECT id FROM messages WHERE provider_message_id=$1`, [msg.messageId]);
-    if (dup.rows[0]) return;
+    if (dup.rows[0]) return null;
 
     // Upsert contact identity + contact
     let contactId: string | null = null;
@@ -126,49 +128,134 @@ async function ingestNormalized(msg: NormalizedMetaMessage): Promise<void> {
        ON CONFLICT (organization_id, provider_message_id) DO NOTHING RETURNING id`,
       [organizationId, conversationId, msg.messageId, msg.text, JSON.stringify({ channel: msg.channel, accountExternalId: msg.accountExternalId, senderExternalId: msg.senderExternalId, timestamp: msg.timestamp ?? null, ...(msg.metadata ?? {}) })],
     );
-    if (!ins.rows[0]) return;
+    if (!ins.rows[0]) return null;
 
     await recordAudit({ organizationId, actorUserId: null, action: "channel.message_received", resourceType: "conversation", resourceId: conversationId, metadata: { channel: msg.channel, providerMessageId: msg.messageId } }, client);
 
-    // AI assist/draft for Meta channels (Messenger/Instagram). No live auto-send unless a real send adapter is configured.
+    const conv = await client.query(`SELECT status, automation_paused, automation_revision FROM conversations WHERE id=$1`, [conversationId]);
+    const contact = await client.query(`SELECT name, opt_out, consent_status FROM contacts WHERE id=$1`, [contactId]);
+    const cRow = conv.rows[0]; const ct = contact.rows[0];
+    if (!cRow || !ct || ct.opt_out || ct.consent_status === 'opted_out' || cRow.automation_paused || cRow.status === 'handoff') return null;
+
+    const configRow = await getAiConfigRow(organizationId, client);
+    const effectiveEnabled = configRow ? configRow.enabled : true;
+    if (!effectiveEnabled) return null;
+    const effectiveAutoReply = configRow ? configRow.auto_reply : false; // no explicit activation => drafts only (matches WhatsApp safe default)
+
+    let config: ReturnType<typeof toAgentConfig>;
+    let configError: string | null = null;
     try {
-      const conv = await client.query(`SELECT status, automation_paused FROM conversations WHERE id=$1`, [conversationId]);
-      const contact = await client.query(`SELECT name, opt_out, consent_status FROM contacts WHERE id=$1`, [contactId]);
-      const cRow = conv.rows[0]; const ct = contact.rows[0];
-      if (cRow && ct && !ct.opt_out && ct.consent_status !== 'opted_out' && !cRow.automation_paused && cRow.status !== 'handoff') {
-        const configRow = await getAiConfigRow(organizationId, client);
-        const effectiveEnabled = configRow ? configRow.enabled : true;
-        const effectiveAutoReply = configRow ? configRow.auto_reply : true;
-        if (effectiveEnabled) {
-          const config = configRow ? toAgentConfig(configRow) : { provider: 'fallback', model: null, apiKey: null, baseUrl: null, systemPrompt: null, knowledge: null, temperature: 0.3, handoffThreshold: 40 };
-          const orgName = ((await client.query('SELECT name FROM organizations WHERE id=$1', [organizationId])).rows[0]?.name as string | undefined) ?? 'this business';
-          const historyRows = await client.query(`SELECT direction, body FROM (SELECT direction, body, created_at FROM messages WHERE conversation_id=$1 AND body IS NOT NULL AND provider_message_id IS DISTINCT FROM $2 ORDER BY created_at DESC LIMIT 20) recent ORDER BY created_at ASC`, [conversationId, msg.messageId]);
-          const history = historyRows.rows.map((r: any) => ({ role: r.direction === 'inbound' ? 'user' as const : 'assistant' as const, content: String(r.body) }));
-          const inventoryContext = await getInventoryPromptContext(client).catch(() => null);
-          const learnedContext = await getActiveLearnedKnowledgeContext(client).catch(() => null);
-          const combinedContext = [inventoryContext, learnedContext].filter(Boolean).join('\n\n') || null;
-          const decision = await withLlmTimeout(
-            decideReply({ organizationName: orgName, contactName: ct.name ?? null, campaignGoal: null, config, history, latestMessage: msg.text, inventoryContext: combinedContext }),
-            INBOUND_LLM_TIMEOUT_MS,
-            "Meta inbound AI reply",
-          );
-          const canAutoSendLive = false; // Messenger/IG live send adapter not enabled in this build.
-          const status = effectiveAutoReply && !decision.handoff && canAutoSendLive ? 'queued' : 'draft';
-          await client.query(
-            `INSERT INTO messages (organization_id, conversation_id, direction, sender, provider_message_id, type, body, status, ai_generated, metadata)
-             VALUES ($1,$2,'outbound','ai',NULL,'text',$3,$4,true,$5::jsonb)`,
-            [organizationId, conversationId, decision.reply, status, JSON.stringify({ intent: decision.intent, score: decision.score, qualified: decision.qualified, handoff: decision.handoff, handoffReason: decision.handoffReason, provider: config.provider, autoReply: effectiveAutoReply, channel: msg.channel, autoSendLive: false })]
-          );
-          if (decision.handoff) {
-            await client.query(`UPDATE conversations SET status='handoff', automation_paused=true, automation_revision=automation_revision+1, last_message_at=now(), updated_at=now() WHERE id=$1`, [conversationId]);
-          } else if (status === 'draft') {
-            await client.query(`UPDATE conversations SET status=CASE WHEN status='handoff' THEN 'handoff' ELSE 'pending' END, last_message_at=now(), updated_at=now() WHERE id=$1`, [conversationId]);
-          }
-          await recordAudit({ organizationId, actorUserId: null, action: decision.handoff ? 'ai.handoff' : 'ai.reply_drafted', resourceType: 'conversation', resourceId: conversationId, metadata: { channel: msg.channel, intent: decision.intent, handoff: decision.handoff, provider: config.provider, autoSendLive: false } }, client);
-        }
-      }
+      config = configRow ? toAgentConfig(configRow) : { provider: 'fallback', model: null, apiKey: null, baseUrl: null, systemPrompt: null, knowledge: null, temperature: 0.3, handoffThreshold: 40 };
     } catch (e: any) {
-      console.warn(`[meta] AI draft failed for ${msg.channel} ${msg.messageId}:`, e?.message);
+      configError = String(e?.message || '').slice(0, 500);
+      config = { provider: 'fallback', model: null, apiKey: null, baseUrl: null, systemPrompt: null, knowledge: null, temperature: 0.3, handoffThreshold: 40 };
     }
+
+    const orgName = ((await client.query('SELECT name FROM organizations WHERE id=$1', [organizationId])).rows[0]?.name as string | undefined) ?? 'this business';
+    // Exclude unsent drafts (mirror WhatsApp loadHistory): only inbound
+    // and actually sent/delivered/read outbound rows are spoken history,
+    // and log_-prefixed local rows are never treated as sent.
+    const historyRows = await client.query(`SELECT direction, body FROM (SELECT direction, body, created_at, provider_message_id FROM messages WHERE conversation_id=$1 AND body IS NOT NULL AND provider_message_id IS DISTINCT FROM $2 AND (direction='inbound' OR status IN ('sent','delivered','read')) AND (direction='inbound' OR (provider_message_id IS NOT NULL AND provider_message_id NOT LIKE 'log_%')) ORDER BY created_at DESC LIMIT 20) recent ORDER BY created_at ASC`, [conversationId, msg.messageId]);
+    const history = historyRows.rows.map((r: any) => ({ role: r.direction === 'inbound' ? 'user' as const : 'assistant' as const, content: String(r.body) }));
+    const inventoryContext = configError ? null : await getInventoryPromptContext(client, organizationId).catch(() => null);
+    const learnedContext = configError ? null : await getActiveLearnedKnowledgeContext(client, organizationId).catch(() => null);
+    const combinedContext = [inventoryContext, learnedContext].filter(Boolean).join('\n\n') || null;
+    const budgetExceeded = configError ? false : await aiBudgetExceeded(client, organizationId);
+    const rateLimited = !configError && !budgetExceeded && await aiInboundRateExceeded(client, organizationId);
+
+    return {
+      conversationId,
+      contactId,
+      contactName: (ct.name as string | null) ?? null,
+      automationRevision: cRow.automation_revision as number,
+      config,
+      effectiveAutoReply,
+      configError,
+      budgetExceeded,
+      rateLimited,
+      orgName,
+      history,
+      combinedContext,
+    };
+  });
+
+  if (!snapshot) return;
+
+  let decision: Awaited<ReturnType<typeof decideReply>> | null = null;
+  let llmError: Error | null = null;
+  let latencyMs: number | null = null;
+  if (!snapshot.configError && !snapshot.budgetExceeded && !snapshot.rateLimited) {
+    const startedAt = Date.now();
+    try {
+      decision = await withLlmTimeout(
+        decideReply({ organizationName: snapshot.orgName, contactName: snapshot.contactName, campaignGoal: null, config: snapshot.config, history: snapshot.history, latestMessage: msg.text, inventoryContext: snapshot.combinedContext }),
+        INBOUND_LLM_TIMEOUT_MS,
+        "Meta inbound AI reply",
+      );
+    } catch (e: any) {
+      llmError = e as Error;
+      // Timeout/provider failure still leaves staff a rule-based draft
+      // instead of silence; persist marks fallback sources honestly.
+      decision = {
+        ...ruleBasedDecision({ organizationName: snapshot.orgName, contactName: snapshot.contactName, campaignGoal: null, config: snapshot.config, history: snapshot.history, latestMessage: msg.text, inventoryContext: snapshot.combinedContext }),
+        source: "fallback",
+        handoffReason: `llm_timeout_or_error: ${String(e?.message || "unknown").slice(0, 200)}`,
+      };
+    }
+    latencyMs = Date.now() - startedAt;
+  }
+
+  await withTenantTransaction(organizationId, null, async (client) => {
+    const convRes = await client.query(`SELECT status, automation_paused, automation_revision FROM conversations WHERE id=$1 FOR UPDATE`, [snapshot.conversationId]);
+    const freshConv = convRes.rows[0];
+    const contactRes = await client.query(`SELECT opt_out, consent_status FROM contacts WHERE id=$1`, [snapshot.contactId]);
+    const freshContact = contactRes.rows[0];
+    if (!freshConv || !freshContact || freshConv.automation_paused || freshConv.status === 'handoff' ||
+        freshConv.automation_revision !== snapshot.automationRevision || freshContact.opt_out || freshContact.consent_status === 'opted_out') {
+      await recordAudit({ organizationId, actorUserId: null, action: 'ai.reply_skipped', resourceType: 'conversation', resourceId: snapshot.conversationId, metadata: { reason: 'automation_changed_during_llm', channel: msg.channel, providerMessageId: msg.messageId } }, client);
+      return;
+    }
+    if (snapshot.rateLimited) {
+      await recordAudit({ organizationId, actorUserId: null, action: 'ai.reply_skipped', resourceType: 'conversation', resourceId: snapshot.conversationId, metadata: { reason: 'org_rate_limited', channel: msg.channel, providerMessageId: msg.messageId } }, client);
+      return;
+    }
+    if (snapshot.configError || snapshot.budgetExceeded) {
+      await recordAudit({ organizationId, actorUserId: null, action: 'ai.reply_skipped', resourceType: 'conversation', resourceId: snapshot.conversationId, metadata: { reason: snapshot.configError ? 'meta_ai_config_or_llm_error' : 'ai_budget_exceeded', channel: msg.channel, providerMessageId: msg.messageId, error: snapshot.configError ?? 'monthly AI token budget exceeded' } }, client);
+      return;
+    }
+    if (!decision) {
+      console.warn(`[meta] AI draft failed for ${msg.channel} ${msg.messageId}:`, llmError?.message);
+      await recordAiUsage(client, {
+        organizationId, userId: null, capability: "chat",
+        provider: snapshot.config.provider, model: snapshot.config.model,
+        usage: undefined, latencyMs, source: "meta_inbound", forceRecord: true,
+      });
+      await recordAudit({ organizationId, actorUserId: null, action: 'ai.reply_skipped', resourceType: 'conversation', resourceId: snapshot.conversationId, metadata: { reason: 'llm_timeout_or_error', channel: msg.channel, providerMessageId: msg.messageId, error: String(llmError?.message || '').slice(0, 200) } }, client);
+      return;
+    }
+
+    // Mirror WhatsApp: fallback/repeated/partnership/transactional replies require a human and pause automation.
+    const handoff = decision.handoff || (snapshot.effectiveAutoReply && needsHumanReview(msg.text, decision, snapshot.history));
+    const handoffReason = decision.handoffReason ?? (handoff ? decision.source === 'fallback' ? 'AI provider unavailable; automatic fallback blocked' : 'Conversation needs human review' : null);
+    const canAutoSendLive = false; // Messenger/IG live send adapter not enabled in this build.
+    const status = snapshot.effectiveAutoReply && !handoff && canAutoSendLive ? 'queued' : 'draft';
+    // Honest attribution (decision.source): never label a rule-based fallback with the configured provider.
+    const attributedProvider = decision.source === 'llm' ? snapshot.config.provider : 'fallback';
+    await client.query(
+      `INSERT INTO messages (organization_id, conversation_id, direction, sender, provider_message_id, type, body, status, ai_generated, metadata)
+       VALUES ($1,$2,'outbound','ai',NULL,'text',$3,$4,true,$5::jsonb)`,
+      [organizationId, snapshot.conversationId, decision.reply, status, JSON.stringify({ intent: decision.intent, score: decision.score, qualified: decision.qualified, handoff, handoffReason, provider: attributedProvider, requestedProvider: snapshot.config.provider, source: decision.source ?? 'fallback', autoReply: snapshot.effectiveAutoReply, channel: msg.channel, autoSendLive: false })],
+    );
+    if (handoff) {
+      await client.query(`UPDATE conversations SET status='handoff', automation_paused=true, automation_revision=automation_revision+1, last_message_at=now(), updated_at=now() WHERE id=$1`, [snapshot.conversationId]);
+    } else if (status === 'draft') {
+      await client.query(`UPDATE conversations SET status=CASE WHEN status='handoff' THEN 'handoff' ELSE 'pending' END, last_message_at=now(), updated_at=now() WHERE id=$1`, [snapshot.conversationId]);
+    }
+    await recordAiUsage(client, {
+      organizationId, userId: null, capability: "chat",
+      provider: snapshot.config.provider, model: snapshot.config.model,
+      usage: decision.usage, latencyMs, source: "meta_inbound", forceRecord: true,
+    });
+    await recordAudit({ organizationId, actorUserId: null, action: handoff ? 'ai.handoff' : 'ai.reply_drafted', resourceType: 'conversation', resourceId: snapshot.conversationId, metadata: { channel: msg.channel, intent: decision.intent, handoff, handoffReason, provider: attributedProvider, requestedProvider: snapshot.config.provider, source: decision.source ?? 'fallback', autoSendLive: false } }, client);
   });
 }

@@ -8,6 +8,7 @@ interface GenerateContentResponse {
   candidates?: Array<{
     content?: { parts?: Array<{ text?: string }> };
   }>;
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number };
 }
 
 export const geminiAdapter: LlmAdapter = {
@@ -23,8 +24,9 @@ export const geminiAdapter: LlmAdapter = {
       throw new Error("Gemini model name is invalid");
     }
 
+    const provider = request.provider ?? "gemini";
     const data = await postLlmJson<GenerateContentResponse>(
-      "gemini",
+      provider,
       request.baseUrl,
       `/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       { "x-goog-api-key": request.apiKey },
@@ -41,6 +43,7 @@ export const geminiAdapter: LlmAdapter = {
         },
       },
       15_000,
+      request.signal,
     );
 
     const text = data.candidates
@@ -53,6 +56,9 @@ export const geminiAdapter: LlmAdapter = {
       throw new Error("Gemini returned an empty completion");
     }
 
-    return { text, provider: "gemini", model: data.modelVersion ?? model };
+    return {
+      text, provider, model: data.modelVersion ?? model,
+      usage: data.usageMetadata ? { promptTokens: data.usageMetadata.promptTokenCount, completionTokens: data.usageMetadata.candidatesTokenCount, totalTokens: data.usageMetadata.totalTokenCount } : undefined,
+    };
   },
 };

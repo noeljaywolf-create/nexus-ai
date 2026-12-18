@@ -111,8 +111,14 @@ function InboxWorkspace() {
       </header>
       <div className="ws-list-scroll" aria-busy={list.loading}>
         {list.error && <ErrorState error={list.error} retry={retry}/>}
-        {list.loading && <p className="ws-loading" role="status">Loading conversations…</p>}
-        {list.data?.conversations.length === 0 && <Empty title="No matching conversations" description="Change your filters or choose another view."/>}
+        {list.loading && <div className="space-y-2 p-3" aria-busy="true">
+          {Array.from({ length: 5 }).map((_, i) => <div key={i} className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3" aria-hidden="true">
+            <span className="loading-shimmer h-9 w-9 shrink-0 rounded-full" />
+            <span className="min-w-0 flex-1"><span className="loading-shimmer block h-3.5 w-2/5 rounded-full" /><span className="loading-shimmer mt-2 block h-3 w-4/5 rounded-full" /></span>
+          </div>)}
+          <span className="sr-only" role="status">Loading conversations…</span>
+        </div>}
+        {list.data?.conversations.length === 0 && <Empty icon="inbox" title="No matching conversations" description="No conversations match the current view and filters. Showing all conversations clears the view, search and filters." actionLabel="Show all conversations" onAction={() => changeView("all")}/>}
         {list.data?.conversations.map(conversation => {
           const name = contactLabel(conversation);
           const through = readThrough[conversation.id];

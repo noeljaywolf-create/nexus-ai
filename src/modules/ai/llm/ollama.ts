@@ -4,6 +4,8 @@ import { postLlmJson } from "./safe-http.js";
 interface OllamaChatResponse {
   model?: string;
   message?: { content?: string };
+  prompt_eval_count?: number;
+  eval_count?: number;
 }
 
 /**
@@ -17,21 +19,30 @@ export const ollamaAdapter: LlmAdapter = {
     const model = request.model?.trim();
     if (!model) throw new Error("Ollama model name is missing. Select an installed model in Settings.");
 
-    const data = await postLlmJson<OllamaChatResponse>("ollama", request.baseUrl, "/api/chat", {}, {
+    const provider = request.provider ?? "ollama";
+    const data = await postLlmJson<OllamaChatResponse>(provider, request.baseUrl, "/api/chat", {}, {
         model,
         stream: false,
         format: "json",
-        options: { temperature: request.temperature ?? 0.3 },
+        // Keep the model resident so repeat calls don't pay cold-load latency
+        // against the 60s request timeout (local single-tenant-host tradeoff).
+        keep_alive: "30m",
+        options: { temperature: request.temperature ?? 0.3, num_predict: request.maxTokens ?? 600 },
         messages: [
           { role: "system", content: request.system },
           ...request.messages,
         ],
-      }, 30_000);
+      }, 60_000, request.signal);
     const text = data.message?.content;
     if (!text) {
       throw new Error("Ollama returned an empty completion");
     }
 
-    return { text, provider: "ollama", model: data.model ?? model };
+    return {
+      text, provider, model: data.model ?? model,
+      usage: (data.prompt_eval_count != null || data.eval_count != null)
+        ? { promptTokens: data.prompt_eval_count, completionTokens: data.eval_count, totalTokens: (data.prompt_eval_count ?? 0) + (data.eval_count ?? 0) }
+        : undefined,
+    };
   },
 };

@@ -5,7 +5,7 @@ import { requirePermission } from "../../middleware/rbac.js";
 import { adActionSchema, createAdAccountSchema, createAdPlanSchema } from "./ads.schemas.js";
 import { createAdAccount, createAdPlan, getAdInsights, getAdsIntegrationStatus, listAdAccounts, listAdPlans, performAdAction, previewMetaAdPlan, syncAdsData } from "./ads.service.js";
 import { metaAdSpecSchema } from "./meta-publisher.js";
-import { getMetaPublishingControls, listMetaPublications, requestPausedMetaPublication, setMetaPublishingControls } from "./meta-publication.service.js";
+import { getMetaPublishingControls, listMetaPublications, reconcileMetaPublication, requestPausedMetaPublication, setMetaPublishingControls } from "./meta-publication.service.js";
 import { discoverGoogleAdAccounts, googleAdsPlatformReady, selectGoogleAdAccount } from './google-ads-discovery.service.js';
 import { forbidden } from '../../errors.js';
 import { marketingProvider, marketingSaveSchema, conversionPreviewSchema } from './marketing.schemas.js';
@@ -222,6 +222,11 @@ export async function adsRoutes(app: FastifyInstance): Promise<void> {
     authed.post("/ads/plans/:id/meta/request-paused-creation", { preHandler: [requirePermission("campaign:update")] }, async request => {
       const { id } = z.object({ id: z.uuid() }).parse(request.params);
       return requestPausedMetaPublication(request.orgId!,request.authUser!.id,id,metaAdSpecSchema.parse(request.body));
+    });
+    authed.post("/ads/plans/:id/meta/reconcile", { preHandler: [requirePermission("campaign:update")] }, async request => {
+      const { id } = z.object({ id: z.uuid() }).parse(request.params);
+      const ids = z.object({ campaignId: z.string().max(30).optional(), adsetId: z.string().max(30).optional(), creativeId: z.string().max(30).optional(), adId: z.string().max(30).optional() }).parse(request.body ?? {});
+      return reconcileMetaPublication(request.orgId!, request.authUser!.id, id, ids);
     });
     authed.post("/ads/plans/:id/actions", { preHandler: [requirePermission("campaign:update")] }, async (request) => {
       const { id } = z.object({ id: z.uuid() }).parse(request.params);

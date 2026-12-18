@@ -5,6 +5,7 @@ import { notFound } from "../../errors.js";
 import { resolveStoredMediaPath } from "./whatsapp.media.js";
 import { requireAuth, requireOrgMembership } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
+import { dbRateLimit } from "../../middleware/db-rate-limit.js";
 import * as conversationsService from "./conversations.service.js";
 import {
   assistReplySchema,
@@ -22,6 +23,7 @@ const conversationIdParamsSchema = z.object({ id: z.uuid() });
 const conversationMediaParamsSchema = z.object({ id: z.uuid(), mediaId: z.uuid() });
 
 export async function conversationRoutes(app: FastifyInstance): Promise<void> {
+  const assistLimit = dbRateLimit({ max: 30, windowMs: 60_000, key: (request: any) => (typeof request?.orgId === "string" && request.orgId ? `org:${request.orgId}` : undefined) });
   app.addHook("preHandler", requireAuth);
   app.addHook("preHandler", requireOrgMembership);
 
@@ -63,7 +65,7 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
 
   app.get(
     "/conversations/:id/assist",
-    { preHandler: [requirePermission("conversation:read")] },
+    { preHandler: [requirePermission("conversation:read"), requirePermission("ai:use"), assistLimit] },
     async (request, reply) => {
       const { id } = conversationIdParamsSchema.parse(request.params);
       const result = await conversationsService.getConversationAssist(

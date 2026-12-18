@@ -84,6 +84,15 @@ export async function requireOrgMembership(
   });
 
   if (!role) {
+    // Security telemetry: a valid user presenting another org's id is either a
+    // client bug or an attack. Audited under the claimed org (visible to that
+    // org's owners) with no other tenant data; failure must not change the 403.
+    try {
+      const { recordAudit } = await import("../modules/audit/audit.service.js");
+      await withTenantTransaction(orgId, user.id, async (client) => {
+        await recordAudit({ organizationId: orgId, actorUserId: user.id, action: "security.cross_tenant_denied", resourceType: "organization", metadata: { endpoint: request.routeOptions?.url ?? request.url.split("?")[0] ?? "" } }, client);
+      });
+    } catch { /* never block the denial on telemetry */ }
     // Do not reveal whether the org exists.
     throw forbidden("Not a member of this organization");
   }

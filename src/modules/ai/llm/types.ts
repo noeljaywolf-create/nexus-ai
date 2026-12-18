@@ -11,12 +11,24 @@ export interface LlmRequest {
   baseUrl?: string | null;
   temperature?: number;
   maxTokens?: number;
+  /** Catalogue provider id (e.g. "groq"), so allowlists/attribution use the
+   *  configured provider — not the shared adapter kind ("openai"). */
+  provider?: string;
+  /** Caller deadline: aborting cancels the underlying HTTP request. */
+  signal?: AbortSignal | undefined;
+}
+
+export interface LlmUsage {
+  promptTokens?: number | undefined;
+  completionTokens?: number | undefined;
+  totalTokens?: number | undefined;
 }
 
 export interface LlmResult {
   text: string;
   provider: string;
   model: string;
+  usage?: LlmUsage | undefined;
 }
 
 export interface LlmAdapter {

@@ -6,7 +6,7 @@ import * as accountsService from "./whatsapp.accounts.js";
 import { connectAccountSchema } from "./whatsapp.schemas.js";
 import { z } from "zod";
 import { forbidden } from "../../errors.js";
-import { getWhatsappSetup, publicWhatsappSetup, saveWhatsappSetup, whatsappSetupSchema } from "./whatsapp.setup.js";
+import { getWhatsappSetupSafe, publicWhatsappSetup, saveWhatsappSetup, whatsappSetupSchema } from "./whatsapp.setup.js";
 import { traceWhatsappAccount } from "./whatsapp.diagnostics.js";
 import { getWhatsappControls, platformLiveAvailable, saveWhatsappControls } from './whatsapp.controls.js';
 import { completeEmbeddedSignup, embeddedSignupAvailable } from "./meta-embedded-signup.service.js";
@@ -20,7 +20,11 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
   };
   app.get('/whatsapp/controls', {preHandler: [requirePermission('whatsapp:manage'), setupAdmin]}, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    return {controls: await getWhatsappControls(request.orgId!), platformLiveAvailable: await platformLiveAvailable()};
+    const controls = await getWhatsappControls(request.orgId!);
+    // Informational only: broken stored WhatsApp secrets must not fail controls reads.
+    let secretError = false;
+    try { secretError = (await getWhatsappSetupSafe(request.orgId!)).secretError; } catch { secretError = false; }
+    return {controls: {...controls, secretError}, platformLiveAvailable: await platformLiveAvailable(), secretError};
   });
   app.put('/whatsapp/controls', {preHandler: [requirePermission('whatsapp:manage'), setupAdmin]}, async (request, reply) => {
     const input = z.object({sendMode:z.enum(['log','live']), receiveEnabled:z.boolean()}).strict().parse(request.body);
@@ -123,17 +127,21 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
       const accounts = await accountsService.listAccounts(request.orgId as string, request.authUser!.id);
       const verified = accounts.filter((a: any) => a.verified);
       const active = accounts.filter((a: any) => a.status === "active");
-      const setup = await getWhatsappSetup(request.orgId!);
+      const setup = await getWhatsappSetupSafe(request.orgId!);
       const controls = await getWhatsappControls(request.orgId!);
       return reply.send({
         sendMode: controls.sendMode,
         platformLiveAvailable: await platformLiveAvailable(),
         activatedForWorkspace: controls.liveEnabledAt !== null && controls.sendMode === 'live',
         receiveEnabled: controls.receiveEnabled,
+        secretError: Boolean(setup.secretError),
         serviceWindowHours: env.WHATSAPP_SERVICE_WINDOW_HOURS,
         webhook: {
           verifyTokenConfigured: Boolean(setup.verifyToken),
+          hasVerifyToken: Boolean(setup.verifyToken),
           appSecretConfigured: Boolean(setup.appSecret),
+          hasAppSecret: Boolean(setup.appSecret),
+          secretError: Boolean(setup.secretError),
           appIdConfigured: Boolean(setup.appId),
           expectedPath: setup.source === "workspace" ? `/webhooks/whatsapp/${request.orgId!}` : "/webhooks/whatsapp",
         },

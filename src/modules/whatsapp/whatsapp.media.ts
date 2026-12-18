@@ -3,6 +3,7 @@ import { extname, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { env } from "../../config/env.js";
 import type pg from "pg";
+import { recordMediaUsage } from "../ai/ai-budget.js";
 import {
   accountAccessToken,
   type WhatsappAccountRow,
@@ -243,4 +244,17 @@ export async function recordInboundMedia(
       stored?.sha256 ?? input.media.sha256,
     ],
   );
+
+  // Meter only successfully stored media, deduplicated by provider media id
+  // (duplicate webhook deliveries carry the same id and cannot double count).
+  // A failed download records nothing: usage must reflect real consumption.
+  if (stored) {
+    await recordMediaUsage(client, {
+      organizationId: input.organizationId,
+      kind: input.media.kind,
+      bytes: stored.byteSize,
+      source: "whatsapp_inbound",
+      dedupeKey: `wa_media:${input.media.providerId}`,
+    });
+  }
 }

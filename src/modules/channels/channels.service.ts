@@ -35,7 +35,11 @@ export async function sendChannelMessage(organizationId: string, userId: string,
       if (!account) throw notFound("Channel account not found");
     }
     const result = await sendViaAdapter({ organizationId, userId, client, channelAccountId: account?.id ?? null }, { channel: input.channel, to: input.to, text: input.text, metadata: input.metadata ?? {} });
-    await recordAudit({ organizationId, actorUserId: userId, action: "channel.message_dispatch", resourceType: "channel_message", metadata: { channel: input.channel, to: input.to, status: result.status } }, client);
-    return { dispatched: true, result, account: account ? { id: account.id, channel: account.channel, externalId: account.external_id } : null };
+    // Only a real provider acceptance counts as dispatched. The current
+    // adapters are scaffold-logged (and sendViaAdapter can return
+    // blocked/requires_approval), none of which delivered anything.
+    const dispatched = result.status === "sent" || result.status === "queued";
+    await recordAudit({ organizationId, actorUserId: userId, action: "channel.message_dispatch", resourceType: "channel_message", metadata: { channel: input.channel, to: input.to, status: result.status, dispatched } }, client);
+    return { dispatched, status: result.status, result, account: account ? { id: account.id, channel: account.channel, externalId: account.external_id } : null };
   });
 }

@@ -74,7 +74,7 @@ export async function sendMetaCapiTestEvent(organizationId: string, userId: stri
   }
 
   // Explicit live send path - only when dryRun=false. Still requires consent and valid config.
-  const url = `https://graph.facebook.com/${env.WHATSAPP_API_VERSION}/${encodeURIComponent(datasetId)}/events`;
+  const url = `https://graph.facebook.com/${env.META_GRAPH_VERSION}/${encodeURIComponent(datasetId)}/events`;
   const res = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },

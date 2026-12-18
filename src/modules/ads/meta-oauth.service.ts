@@ -72,7 +72,7 @@ export function buildMetaAuthUrl(input: { orgId: string; userId: string; redirec
   const payload: Omit<OAuthState, "nonce" | "exp"> = { orgId: input.orgId, userId: input.userId, provider: "meta_ads", purpose: input.purpose ?? "connect" };
   if (input.returnTo) payload.returnTo = input.returnTo;
   const state = createOAuthState(payload);
-  const url = new URL(`https://www.facebook.com/${env.WHATSAPP_API_VERSION}/dialog/oauth`);
+  const url = new URL(`https://www.facebook.com/${env.META_GRAPH_VERSION}/dialog/oauth`);
   url.searchParams.set("client_id", appId);
   url.searchParams.set("redirect_uri", input.redirectUri);
   url.searchParams.set("response_type", "code");
@@ -82,7 +82,7 @@ export function buildMetaAuthUrl(input: { orgId: string; userId: string; redirec
 }
 
 async function graphGet(path: string, params: Record<string, string>, bearer?: string) {
-  const url = new URL(`https://graph.facebook.com/${env.WHATSAPP_API_VERSION}/${path}`);
+  const url = new URL(`https://graph.facebook.com/${env.META_GRAPH_VERSION}/${path}`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   const res = await fetch(url.toString(), { ...(bearer ? {headers:{authorization:`Bearer ${bearer}`}} : {}),redirect: "error", signal: AbortSignal.timeout(15000) });
   let body: any; try { body = await res.json(); } catch { body = {}; }

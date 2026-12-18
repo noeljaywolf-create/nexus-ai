@@ -78,6 +78,16 @@ export async function customerRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
+  // Must be registered before /customers/:id (literal path wins in Fastify, but keep it adjacent and explicit).
+  app.post(
+    "/customers/import",
+    { preHandler: [requirePermission("customer:create")] },
+    async (request, reply) => {
+      const input = z.object({ rows: z.array(z.record(z.string(), z.unknown())).max(500) }).parse(request.body);
+      return reply.code(201).send(await customersService.importCustomers(request.orgId as string, request.authUser!.id, input.rows));
+    },
+  );
+
   app.patch(
     "/customers/:id",
     { preHandler: [requirePermission("customer:update")] },

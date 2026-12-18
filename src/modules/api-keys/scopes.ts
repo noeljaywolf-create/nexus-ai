@@ -14,6 +14,11 @@ export const API_KEY_SCOPES = [
   "inventory:manage",
   "order:read",
   "order:manage",
+  // Platform intelligence (read-only, redacted) and website inspection.
+  "org:read",
+  "events:read",
+  "website:read",
+  "website:inspect",
 ] as const;
 
 export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];

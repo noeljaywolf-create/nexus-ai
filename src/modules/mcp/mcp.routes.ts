@@ -4,6 +4,7 @@ import { env } from "../../config/env.js";
 import { AppError, forbidden } from "../../errors.js";
 import { z } from "zod";
 import { requireApiKey } from "../../middleware/api-key.js";
+import { dbRateLimit } from "../../middleware/db-rate-limit.js";
 import { apiKeyHasScope } from "../api-keys/scopes.js";
 import {
   searchContacts,
@@ -28,6 +29,15 @@ import {
   listConversationsQuerySchema,
   replySchema,
 } from "../whatsapp/whatsapp.schemas.js";
+import { withTenantTransaction } from "../../db.js";
+import { recordAudit } from "../audit/audit.service.js";
+import { getSystemHealth } from "../operations/system-health.service.js";
+import { discoverSettings } from "../settings/settings-discovery.service.js";
+import { getGa4DashboardReport } from "../ads/ga4-reports.service.js";
+import { getWebsiteInspection, listWebsiteInspections, requestWebsiteInspection } from "../website/website.service.js";
+import { listDomainEvents } from "../../events/domain-events.js";
+import { listApprovalRequests } from "../approvals/approvals.service.js";
+import { getOptimizationReport } from "../optimization/optimization.service.js";
 
 /* ------------------------------------------------------------------ */
 /* Minimal JSON-RPC 2.0 types (MCP transport)                          */
@@ -584,7 +594,184 @@ const TOOLS: ToolDefinition[] = [
       return { order: await orderService.updateOrder(context.organizationId, null, orderId, patch) };
     },
   },
+  /* ---------------- platform intelligence (read-only, redacted) ---------------- */
+  {
+    name: "get_system_health",
+    description: "Operational health for this organization: queue depths, stuck work, AI budget utilization (incl. reservations) and actionable alerts.",
+    scope: "org:read",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    async handler(context) { return getSystemHealth(context.organizationId, null); },
+  },
+  {
+    name: "get_settings",
+    description: "Discover this organization's settings by category (org, members, AI, WhatsApp, marketing integrations, automation policy, budget). Secrets are ALWAYS redacted: only whether credentials are configured is returned.",
+    scope: "org:read",
+    inputSchema: { type: "object", properties: { category: { type: "string", enum: ["organization", "members", "ai", "whatsapp", "marketing", "automation", "integration", "budget"] } }, additionalProperties: false },
+    async handler(context, args) {
+      const { category } = z.object({ category: z.enum(["organization", "members", "ai", "whatsapp", "marketing", "automation", "integration", "budget"]).optional() }).parse(normalizeArgs(args));
+      const discovery = await discoverSettings(context.organizationId, null);
+      if (!category) return discovery;
+      return { generatedAt: discovery.generatedAt, category, settings: discovery.categories[category] };
+    },
+  },
+  {
+    name: "get_connected_integrations",
+    description: "List connected integrations for this organization with sanitized metadata (provider, public config ids, which credential fields are configured). Never returns tokens.",
+    scope: "org:read",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    async handler(context) {
+      const discovery = await discoverSettings(context.organizationId, null);
+      return { integrations: discovery.categories.integration };
+    },
+  },
+  {
+    name: "get_pending_approvals",
+    description: "List pending approval requests (governed actions waiting for a human) with a bounded page.",
+    scope: "org:read",
+    inputSchema: { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 100 }, offset: { type: "integer", minimum: 0 } }, additionalProperties: false },
+    async handler(context, args) {
+      const { limit, offset } = z.object({ limit: z.number().int().min(1).max(100).default(20), offset: z.number().int().min(0).default(0) }).parse(normalizeArgs(args));
+      return listApprovalRequests(context.organizationId, null, "pending", limit, offset);
+    },
+  },
+  {
+    name: "get_marketing_insights",
+    description: "Core marketing report from NEXUS records (campaigns, leads, revenue attribution, AI containment, response times, recommendations). Does NOT include external platform data (use get_website_analytics for GA4).",
+    scope: "campaigns:read",
+    inputSchema: { type: "object", properties: { days: { type: "integer", minimum: 1, maximum: 365 } }, additionalProperties: false },
+    async handler(context, args) {
+      const { days } = z.object({ days: z.number().int().min(1).max(365).default(30) }).parse(normalizeArgs(args));
+      const report = await getOptimizationReport(context.organizationId, null, days, false, false);
+      return report;
+    },
+  },
+  {
+    name: "get_website_analytics",
+    description: "GA4 read-only website analytics (sessions, users, channels, daily trend) for the connected property, summary detail. Clearly distinct from Search Console impressions. Returns an honest not-connected state when unavailable.",
+    scope: "website:read",
+    inputSchema: { type: "object", properties: { days: { type: "integer", minimum: 1, maximum: 365 } }, additionalProperties: false },
+    async handler(context, args) {
+      const { days } = z.object({ days: z.number().int().min(1).max(365).default(30) }).parse(normalizeArgs(args));
+      return getGa4DashboardReport(context.organizationId, null, days, false, "summary");
+    },
+  },
+  {
+    name: "inspect_website",
+    description: "Queue a bounded, SSRF-safe website inspection (broken links, redirect chains, missing metadata, broken images, tracking presence). Returns the queued inspection; nothing on the website is modified.",
+    scope: "website:inspect",
+    inputSchema: { type: "object", required: ["url"], properties: { url: { type: "string", description: "http(s) site URL" } }, additionalProperties: false },
+    async handler(context, args) {
+      const { url } = z.object({ url: z.string().trim().min(4).max(2048) }).parse(normalizeArgs(args));
+      return requestWebsiteInspection(context.organizationId, null, { url });
+    },
+  },
+  {
+    name: "get_website_health_report",
+    description: "Latest website inspection report (or a specific inspection): summary counts, per-URL classifications and issues. Read-only.",
+    scope: "website:read",
+    inputSchema: { type: "object", properties: { inspectionId: { type: "string", format: "uuid" } }, additionalProperties: false },
+    async handler(context, args) {
+      const { inspectionId } = z.object({ inspectionId: z.uuid().optional() }).parse(normalizeArgs(args));
+      if (inspectionId) return getWebsiteInspection(context.organizationId, null, inspectionId);
+      const { inspections } = await listWebsiteInspections(context.organizationId, null, 1);
+      const latest = inspections[0];
+      if (!latest) return { inspection: null, pages: [], note: "No website inspection yet. Run inspect_website to create one." };
+      return getWebsiteInspection(context.organizationId, null, latest.id);
+    },
+  },
+  {
+    name: "get_recent_business_events",
+    description: "Recent durable domain events for this organization (orders, approvals, inbound conversations, …) with optional type filter.",
+    scope: "events:read",
+    inputSchema: { type: "object", properties: { eventType: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 200 } }, additionalProperties: false },
+    async handler(context, args) {
+      const parsed = z.object({ eventType: z.string().max(100).optional(), limit: z.number().int().min(1).max(200).default(50) }).parse(normalizeArgs(args));
+      return listDomainEvents(context.organizationId, null, parsed);
+    },
+  },
+  {
+    name: "request_approval",
+    description: "Create a governed approval request for a consequential action (publishing, broadcast, ad or budget changes, settings). The automation policy is evaluated server-side: blocked actions are refused; the action is NOT executed here. Requires a human decision.",
+    scope: "campaigns:write",
+    inputSchema: {
+      type: "object", required: ["actionType", "title"],
+      properties: {
+        actionType: { type: "string", enum: ["content.publish", "content.schedule", "campaign.broadcast", "ads.create", "ads.manage", "ads.budget_change", "learning.apply", "quote.send"] },
+        title: { type: "string", maxLength: 200 },
+        reason: { type: "string", maxLength: 1000 },
+        riskLevel: { type: "string", enum: ["low", "medium", "high", "critical"] },
+        resourceType: { type: "string", maxLength: 100 },
+        resourceId: { type: "string", format: "uuid" },
+        spendCents: { type: "integer", minimum: 0 },
+      },
+      additionalProperties: false,
+    },
+    async handler(context, args) {
+      const input = normalizeArgs(args);
+      const parsed = z.object({
+        actionType: z.enum(["content.publish", "content.schedule", "campaign.broadcast", "ads.create", "ads.manage", "ads.budget_change", "learning.apply", "quote.send"]),
+        title: z.string().min(1).max(200), reason: z.string().max(1000).optional(),
+        riskLevel: z.enum(["low", "medium", "high", "critical"]).default("high"),
+        resourceType: z.string().max(100).optional(), resourceId: z.uuid().optional(), spendCents: z.number().int().min(0).optional(),
+      }).parse(input);
+      // Same policy gate as the internal approval route: never bypass policy.
+      const { evaluateAction, createApprovalRequest } = await import("../approvals/approvals.service.js");
+      // Conditional spreads keep exactOptionalPropertyTypes happy (no explicit undefined).
+      const common = {
+        actionType: parsed.actionType,
+        riskLevel: parsed.riskLevel,
+        ...(parsed.reason ? { reason: parsed.reason } : {}),
+        ...(parsed.resourceType ? { resourceType: parsed.resourceType } : {}),
+        ...(parsed.resourceId ? { resourceId: parsed.resourceId } : {}),
+        ...(parsed.spendCents !== undefined ? { spendCents: parsed.spendCents } : {}),
+      };
+      const evaluation = await evaluateAction(context.organizationId, null, { ...common, title: parsed.title, requestedBySource: "ai" });
+      if (evaluation.decision === "blocked") throw new AppError(400, evaluation.reason, "POLICY_BLOCKED");
+      const request = await createApprovalRequest(context.organizationId, null, {
+        ...common, title: parsed.title, reason: parsed.reason ?? evaluation.reason, requestedBySource: "ai",
+      });
+      return { approval: request, policyDecision: evaluation.decision, executed: false, note: "A human must decide this request; nothing was executed." };
+    },
+  },
 ];
+
+/* ------------------------------------------------------------------ */
+/* MCP resources: read-oriented, redacted platform overviews           */
+/* ------------------------------------------------------------------ */
+
+interface ResourceDefinition { uri: string; name: string; description: string; mimeType: string; scope: string; read: (organizationId: string) => Promise<unknown> }
+
+const RESOURCES: ResourceDefinition[] = [
+  { uri: "nexus://organization/overview", name: "Organization overview", description: "Workspace identity, member role counts, AI/WhatsApp/budget summary (redacted).", mimeType: "application/json", scope: "org:read",
+    read: async (orgId) => { const d = await discoverSettings(orgId, null); return { organization: d.categories.organization, members: d.categories.members, budget: d.categories.budget, generatedAt: d.generatedAt }; } },
+  { uri: "nexus://organization/configuration", name: "Organization configuration", description: "Settings by category; credentials only as configured/not-configured.", mimeType: "application/json", scope: "org:read",
+    read: async (orgId) => discoverSettings(orgId, null) },
+  { uri: "nexus://integrations/active", name: "Active integrations", description: "Connected providers with sanitized metadata and configured credential field names.", mimeType: "application/json", scope: "org:read",
+    read: async (orgId) => { const d = await discoverSettings(orgId, null); return { integrations: d.categories.integration, whatsapp: d.categories.whatsapp }; } },
+  { uri: "nexus://operations/alerts", name: "Current operational alerts", description: "Actionable health alerts for this workspace (queues, stuck work, budget).", mimeType: "application/json", scope: "org:read",
+    read: async (orgId) => getSystemHealth(orgId, null) },
+  { uri: "nexus://marketing/overview", name: "Marketing overview", description: "NEXUS campaign/lead/revenue summary and recommendations for the last 30 days.", mimeType: "application/json", scope: "campaigns:read",
+    read: async (orgId) => getOptimizationReport(orgId, null, 30, false, false) },
+  { uri: "nexus://website/overview", name: "Website overview", description: "Latest website inspection summary and GA4 availability state.", mimeType: "application/json", scope: "website:read",
+    read: async (orgId) => {
+      const { inspections } = await listWebsiteInspections(orgId, null, 1);
+      let latest: unknown = null;
+      if (inspections[0]) latest = await getWebsiteInspection(orgId, null, inspections[0].id);
+      const ga4 = await getGa4DashboardReport(orgId, null, 7, false, "summary").catch(() => ({ connected: undefined, reportingAvailable: false, message: "GA4 status could not be verified." }));
+      return { latestInspection: latest, ga4: { connected: (ga4 as { connected?: boolean }).connected ?? null, reportingAvailable: (ga4 as { reportingAvailable?: boolean }).reportingAvailable ?? false } };
+    } },
+  { uri: "nexus://crm/overview", name: "CRM overview", description: "Attention queue and inbox counts (tenant-scoped).", mimeType: "application/json", scope: "conversations:read",
+    read: async (orgId) => ({ attention: await getAttentionQueue(orgId, null, attentionQuerySchema.parse({ limit: 30 })) }) },
+  { uri: "nexus://events/recent", name: "Recent business events", description: "Latest durable domain events (orders, approvals, conversations).", mimeType: "application/json", scope: "events:read",
+    read: async (orgId) => listDomainEvents(orgId, null, { limit: 50 }) },
+];
+
+/** Audit one MCP operation inside the tenant (no secrets, bounded metadata). */
+async function auditMcp(organizationId: string, action: string, metadata: Record<string, unknown>): Promise<void> {
+  await withTenantTransaction(organizationId, null, async (client) => {
+    await recordAudit({ organizationId, actorUserId: null, action, resourceType: "mcp", metadata }, client);
+  }).catch(() => undefined);
+}
 
 /* ------------------------------------------------------------------ */
 /* Transport                                                           */
@@ -623,6 +810,9 @@ export async function mcpRoutes(app: FastifyInstance): Promise<void> {
   cleanup.unref();
   app.addHook("onClose", async () => { clearInterval(cleanup); sessions.clear(); });
 
+  // Per-API-key ceiling (shared across instances) against runaway MCP clients.
+  const mcpLimit = dbRateLimit({ max: 240, windowMs: 60_000, key: (request) => request.apiKey ? `api_key:${request.apiKey.id}` : undefined });
+
   app.delete("/mcp", { preHandler: [validateOrigin, requireApiKey] }, async (request, reply) => {
     const id = request.headers["mcp-session-id"];
     const session = typeof id === "string" ? sessions.get(id) : undefined;
@@ -639,7 +829,7 @@ export async function mcpRoutes(app: FastifyInstance): Promise<void> {
 
   app.post(
     "/mcp",
-    { preHandler: [validateOrigin, requireApiKey] },
+    { preHandler: [validateOrigin, requireApiKey, mcpLimit] },
     async (request, reply) => {
       const apiKey = request.apiKey!;
       const body = request.body;
@@ -696,8 +886,8 @@ export async function mcpRoutes(app: FastifyInstance): Promise<void> {
           rpcResult(id, {
             protocolVersion:
               typeof requested === "string" && supported.includes(requested) ? requested : "2025-06-18",
-            capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: "nexus-ai", version: "1.0.0" },
+            capabilities: { tools: { listChanged: false }, resources: { listChanged: false, subscribe: false }, prompts: { listChanged: false } },
+            serverInfo: { name: "nexus-ai", version: "1.1.0" },
           }),
         );
       }
@@ -717,6 +907,57 @@ export async function mcpRoutes(app: FastifyInstance): Promise<void> {
             })),
           }),
         );
+      }
+
+      if (method === "resources/list") {
+        const visible = RESOURCES.filter((resource) => apiKeyHasScope(apiKey.scopes, resource.scope));
+        return sendJsonRpc(reply, rpcResult(id, {
+          resources: visible.map((resource) => ({ uri: resource.uri, name: resource.name, description: resource.description, mimeType: resource.mimeType })),
+        }));
+      }
+
+      if (method === "resources/read") {
+        const uri = typeof params.uri === "string" ? params.uri : null;
+        const resource = uri ? RESOURCES.find((candidate) => candidate.uri === uri) : undefined;
+        if (!resource) return sendJsonRpc(reply, rpcError(id, -32602, "Unknown resource URI"));
+        if (!apiKeyHasScope(apiKey.scopes, resource.scope)) {
+          return sendJsonRpc(reply, rpcError(id, -32602, `This API key is missing the "${resource.scope}" scope required for ${uri}`));
+        }
+        try {
+          const data = await resource.read(apiKey.organizationId);
+          await auditMcp(apiKey.organizationId, "mcp.resource_read", { uri, apiKeyId: apiKey.id, requestId: request.id, ok: true });
+          return sendJsonRpc(reply, rpcResult(id, {
+            contents: [{ uri, mimeType: resource.mimeType, text: JSON.stringify(data, null, 2) }],
+          }));
+        } catch (error) {
+          await auditMcp(apiKey.organizationId, "mcp.resource_read", { uri, apiKeyId: apiKey.id, requestId: request.id, ok: false });
+          const safeMessage = error instanceof AppError ? error.message : "Resource could not be read. Retry or contact support.";
+          return sendJsonRpc(reply, rpcError(id, -32603, safeMessage));
+        }
+      }
+
+      if (method === "prompts/list") {
+        return sendJsonRpc(reply, rpcResult(id, {
+          prompts: [{
+            name: "business_review",
+            description: "Structured prompt to review this workspace's health, marketing and website state before advising.",
+            arguments: [{ name: "focus", description: "Optional area: marketing, website, operations or crm", required: false }],
+          }],
+        }));
+      }
+
+      if (method === "prompts/get") {
+        const name = typeof params.name === "string" ? params.name : null;
+        if (name !== "business_review") return sendJsonRpc(reply, rpcError(id, -32602, "Unknown prompt"));
+        const args = params.arguments && typeof params.arguments === "object" ? params.arguments as Record<string, unknown> : {};
+        const focus = typeof args.focus === "string" ? args.focus.slice(0, 50) : "everything";
+        return sendJsonRpc(reply, rpcResult(id, {
+          description: "Business review prompt grounded in Nexus AI data",
+          messages: [{
+            type: "user",
+            content: { type: "text", text: `Review this organization's ${focus}. Read nexus://organization/overview, nexus://marketing/overview, nexus://website/overview, nexus://operations/alerts and nexus://crm/overview first. Then: (1) state verified facts with their source resource, (2) separate hypotheses from facts, (3) list the top 3 actions needing a human, (4) never invent metrics when a resource reports data unavailable.` },
+          }],
+        }));
       }
 
       if (method === "tools/call") {
@@ -758,8 +999,10 @@ export async function mcpRoutes(app: FastifyInstance): Promise<void> {
             },
             params.arguments,
           );
+          await auditMcp(apiKey.organizationId, "mcp.tool_called", { tool: name, apiKeyId: apiKey.id, requestId: request.id, ok: true });
           return sendJsonRpc(reply, rpcResult(id, toolText(data)));
         } catch (error) {
+          await auditMcp(apiKey.organizationId, "mcp.tool_called", { tool: name, apiKeyId: apiKey.id, requestId: request.id, ok: false });
           const err = error as Error & { code?: string; statusCode?: number };
           request.log.warn(
             { tool: name, err: err.message, code: err.code, statusCode: err.statusCode },

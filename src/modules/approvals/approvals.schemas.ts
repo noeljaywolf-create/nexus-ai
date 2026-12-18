@@ -12,6 +12,7 @@ export const ACTION_TYPES = [
   "ads.create",
   "ads.manage",
   "ads.budget_change",
+  "ads.meta_publish",
   "learning.apply",
   "quote.send",
 ] as const;
@@ -35,7 +36,10 @@ export const automationPolicySchema = z.object({
 });
 
 export const evaluateActionSchema = z.object({
-  actionType: z.string().min(1).max(100),
+  // Route-level validation only: executable action types are a closed set.
+  // Internal domain services construct inputs directly (some legacy types are
+  // handled by their own executors) and are unaffected by this schema.
+  actionType: z.enum(ACTION_TYPES),
   riskLevel: z.enum(["low", "medium", "high", "critical"]).optional(),
   spendCents: z.number().int().min(0).max(10_000_000_000).optional(),
   title: z.string().min(1).max(200).optional(),

@@ -10,7 +10,7 @@ const signalNames: Record<ExceptionSignal, string> = {
   waiting_customer: "Customer waiting", human_handoff: "Human review", delivery_unknown: "Delivery uncertain",
   delivery_failed: "Delivery failed", unassigned: "No owner", inactive: "Inactive for 24 hours",
 };
-const control = "rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600";
+const control = "rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600";
 
 export default function OperationsPage() {
   const [queue, setQueue] = useState<ExceptionQueue | null>(null);
@@ -36,11 +36,11 @@ export default function OperationsPage() {
 
   return <div className="mx-auto min-w-0 max-w-6xl space-y-6 text-slate-900">
     <header className="flex flex-wrap items-start justify-between gap-4">
-      <div><p className="text-xs font-semibold uppercase tracking-widest text-teal-800">Staff workspace · review only</p>
+      <div><p className="text-xs font-semibold uppercase tracking-widest text-emerald-800">Staff workspace · review only</p>
         <h1 className="mt-2 text-2xl font-semibold sm:text-3xl">Put exceptions first.</h1>
         <p className="mt-2 max-w-2xl text-sm text-slate-600">See who needs a person, why the work surfaced, and what is safe to do next. Opening this workspace never sends a message or resumes AI.</p></div>
-      <div className="flex w-full flex-wrap gap-2 sm:w-auto"><Link href="/inbox" className="btn-secondary focus-visible:ring-2 focus-visible:ring-teal-600">Open inbox</Link>
-        <button type="button" disabled={loading} onClick={() => setRefresh(value => value + 1)} className="btn-primary cursor-pointer disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-teal-600">{loading ? "Refreshing…" : "Refresh evidence"}</button></div>
+      <div className="flex w-full flex-wrap gap-2 sm:w-auto"><Link href="/inbox" className="btn-secondary focus-visible:ring-2 focus-visible:ring-emerald-600">Open inbox</Link>
+        <button type="button" disabled={loading} onClick={() => setRefresh(value => value + 1)} className="btn-primary cursor-pointer disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-emerald-600">{loading ? "Refreshing…" : "Refresh evidence"}</button></div>
     </header>
 
     <details className="rounded-xl border border-amber-200 bg-amber-50/50 px-4 py-3 text-sm text-slate-700">
@@ -67,7 +67,7 @@ export default function OperationsPage() {
         <p>{queue.coverage.scope}</p>
         <p className="mt-2">Order: overdue customer replies, uncertain delivery, human review, failed delivery, other waiting customers, then unassigned and inactive work. Oldest evidence first within each group.</p>
         {queue.coverage.possiblyTruncated && <p className="mt-2 font-semibold text-amber-900">This is a bounded snapshot, not your entire backlog. More items may exist outside these results.</p>}
-        <details className="mt-3"><summary className="cursor-pointer font-medium text-teal-800 focus-visible:ring-2 focus-visible:ring-teal-600">What this view cannot tell you</summary>
+        <details className="mt-3"><summary className="cursor-pointer font-medium text-emerald-800 focus-visible:ring-2 focus-visible:ring-emerald-600">What this view cannot tell you</summary>
           <ul className="mt-2 list-disc space-y-1 pl-5">{queue.coverage.limitations.map(limit => <li key={limit}>{limit}</li>)}</ul></details>
       </section>
       {queue.items.length === 0 && <EmptyState title="No matching exceptions in this snapshot" description="Try broader filters or open the inbox. This does not confirm that every customer has been helped." action={<Link href="/inbox" className="btn-secondary text-xs">Open inbox</Link>} className="card" />}
@@ -81,13 +81,13 @@ export default function OperationsPage() {
           {item.signals.includes("delivery_unknown") && <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">Delivery uncertain: this message may already have reached the customer. Inspect provider evidence before considering another send.</p>}
           <h3 className="mt-4 text-sm font-semibold">Why this surfaced</h3><p className="mt-1 text-sm leading-relaxed text-slate-700">{item.reason}</p>
           {item.sla.ageMinutes !== null && <p className="mt-2 text-sm text-slate-600">At least {item.sla.ageMinutes} minutes since the latest customer message · reply target {item.sla.state === "overdue" ? "exceeded" : item.sla.state === "due_soon" ? "due soon" : "not yet due"}</p>}
-          <div className="mt-4 rounded-lg border border-teal-100 bg-teal-50 p-3"><h3 className="text-sm font-semibold text-teal-950">Safe next step</h3><p className="mt-1 text-sm text-teal-950">{item.suggestedAction}</p></div>
+          <div className="mt-4 rounded-lg border border-emerald-100 bg-emerald-50 p-3"><h3 className="text-sm font-semibold text-emerald-950">Safe next step</h3><p className="mt-1 text-sm text-emerald-950">{item.suggestedAction}</p></div>
           <div className="mt-4 flex flex-wrap items-start justify-between gap-4">
-            <details className="min-w-0 flex-1"><summary className="cursor-pointer text-sm font-medium text-teal-800 focus-visible:ring-2 focus-visible:ring-teal-600">Inspect recorded evidence</summary>
+            <details className="min-w-0 flex-1"><summary className="cursor-pointer text-sm font-medium text-emerald-800 focus-visible:ring-2 focus-visible:ring-emerald-600">Inspect recorded evidence</summary>
               <dl className="mt-3 space-y-3 text-sm">{item.evidence.map((fact, index) => <div key={`${fact.label}-${index}`}><dt className="font-medium">{fact.label}</dt><dd className="break-all text-slate-600">{fact.value}{fact.recordedAt && <> · <time dateTime={fact.recordedAt}>{formatDate(fact.recordedAt)}</time></>}</dd></div>)}</dl>
               <p className="mt-3 text-xs text-slate-600">Conversation updated {formatDate(item.updatedAt)}. This is not a handoff start timestamp. Message bodies and provider payloads are deliberately omitted.</p>
             </details>
-            <Link href={item.href} className="btn-primary shrink-0 focus-visible:ring-2 focus-visible:ring-teal-600" aria-label={`Review conversation: ${item.title}`}>Review conversation</Link>
+            <Link href={item.href} className="btn-primary shrink-0 focus-visible:ring-2 focus-visible:ring-emerald-600" aria-label={`Review conversation: ${item.title}`}>Review conversation</Link>
           </div>
         </li>)}
       </ol>

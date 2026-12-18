@@ -45,11 +45,17 @@ export async function traceWhatsappAccount(organizationId: string, userId: strin
          ))`,
       [organizationId, row.phone_number_id, accountId],
     );
+    // Log-mode sends persist status='sent' with provider_message_id LIKE
+    // 'log_%' (and metadata.mode='log'); they were never delivered, so they
+    // must not inflate sent/delivered/read. They are reported separately as
+    // logged/recorded. Null-safe predicates: provider_message_id is NULL
+    // until a queued job is processed.
     const outbound = await client.query(
       `SELECT count(*)::int AS total, count(*) FILTER (WHERE status = 'queued')::int AS queued,
-              count(*) FILTER (WHERE status = 'sent')::int AS sent,
-              count(*) FILTER (WHERE status = 'delivered')::int AS delivered,
-              count(*) FILTER (WHERE status = 'read')::int AS read,
+              count(*) FILTER (WHERE m.provider_message_id LIKE 'log_%' OR m.metadata->>'mode' = 'log')::int AS logged,
+              count(*) FILTER (WHERE status = 'sent' AND (m.provider_message_id IS NULL OR m.provider_message_id NOT LIKE 'log_%') AND m.metadata->>'mode' IS DISTINCT FROM 'log')::int AS sent,
+              count(*) FILTER (WHERE status = 'delivered' AND (m.provider_message_id IS NULL OR m.provider_message_id NOT LIKE 'log_%') AND m.metadata->>'mode' IS DISTINCT FROM 'log')::int AS delivered,
+              count(*) FILTER (WHERE status = 'read' AND (m.provider_message_id IS NULL OR m.provider_message_id NOT LIKE 'log_%') AND m.metadata->>'mode' IS DISTINCT FROM 'log')::int AS read,
               count(*) FILTER (WHERE status = 'failed')::int AS failed,
               max(created_at) AS latest
        FROM messages m
@@ -156,8 +162,14 @@ export async function traceWhatsappAccount(organizationId: string, userId: strin
   }
 
   if (account.row.waba_id) {
-    const token = decryptSecret(account.row.access_token_encrypted);
-    const apps = await graphRead(`${encodeURIComponent(account.row.waba_id)}/subscribed_apps`, token);
+    let token: string;
+    try { token = decryptSecret(account.row.access_token_encrypted); }
+    catch {
+      meta.wabaSubscribedApps = { error: true, reason: "Stored WhatsApp credentials cannot be read" };
+      findings.push({ level: "warn", title: "WABA subscription not checked", detail: "The saved account access token cannot be read (key rotation or damaged record). Reconnect the WhatsApp account to restore this diagnostic." });
+      token = "";
+    }
+    const apps = token ? await graphRead(`${encodeURIComponent(account.row.waba_id)}/subscribed_apps`, token) : { ok: false, status: null, metaCode: null, unavailable: false, body: {} };
     if (apps.ok) {
       const list = apps.body?.data || [];
       const thisAppSubscribed = list.some((a: any) => String(a.whatsapp_business_api_data?.id ?? a.id) === String(setup.appId));
@@ -207,7 +219,9 @@ export async function traceWhatsappAccount(organizationId: string, userId: strin
       conversations: { total: Number(account.conversations?.total || 0), lastInboundAt: account.conversations?.last_inbound_at ? new Date(account.conversations.last_inbound_at).toISOString() : null },
       inboundMessages: { total: Number(account.inbound?.total || 0), latestAt: account.inbound?.latest ? new Date(account.inbound.latest).toISOString() : null },
       outboundMessages: {
-        total: Number(account.outbound?.total || 0), queued: Number(account.outbound?.queued || 0), sent: Number(account.outbound?.sent || 0), delivered: Number(account.outbound?.delivered || 0), read: Number(account.outbound?.read || 0), failed: Number(account.outbound?.failed || 0), latestAt: account.outbound?.latest ? new Date(account.outbound.latest).toISOString() : null,
+        // sent/delivered/read exclude log-mode records; logged/recorded (same
+        // value, both names for consumers) counts log-only rows separately.
+        total: Number(account.outbound?.total || 0), queued: Number(account.outbound?.queued || 0), logged: Number(account.outbound?.logged || 0), recorded: Number(account.outbound?.logged || 0), sent: Number(account.outbound?.sent || 0), delivered: Number(account.outbound?.delivered || 0), read: Number(account.outbound?.read || 0), failed: Number(account.outbound?.failed || 0), latestAt: account.outbound?.latest ? new Date(account.outbound.latest).toISOString() : null,
       },
     },
     meta,

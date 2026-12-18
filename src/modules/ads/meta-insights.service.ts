@@ -25,7 +25,7 @@ function cacheSet(key: string, value: any, ttlMs = REPORT_TTL_MS) {
 function normalizeAct(id: string) { return String(id || "").replace(/^act_/, "").trim(); }
 
 async function graphGet(path: string, accessToken: string, params: Record<string, string> = {}) {
-  const url = new URL(`https://graph.facebook.com/${env.WHATSAPP_API_VERSION}/${path.replace(/^\/+/, "")}`);
+  const url = new URL(`https://graph.facebook.com/${env.META_GRAPH_VERSION}/${path.replace(/^\/+/, "")}`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   const res = await fetch(url.toString(), { headers: { authorization: `Bearer ${accessToken}` }, redirect: "error", signal: AbortSignal.timeout(15000) });
   let body: any; try { body = await res.json(); } catch { body = {}; }
@@ -59,7 +59,9 @@ export async function getMetaAdsReport(organizationId: string, userId: string | 
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
 
-  const since = new Date(Date.now() - normalizedDays * 24 * 3600 * 1000).toISOString().slice(0, 10);
+  // Meta time_range is inclusive on both ends: days=N must span N calendar
+  // days (today-(N-1) .. today), not N+1.
+  const since = new Date(Date.now() - (normalizedDays - 1) * 24 * 3600 * 1000).toISOString().slice(0, 10);
   const until = new Date().toISOString().slice(0, 10);
   const timeRange = JSON.stringify({ since, until });
 
@@ -120,9 +122,16 @@ export async function getMetaAdsReport(organizationId: string, userId: string | 
     purchases: actionCount(r.actions || [], "purchase"),
   }));
 
+  if ((campaignInsights?.data || []).length >= 25) {
+    warnings.push("Campaign breakdown is limited to the first 25 campaigns returned by Meta; campaign totals and shares may be partial.");
+  }
+
   const result = {
     connected: true,
-    reportingAvailable: Boolean(overview || campaignRows.length || account),
+    // Availability requires an actual overview row. An account payload alone
+    // (with failed insights) must not be presented as reporting data — that
+    // produced authoritative-looking $0 figures during outages.
+    reportingAvailable: Boolean(overview),
     message: warnings.length ? "Some Meta Ads data could not be loaded. Showing available read-only data." : "Read-only Meta Ads data loaded. Conversion events count reported leads and purchases only; attribution and deduplication may differ from your CRM.",
     account: account ? {
       id: account.id, accountId: account.account_id, name: account.name, status: account.account_status,
@@ -134,6 +143,8 @@ export async function getMetaAdsReport(organizationId: string, userId: string | 
     checkedAt: new Date().toISOString(),
     window: { days: normalizedDays, since, until },
   };
-  cacheSet(cacheKey, result);
+  // Never cache partial/error results for the full TTL: a transient Meta
+  // failure would otherwise be served as fresh data for minutes.
+  if (warnings.length === 0) cacheSet(cacheKey, result);
   return result;
 }

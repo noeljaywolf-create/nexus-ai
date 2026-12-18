@@ -64,6 +64,16 @@ export interface CampaignStats {
     costPerLeadCents: number | null;
     costPerConversionCents: number | null;
     revenuePerLeadCents: number | null;
+    /**
+     * Per-currency breakdown of the money totals. Tracking events carry no
+     * enforced currency, so the top-level sums are only meaningful when a
+     * single currency is present (mixedCurrency=false); otherwise compare
+     * within each entry instead of the aggregated figures.
+     */
+    byCurrency: Array<{ currency: string; spendCents: number; revenueCents: number }>;
+    mixedCurrency: boolean;
+    /** Currencies seen without an explicit metadata.currency (grouped as UNKNOWN). */
+    currencyExplicit: boolean;
   };
 }
 
@@ -434,15 +444,17 @@ function emptyStats(campaignId: string): CampaignStats {
     totals: { impressions: 0, clicks: 0, leads: 0, replies: 0, qualified: 0, handoffs: 0, conversions: 0, spend: 0 },
     events: {},
     leads: { total: 0, byStatus: {}, averageScore: 0, conversionRate: 0 },
-    roi: { spendCents: 0, revenueCents: 0, roas: null, costPerLeadCents: null, costPerConversionCents: null, revenuePerLeadCents: null },
+    roi: { spendCents: 0, revenueCents: 0, roas: null, costPerLeadCents: null, costPerConversionCents: null, revenuePerLeadCents: null, byCurrency: [], mixedCurrency: false, currencyExplicit: false },
   };
 }
+
+type CampaignMoney = { spendCents: number; revenueCents: number; byCurrency?: Array<{ currency: string; spendCents: number; revenueCents: number }>; mixedCurrency?: boolean; currencyExplicit?: boolean };
 
 function buildStats(
   campaignId: string,
   events: Array<{ event_type: string; count: number }>,
   leads: Array<{ status: string; count: number; avg_score: number }>,
-  money?: { spendCents: number; revenueCents: number },
+  money?: CampaignMoney,
 ): CampaignStats {
   const eventsByType: Record<string, number> = {};
   for (const row of events) eventsByType[row.event_type] = Number(row.count);
@@ -486,14 +498,19 @@ function buildStats(
       costPerLeadCents: leadBase > 0 && spendCents > 0 ? Math.round(spendCents / leadBase) : null,
       costPerConversionCents: conversionBase > 0 && spendCents > 0 ? Math.round(spendCents / conversionBase) : null,
       revenuePerLeadCents: leadBase > 0 && revenueCents > 0 ? Math.round(revenueCents / leadBase) : null,
+      byCurrency: money?.byCurrency ?? [],
+      mixedCurrency: money?.mixedCurrency ?? false,
+      currencyExplicit: money?.currencyExplicit ?? false,
     },
   };
 }
 
 function performanceScore(stats: CampaignStats): number {
   const leadBase = Math.max(stats.leads.total, stats.totals.leads, 1);
-  const conversion = stats.totals.conversions + (stats.leads.byStatus.converted ?? 0);
-  const qualified = stats.totals.qualified + (stats.leads.byStatus.qualified ?? 0);
+  // A converted tracking event CREATES the converted lead, so adding both
+  // double-counts conversions; take the larger single source instead.
+  const conversion = Math.max(stats.totals.conversions, stats.leads.byStatus.converted ?? 0);
+  const qualified = Math.max(stats.totals.qualified, stats.leads.byStatus.qualified ?? 0);
   const replies = stats.totals.replies;
   const handoffs = stats.totals.handoffs;
   const raw = (conversion / leadBase) * 50 + (qualified / leadBase) * 25 + (replies / leadBase) * 15 + (stats.leads.averageScore / 100) * 10 - (handoffs / leadBase) * 10;
@@ -573,34 +590,56 @@ function buildSuggestions(campaign: CampaignDto, stats: CampaignStats, trend: Ca
   return suggestions;
 }
 
-async function moneyForCampaign(client: pg.PoolClient, campaignId: string): Promise<{ spendCents: number; revenueCents: number }> {
-  const { rows } = await client.query(
-    `SELECT
-       COALESCE(SUM(CASE WHEN event_type = 'spend' THEN COALESCE((metadata->>'valueCents')::bigint, (metadata->>'costCents')::bigint, 0)
-                         WHEN event_type IN ('click','impression') THEN COALESCE((metadata->>'costCents')::bigint, 0)
-                         ELSE 0 END), 0)::bigint AS spend_cents,
-       GREATEST(COALESCE(SUM(CASE WHEN event_type = 'converted' THEN COALESCE((metadata->>'valueCents')::bigint, (metadata->>'revenueCents')::bigint, 0)
-                                  WHEN event_type = 'refunded' THEN -COALESCE((metadata->>'valueCents')::bigint, (metadata->>'revenueCents')::bigint, 0)
-                                  ELSE 0 END), 0), 0)::bigint AS revenue_cents
-     FROM tracking_events WHERE campaign_id = $1`,
-    [campaignId],
-  );
-  return { spendCents: Number(rows[0]?.spend_cents ?? 0), revenueCents: Number(rows[0]?.revenue_cents ?? 0) };
+const SPEND_REVENUE_SQL = `COALESCE(SUM(CASE WHEN event_type = 'spend' THEN COALESCE((metadata->>'valueCents')::bigint, (metadata->>'costCents')::bigint, 0)
+    WHEN event_type IN ('click','impression') THEN COALESCE((metadata->>'costCents')::bigint, 0)
+    ELSE 0 END), 0)::bigint AS spend_cents,
+  GREATEST(COALESCE(SUM(CASE WHEN event_type = 'converted' THEN COALESCE((metadata->>'valueCents')::bigint, (metadata->>'revenueCents')::bigint, 0)
+    WHEN event_type = 'refunded' THEN -COALESCE((metadata->>'valueCents')::bigint, (metadata->>'revenueCents')::bigint, 0)
+    ELSE 0 END), 0), 0)::bigint AS revenue_cents`;
+
+export function moneyFromRows(rows: Array<{ currency: string; spend_cents: unknown; revenue_cents: unknown }>): CampaignMoney {
+  const byCurrency = rows.map((r) => ({ currency: r.currency, spendCents: Number(r.spend_cents ?? 0), revenueCents: Number(r.revenue_cents ?? 0) }));
+  return {
+    spendCents: byCurrency.reduce((sum, r) => sum + r.spendCents, 0),
+    revenueCents: byCurrency.reduce((sum, r) => sum + r.revenueCents, 0),
+    byCurrency,
+    // Summing different currencies into one money figure is invalid; the UI
+    // must compare per-currency entries when this is true.
+    mixedCurrency: new Set(byCurrency.map((r) => r.currency)).size > 1,
+    currencyExplicit: byCurrency.length > 0 && byCurrency.every((r) => r.currency !== "UNKNOWN"),
+  };
 }
 
-async function statsForCampaign(client: pg.PoolClient, campaignId: string): Promise<CampaignStats> {
+/**
+ * `days` scopes every query to the requested period. Callers that label a
+ * period (CampaignInsights.periodDays) MUST pass it so the label matches the
+ * numbers; omitting it returns lifetime totals.
+ */
+async function moneyForCampaign(client: pg.PoolClient, campaignId: string, days?: number): Promise<CampaignMoney> {
+  const { rows } = await client.query(
+    `SELECT COALESCE(NULLIF(metadata->>'currency',''),'UNKNOWN') AS currency, ${SPEND_REVENUE_SQL}
+     FROM tracking_events WHERE campaign_id = $1
+       ${days ? `AND occurred_at >= now() - ($2::text || ' days')::interval` : ""} GROUP BY 1`,
+    days ? [campaignId, days] : [campaignId],
+  );
+  return moneyFromRows(rows);
+}
+
+async function statsForCampaign(client: pg.PoolClient, campaignId: string, days?: number): Promise<CampaignStats> {
   const exists = await client.query("SELECT 1 FROM campaigns WHERE id = $1", [campaignId]);
   if (!exists.rows[0]) throw notFound("Campaign not found");
   const events = await client.query(
-    `SELECT event_type, count(*)::int AS count FROM tracking_events WHERE campaign_id = $1 GROUP BY event_type`,
-    [campaignId],
+    `SELECT event_type, count(*)::int AS count FROM tracking_events WHERE campaign_id = $1
+       ${days ? `AND occurred_at >= now() - ($2::text || ' days')::interval` : ""} GROUP BY event_type`,
+    days ? [campaignId, days] : [campaignId],
   );
   const leads = await client.query(
     `SELECT status, count(*)::int AS count, coalesce(avg(score), 0) AS avg_score
-     FROM campaign_leads WHERE campaign_id = $1 GROUP BY status`,
-    [campaignId],
+     FROM campaign_leads WHERE campaign_id = $1
+       ${days ? `AND created_at >= now() - ($2::text || ' days')::interval` : ""} GROUP BY status`,
+    days ? [campaignId, days] : [campaignId],
   );
-  const money = await moneyForCampaign(client, campaignId);
+  const money = await moneyForCampaign(client, campaignId, days);
   return buildStats(campaignId, events.rows as any, leads.rows as any, money);
 }
 
@@ -614,7 +653,8 @@ export async function getCampaignInsights(
     const { rows } = await client.query("SELECT * FROM campaigns WHERE id = $1", [campaignId]);
     if (!rows[0]) throw notFound("Campaign not found");
     const campaign = toCampaignDto(rows[0]);
-    const stats = await statsForCampaign(client, campaignId);
+    // Period-scoped so `periodDays` is truthful (the stats endpoint stays lifetime).
+    const stats = await statsForCampaign(client, campaignId, query.days);
     const trend = await loadCampaignTrend(client, campaignId, query.days);
     const suggestions = buildSuggestions(campaign, stats, trend);
     return { campaign, periodDays: query.days, stats, trend, suggestions };
@@ -641,22 +681,18 @@ export async function getCampaignsOverview(
       [ids],
     );
     const moneyRows = await client.query(
-      `SELECT campaign_id,
-         COALESCE(SUM(CASE WHEN event_type = 'spend' THEN COALESCE((metadata->>'valueCents')::bigint, (metadata->>'costCents')::bigint, 0)
-                           WHEN event_type IN ('click','impression') THEN COALESCE((metadata->>'costCents')::bigint, 0)
-                           ELSE 0 END), 0)::bigint AS spend_cents,
-         GREATEST(COALESCE(SUM(CASE WHEN event_type = 'converted' THEN COALESCE((metadata->>'valueCents')::bigint, (metadata->>'revenueCents')::bigint, 0)
-                                    WHEN event_type = 'refunded' THEN -COALESCE((metadata->>'valueCents')::bigint, (metadata->>'revenueCents')::bigint, 0)
-                                    ELSE 0 END), 0), 0)::bigint AS revenue_cents
-       FROM tracking_events WHERE campaign_id = ANY($1::uuid[]) GROUP BY campaign_id`,
+      `SELECT campaign_id, COALESCE(NULLIF(metadata->>'currency',''),'UNKNOWN') AS currency, ${SPEND_REVENUE_SQL}
+       FROM tracking_events WHERE campaign_id = ANY($1::uuid[]) GROUP BY campaign_id, 2`,
       [ids],
     );
     const eventMap = new Map<string, any[]>();
     for (const row of eventRows.rows) { const id = row.campaign_id as string; (eventMap.get(id) ?? eventMap.set(id, []).get(id)!).push(row); }
     const leadMap = new Map<string, any[]>();
     for (const row of leadRows.rows) { const id = row.campaign_id as string; (leadMap.get(id) ?? leadMap.set(id, []).get(id)!).push(row); }
-    const moneyMap = new Map<string, { spendCents: number; revenueCents: number }>();
-    for (const row of moneyRows.rows) moneyMap.set(row.campaign_id as string, { spendCents: Number(row.spend_cents ?? 0), revenueCents: Number(row.revenue_cents ?? 0) });
+    const moneyGroups = new Map<string, Array<{ currency: string; spend_cents: unknown; revenue_cents: unknown }>>();
+    for (const row of moneyRows.rows) { const id = row.campaign_id as string; (moneyGroups.get(id) ?? moneyGroups.set(id, []).get(id)!).push(row); }
+    const moneyMap = new Map<string, CampaignMoney>();
+    for (const [id, group] of moneyGroups) moneyMap.set(id, moneyFromRows(group));
     const performances: CampaignPerformance[] = campaigns.map((campaign) => {
       const stats = buildStats(campaign.id, eventMap.get(campaign.id) ?? [], leadMap.get(campaign.id) ?? [], moneyMap.get(campaign.id));
       return { ...campaign, totals: stats.totals, leads: stats.leads, roi: stats.roi, performanceScore: performanceScore(stats), rank: null } as CampaignPerformance;

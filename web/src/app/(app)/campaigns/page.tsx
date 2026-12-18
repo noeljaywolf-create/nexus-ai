@@ -10,6 +10,9 @@ type CampaignsResponse = { campaigns?: Campaign[] };
 type OverviewResponse = { overview?: CampaignsOverview; [k: string]: unknown };
 type WaAccount = { id: string; displayPhone?: string | null; phoneNumberId?: string | null; status?: string | null };
 type WaAccountsResponse = { accounts?: WaAccount[] };
+type WaTemplate = { id: string; name: string; languageCode: string; status?: string | null; bodyPreview?: string | null };
+type WaTemplatesResponse = { items?: WaTemplate[] };
+type DeliveryModeResponse = { sendMode: "log" | "live" };
 type BroadcastPreview = { recipientCount?: number; skippedCount?: number; template?: { name?: string; languageCode?: string }; notes?: string[] };
 type BroadcastResponse = { preview?: BroadcastPreview; result?: { preview?: BroadcastPreview; queued?: number }; executed?: boolean; approval?: { id?: string } };
 
@@ -24,13 +27,23 @@ export default function CampaignsPage() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [overview, setOverview] = useState<CampaignsOverview | null>(null);
   const [waAccounts, setWaAccounts] = useState<WaAccount[]>([]);
+  const [waLoaded, setWaLoaded] = useState(false);
+  const [waError, setWaError] = useState<string | null>(null);
+  const [templates, setTemplates] = useState<WaTemplate[]>([]);
+  const [templatesLoaded, setTemplatesLoaded] = useState(false);
+  const [templatesError, setTemplatesError] = useState<string | null>(null);
+  const [sendMode, setSendMode] = useState<"log" | "live" | null>(null);
+  const [deliveryError, setDeliveryError] = useState<string | null>(null);
   const [form, setForm] = useState({ name: "", goal: "", budget: "" });
-  const [bc, setBc] = useState({ campaignId: "", whatsappAccountId: "", templateName: "hello_world", languageCode: "en_US" });
+  const [bc, setBc] = useState({ campaignId: "", whatsappAccountId: "", templateId: "" });
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [preview, setPreview] = useState<BroadcastPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
+
+  const activeWaAccounts = waAccounts.filter((a) => a.status === "active");
+  const selectedTemplate = templates.find((t) => t.id === bc.templateId) ?? null;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -41,12 +54,38 @@ export default function CampaignsPage() {
       setOverview((o.overview || o) as CampaignsOverview);
       if (list[0]) setBc(b => b.campaignId ? b : { ...b, campaignId: list[0].id });
     } catch (e: unknown) { setErr(getErrorMessage(e)); }
-    try {
-      const w = await api<WaAccountsResponse>("/whatsapp/accounts");
-      setWaAccounts(w.accounts || []);
-    } catch (e: unknown) {
+    // Load accounts, approved templates and delivery mode independently so a
+    // failure in one surfaces as its own error instead of a false
+    // "no account connected" claim when the list was never loaded.
+    const [waRes, tplRes, delRes] = await Promise.allSettled([
+      api<WaAccountsResponse>("/whatsapp/accounts"),
+      api<WaTemplatesResponse>("/whatsapp/templates?status=approved&limit=200"),
+      api<DeliveryModeResponse>("/whatsapp/delivery-mode"),
+    ]);
+    if (waRes.status === "fulfilled") {
+      setWaAccounts(waRes.value.accounts || []);
+      setWaLoaded(true);
+      setWaError(null);
+    } else {
       setWaAccounts([]);
-      setErr(prev => prev ?? getErrorMessage(e, "Could not load WhatsApp accounts. Broadcast setup may be incomplete."));
+      setWaLoaded(false);
+      setWaError(getErrorMessage(waRes.reason, "Could not load WhatsApp accounts."));
+    }
+    if (tplRes.status === "fulfilled") {
+      setTemplates(tplRes.value.items || []);
+      setTemplatesLoaded(true);
+      setTemplatesError(null);
+    } else {
+      setTemplates([]);
+      setTemplatesLoaded(false);
+      setTemplatesError(getErrorMessage(tplRes.reason, "Could not load approved templates."));
+    }
+    if (delRes.status === "fulfilled") {
+      setSendMode(delRes.value.sendMode === "live" ? "live" : delRes.value.sendMode === "log" ? "log" : null);
+      setDeliveryError(delRes.value.sendMode === "live" || delRes.value.sendMode === "log" ? null : "Delivery mode response did not include a recognised sendMode.");
+    } else {
+      setSendMode(null);
+      setDeliveryError(getErrorMessage(delRes.reason, "Could not load delivery mode."));
     }
     setLoading(false);
   }, []);
@@ -73,17 +112,21 @@ export default function CampaignsPage() {
 
   const broadcast = async (dryRun: boolean) => {
     if (!bc.campaignId) { setErr("Select a campaign."); return; }
-    if (!bc.templateName.trim()) { setErr("Template name is required."); return; }
-    if (waAccounts.length === 0) { setErr("No WhatsApp account connected. Connect an active WhatsApp account first (Settings/WhatsApp setup) before running a broadcast."); return; }
+    if (!selectedTemplate) { setErr(templatesError ? `Approved templates could not be loaded: ${templatesError}` : "Select an approved template."); return; }
+    if (!waLoaded) { setErr(waError ? `WhatsApp accounts could not be loaded: ${waError}` : "WhatsApp account list has not loaded yet."); return; }
+    if (activeWaAccounts.length === 0) { setErr("No active WhatsApp account connected. Connect an active WhatsApp account first (Settings/WhatsApp setup) before running a broadcast."); return; }
+    if (bc.whatsappAccountId && !activeWaAccounts.some((a) => a.id === bc.whatsappAccountId)) { setErr("Selected WhatsApp account is not active. Select an active account or use automatic selection."); return; }
+    if (!dryRun && !sendMode) { setErr(deliveryError ? `Delivery mode unavailable: ${deliveryError}` : "Delivery mode has not loaded yet."); return; }
     setBusy(true); setErr(null); setMsg(null); setPreview(null);
     try {
-      const body: { template: { name: string; languageCode: string }; dryRun: boolean; whatsappAccountId?: string } = { template: { name: bc.templateName.trim(), languageCode: bc.languageCode.trim() || "en_US" }, dryRun };
+      const body: { template: { name: string; languageCode: string }; dryRun: boolean; whatsappAccountId?: string } = { template: { name: selectedTemplate.name, languageCode: selectedTemplate.languageCode }, dryRun };
       if (bc.whatsappAccountId) body.whatsappAccountId = bc.whatsappAccountId;
       const res = await api<BroadcastResponse>(`/campaigns/${bc.campaignId}/broadcast`, { method: "POST", body: JSON.stringify(body) });
       const p = res.preview || res.result?.preview;
       if (p) setPreview(p);
       if (dryRun) setMsg(`Dry run complete: ${p?.recipientCount ?? 0} eligible recipient(s), ${p?.skippedCount ?? 0} skipped.`);
-      else setMsg(res.executed ? `Broadcast queued (${res.result?.queued ?? 0} message(s)).` : `Approval requested (${res.approval?.id?.slice(0, 8) || "pending"}). Review it in Approvals.`);
+      else if (res.executed) setMsg(sendMode === "log" ? `Broadcast recorded/queued in NEXUS (${res.result?.queued ?? 0} message(s)). Nothing will be delivered to WhatsApp in log mode.` : `Broadcast queued (${res.result?.queued ?? 0} message(s)).`);
+      else setMsg(`Approval requested (${res.approval?.id?.slice(0, 8) || "pending"}). Review it in Approvals.`);
     } catch (e: unknown) { setErr(getErrorMessage(e, "Broadcast request failed.")); }
     finally { setBusy(false); }
   };
@@ -96,8 +139,8 @@ export default function CampaignsPage() {
       {loading && <LoadingState label="Loading campaigns..." />}
       <div className="grid lg:grid-cols-3 gap-6">
         <section className="card p-5 lg:col-span-2 space-y-4">
-          <div className="rounded-xl border bg-blue-50/60 border-blue-200 p-3 text-sm text-slate-700">
-            <span className="font-medium text-slate-900">Bring your own content:</span> Upload or link images/videos in <a href="/content" className="text-blue-700 underline">Content</a> and reuse them as ad creatives in <a href="/ads" className="text-blue-700 underline">Ads</a>. AI generation is optional.
+          <div className="rounded-xl border bg-emerald-50/60 border-emerald-200 p-3 text-sm text-slate-700">
+            <span className="font-medium text-slate-900">Bring your own content:</span> Upload or link images/videos in <a href="/content" className="text-emerald-700 underline">Content</a> and reuse them as ad creatives in <a href="/ads" className="text-emerald-700 underline">Ads</a>. AI generation is optional.
           </div>
           <div>
             <h2 className="font-semibold mb-3">Create campaign (with budget)</h2>
@@ -127,18 +170,23 @@ export default function CampaignsPage() {
         </section>
         <section className="card p-5 space-y-4">
           <h2 className="font-semibold">WhatsApp broadcast</h2>
-          <p className="text-sm text-slate-500">Sends approved templates to opted-in contacts (policy & approval gated).</p>
-          {waAccounts.length === 0 && !loading && <Alert variant="warning">No active WhatsApp account found. Connect an account before running a broadcast.</Alert>}
+          <p className="text-sm text-slate-500">{sendMode === "log" ? "Log/test mode: broadcasts are recorded/queued in NEXUS only and are not delivered to WhatsApp. Uses approved templates for opted-in contacts (policy & approval gated)." : sendMode === "live" ? "Live mode: sends approved templates to opted-in contacts (policy & approval gated); delivery still depends on provider acceptance." : "Approved templates for opted-in contacts (policy & approval gated). Delivery mode is still being checked."}</p>
+          {deliveryError && !loading && <Alert variant="error">Delivery mode could not be loaded: {deliveryError}</Alert>}
+          {!sendMode && !deliveryError && loading && <p className="text-sm text-slate-500" role="status">Checking delivery mode…</p>}
+          {waError && !loading && <Alert variant="error">WhatsApp accounts could not be loaded: {waError}</Alert>}
+          {waLoaded && !waError && activeWaAccounts.length === 0 && !loading && <Alert variant="warning">No active WhatsApp account found. Connect an account before running a broadcast.</Alert>}
           <div><label className="label">Campaign</label><select className="input" value={bc.campaignId} onChange={e => setBc({ ...bc, campaignId: e.target.value })}><option value="">Select campaign</option>{campaigns.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
-          <div><label className="label">WhatsApp account</label><select className="input" value={bc.whatsappAccountId} onChange={e => setBc({ ...bc, whatsappAccountId: e.target.value })}><option value="">Auto (first active)</option>{waAccounts.map((a) => <option key={a.id} value={a.id}>{a.displayPhone || a.phoneNumberId || a.id} {a.status ? `(${a.status})` : ""}</option>)}</select></div>
-          <div><label className="label">Template name</label><input className="input" value={bc.templateName} onChange={e => setBc({ ...bc, templateName: e.target.value })} /></div>
-          <div><label className="label">Language</label><input className="input" value={bc.languageCode} onChange={e => setBc({ ...bc, languageCode: e.target.value })} /></div>
-          <div className="flex gap-2"><button className="btn-secondary flex-1" onClick={() => broadcast(true)} disabled={busy}>{busy ? "Working…" : "Dry run"}</button><button className="btn-primary flex-1" onClick={() => broadcast(false)} disabled={busy}>{busy ? "Working…" : "Request/Send"}</button></div>
+          <div><label className="label">WhatsApp account</label><select className="input" value={bc.whatsappAccountId} onChange={e => setBc({ ...bc, whatsappAccountId: e.target.value })} disabled={!waLoaded}><option value="">Auto (active account selected by server)</option>{activeWaAccounts.map((a) => <option key={a.id} value={a.id}>{a.displayPhone || a.phoneNumberId || a.id} {a.status ? `(${a.status})` : ""}</option>)}</select>{waAccounts.length > activeWaAccounts.length && <p className="text-xs text-slate-500 mt-1">Only active accounts are listed ({activeWaAccounts.length} active of {waAccounts.length} loaded).</p>}</div>
+          <div><label className="label">Approved template</label><select className="input" value={bc.templateId} onChange={e => setBc({ ...bc, templateId: e.target.value })} disabled={Boolean(templatesError)}><option value="">{loading ? "Loading templates…" : templatesError ? "Templates unavailable" : "Select an approved template"}</option>{templates.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.languageCode}</option>)}</select></div>
+          {templatesError && !loading && <Alert variant="error">Approved templates could not be loaded: {templatesError}</Alert>}
+          {templatesLoaded && !templatesError && templates.length === 0 && !loading && <p className="text-xs text-slate-500">No approved templates available. Create/approve a template in Settings before running a broadcast.</p>}
+          {selectedTemplate?.bodyPreview && <p className="text-xs text-slate-500 line-clamp-3">{selectedTemplate.bodyPreview}</p>}
+          <div className="flex gap-2"><button className="btn-secondary flex-1" onClick={() => broadcast(true)} disabled={busy}>{busy ? "Working…" : "Dry run"}</button><button className="btn-primary flex-1" onClick={() => broadcast(false)} disabled={busy || !sendMode}>{busy ? "Working…" : sendMode === "log" ? "Record / Request approval" : "Request/Send"}</button></div>
           {preview && (
             <div className="rounded-xl border bg-slate-50 p-3 text-sm space-y-1">
               <div className="font-medium text-slate-800">Preview</div>
               <div className="text-slate-600">Recipients: <b>{preview.recipientCount ?? 0}</b> · Skipped: <b>{preview.skippedCount ?? 0}</b></div>
-              {preview.template && <div className="text-slate-600">Template: {preview.template.name} ({preview.template.languageCode})</div>}
+              {preview.template && <div className="text-slate-600">Template: {preview.template.name || "—"} ({preview.template.languageCode || "—"})</div>}
               {Array.isArray(preview.notes) && <ul className="mt-1 list-disc pl-5 text-xs text-slate-500 space-y-1">{preview.notes.map((n: string, i: number) => <li key={i}>{n}</li>)}</ul>}
             </div>
           )}

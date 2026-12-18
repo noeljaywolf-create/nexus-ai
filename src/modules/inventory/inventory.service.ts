@@ -60,8 +60,8 @@ export async function createInventoryItem(organizationId: string, userId: string
 
 export async function listInventory(organizationId: string, userId: string | null, query: ListInventoryQuery): Promise<{ items: InventoryItemDto[]; total: number }> {
   return withTenantTransaction(organizationId, userId, async (client) => {
-    const params: unknown[] = [];
-    const clauses: string[] = [];
+    const params: unknown[] = [organizationId];
+    const clauses: string[] = ["organization_id = $1"];
     if (query.status) { params.push(query.status); clauses.push(`status = $${params.length}`); }
     if (query.inStock !== undefined) {
       clauses.push(query.inStock ? `(NOT track_stock OR stock_quantity > 0)` : `(track_stock AND stock_quantity <= 0)`);
@@ -77,7 +77,7 @@ export async function listInventory(organizationId: string, userId: string | nul
 
 export async function getInventoryItem(organizationId: string, userId: string | null, id: string): Promise<InventoryItemDto> {
   return withTenantTransaction(organizationId, userId, async (client) => {
-    const { rows } = await client.query("SELECT * FROM inventory_items WHERE id = $1", [id]);
+    const { rows } = await client.query("SELECT * FROM inventory_items WHERE id = $1 AND organization_id = $2", [id, organizationId]);
     if (!rows[0]) throw notFound("Inventory item not found");
     return toDto(rows[0] as Record<string, unknown>);
   });
@@ -86,7 +86,7 @@ export async function getInventoryItem(organizationId: string, userId: string | 
 export async function updateInventoryItem(organizationId: string, userId: string, id: string, input: UpdateInventoryItemInput): Promise<InventoryItemDto> {
   return withTenantTransaction(organizationId, userId, async (client) => {
     const sets: string[] = [];
-    const params: unknown[] = [id];
+    const params: unknown[] = [id, organizationId];
     const add = (col: string, value: unknown) => { params.push(value); sets.push(`${col} = $${params.length}`); };
     if (input.name !== undefined) add("name", input.name);
     if (input.sku !== undefined) add("sku", input.sku);
@@ -101,7 +101,7 @@ export async function updateInventoryItem(organizationId: string, userId: string
     if (sets.length === 0) return getInventoryItem(organizationId, userId, id);
     sets.push("updated_at = now()");
     try {
-      const { rows } = await client.query(`UPDATE inventory_items SET ${sets.join(", ")} WHERE id = $1 RETURNING *`, params);
+      const { rows } = await client.query(`UPDATE inventory_items SET ${sets.join(", ")} WHERE id = $1 AND organization_id = $2 RETURNING *`, params);
       if (!rows[0]) throw notFound("Inventory item not found");
       await recordAudit({ organizationId, actorUserId: userId, action: "inventory.updated", resourceType: "inventory_item", resourceId: id, metadata: { fields: Object.keys(input) } }, client);
       return toDto(rows[0] as Record<string, unknown>);
@@ -114,21 +114,97 @@ export async function updateInventoryItem(organizationId: string, userId: string
 
 export async function deleteInventoryItem(organizationId: string, userId: string, id: string): Promise<void> {
   await withTenantTransaction(organizationId, userId, async (client) => {
-    const result = await client.query("DELETE FROM inventory_items WHERE id = $1", [id]);
+    const result = await client.query("DELETE FROM inventory_items WHERE id = $1 AND organization_id = $2", [id, organizationId]);
     if (!result.rowCount) throw notFound("Inventory item not found");
     await recordAudit({ organizationId, actorUserId: userId, action: "inventory.deleted", resourceType: "inventory_item", resourceId: id, metadata: {} }, client);
   });
 }
 
-/** Compact summary for AI prompts; tenant-scoped when called with a tenant client. */
-export async function getInventoryPromptContext(client: pg.PoolClient, limit = 40): Promise<string | null> {
+export interface InventoryImportFailure { row: number; reason: string }
+
+/**
+ * Bulk CSV import (server-side, one transaction). Every row is validated and
+ * reported: missing names, unparseable prices/currencies/stock, unknown
+ * statuses, and duplicate SKUs fail that row with a reason instead of being
+ * silently skipped or coerced. Per-row savepoints keep one bad row from
+ * poisoning the batch.
+ */
+export async function importInventoryItems(
+  organizationId: string,
+  userId: string,
+  rows: Array<Record<string, unknown>>,
+): Promise<{ imported: InventoryItemDto[]; failed: InventoryImportFailure[] }> {
+  return withTenantTransaction(organizationId, userId, async (client) => {
+    const imported: InventoryItemDto[] = [];
+    const failed: InventoryImportFailure[] = [];
+    const cell = (row: Record<string, unknown>, ...keys: string[]): string => {
+      for (const k of keys) {
+        const v = row[k];
+        if (typeof v === "string" && v.trim()) return v.trim();
+        if (typeof v === "number" && Number.isFinite(v)) return String(v);
+      }
+      return "";
+    };
+    for (let i = 0; i < rows.length; i++) {
+      const rowNo = i + 1;
+      const row = rows[i] ?? {};
+      const name = cell(row, "name", "title", "product", "item", "product_name", "item_name");
+      if (!name) { failed.push({ row: rowNo, reason: "Missing product name" }); continue; }
+      const priceRaw = cell(row, "price", "unit_price_cents", "unitPriceCents", "cost");
+      const centsKey = ["unit_price_cents", "unitPriceCents"].some((k) => row[k] !== undefined);
+      let unitPriceCents: number | null = null;
+      if (priceRaw) {
+        const n = Number(priceRaw.replace(/[^0-9.\-]/g, ""));
+        if (!Number.isFinite(n) || n < 0) { failed.push({ row: rowNo, reason: `Invalid price "${priceRaw}"` }); continue; }
+        unitPriceCents = centsKey ? Math.round(n) : Math.round(n * 100);
+      }
+      const currencyRaw = cell(row, "currency");
+      const currency = (currencyRaw || "USD").toUpperCase().slice(0, 3);
+      if (!/^[A-Z]{3}$/.test(currency)) { failed.push({ row: rowNo, reason: `Invalid currency "${currencyRaw}"` }); continue; }
+      const stockRaw = cell(row, "stockquantity", "stock_quantity", "stockQuantity", "quantity");
+      let stockQuantity = 0;
+      if (stockRaw) {
+        const n = Number(stockRaw.replace(/[^0-9.\-]/g, ""));
+        if (!Number.isFinite(n) || n < 0) { failed.push({ row: rowNo, reason: `Invalid stock quantity "${stockRaw}"` }); continue; }
+        stockQuantity = Math.trunc(n);
+      }
+      const statusRaw = cell(row, "status").toLowerCase();
+      if (statusRaw && !["active", "inactive", "archived"].includes(statusRaw)) {
+        failed.push({ row: rowNo, reason: `Invalid status "${statusRaw}"` }); continue;
+      }
+      const trackRaw = cell(row, "trackstock", "track_stock", "trackStock").toLowerCase();
+      const trackStock = trackRaw ? !(trackRaw === "false" || trackRaw === "0" || trackRaw === "no") : true;
+      try {
+        await client.query("SAVEPOINT import_row");
+        const { rows: inserted } = await client.query(
+          `INSERT INTO inventory_items
+             (organization_id, name, sku, description, category, unit_price_cents, currency, stock_quantity, track_stock, status, attributes)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+          [organizationId, name, cell(row, "sku") || null, cell(row, "description") || null, cell(row, "category") || null,
+            unitPriceCents, currency, stockQuantity, trackStock, statusRaw || "active", JSON.stringify({})],
+        );
+        await client.query("RELEASE SAVEPOINT import_row");
+        imported.push(toDto(inserted[0] as Record<string, unknown>));
+      } catch (error) {
+        await client.query("ROLLBACK TO SAVEPOINT import_row").catch(() => undefined);
+        const reason = (error as { code?: string }).code === "23505" ? "Duplicate SKU" : ((error as Error).message || "Insert failed").slice(0, 200);
+        failed.push({ row: rowNo, reason });
+      }
+    }
+    await recordAudit({ organizationId, actorUserId: userId, action: "inventory.imported", resourceType: "inventory_item", resourceId: organizationId, metadata: { imported: imported.length, failed: failed.length } }, client);
+    return { imported, failed };
+  });
+}
+
+/** Compact summary for AI prompts; explicitly tenant-scoped (never relies on RLS alone). */
+export async function getInventoryPromptContext(client: pg.PoolClient, organizationId: string, limit = 40): Promise<string | null> {
   const { rows } = await client.query(
     `SELECT name, sku, category, unit_price_cents, currency, stock_quantity, track_stock, status, description
      FROM inventory_items
-     WHERE status = 'active'
+     WHERE organization_id = $1 AND status = 'active'
      ORDER BY updated_at DESC
-     LIMIT $1`,
-    [limit],
+     LIMIT $2`,
+    [organizationId, limit],
   );
   if (rows.length === 0) return null;
   const lines = rows.map((row) => {

@@ -1,5 +1,9 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // Production serving (npm start): gzip responses explicitly; static chunks
+  // already/properly get immutable caching from Next's defaults.
+  compress: true,
+  poweredByHeader: false,
   async rewrites() {
     // Optional same-origin preview proxy: never ship credentials in a public
     // NEXT_PUBLIC_* variable or require a second ngrok endpoint for the API.

@@ -7,9 +7,25 @@ import { verifyMarketingAccess } from './marketing.verification.js';
 import type { z } from 'zod';
 
 const providers:MarketingProvider[]=['ga4','google_ads','meta_ads','search_console','bigquery'];
-function unpack(row:any):Record<string,string> { return row ? JSON.parse(decryptSecret(row.secrets_encrypted)) : {}; }
+
+/**
+ * Stored credentials are isolated per integration. A rotated/legacy/corrupt
+ * ciphertext must never crash an unrelated settings read: it is surfaced as
+ * keyError/credentialState so the UI can ask for a reconnect. Empty secrets
+ * are never presented as a valid connection.
+ */
+function unpack(row:any):{secrets:Record<string,string>;keyError:boolean} {
+  if(!row?.secrets_encrypted) return {secrets:{},keyError:false};
+  try {
+    const parsed=JSON.parse(decryptSecret(row.secrets_encrypted));
+    return {secrets:parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed as Record<string,string>:{},keyError:false};
+  } catch {
+    return {secrets:{},keyError:true};
+  }
+}
+
 function publicRow(provider:MarketingProvider,row:any) {
-  const secrets=unpack(row);
+  const {secrets,keyError}=unpack(row);
   const capabilities = {
     ga4: { liveSync:false, liveConversions:false, liveAdPublishing:false, readAccess:true, reporting:true, setup:'connect_google' },
     google_ads: { liveSync:false, liveConversions:false, liveAdPublishing:false, readAccess:true, reporting:'scaffold', setup:'manual_or_advanced' },
@@ -18,10 +34,12 @@ function publicRow(provider:MarketingProvider,row:any) {
     bigquery: { liveSync:false, liveConversions:false, liveAdPublishing:false, readAccess:false, reporting:'enterprise_scaffold', setup:'advanced' },
   } as const;
   const cap = capabilities[provider];
+  const credentialState = !row ? 'not_configured' : keyError ? 'invalid' : secretNames[provider].some(k=>Boolean(secrets[k])) ? 'available' : 'missing';
   return {provider,config:row?.config??{},hasSecrets:Object.fromEntries(secretNames[provider].map(k=>[k,Boolean(secrets[k])])),
-    status:!row?'not_configured':provider==='bigquery'?'configured_scaffold':row.verified_at?'read_access_verified':row.verification?'check_failed':'saved_unverified',
-    verifiedAt:provider==='bigquery'?null:row?.verified_at?.toISOString()??null,lastCheckedAt:row?.last_checked_at?.toISOString()??null,
-    verification:row?.verification??null,revision:row?.revision??0,
+    keyError,credentialState,
+    status:!row?'not_configured':keyError?'credentials_invalid':provider==='bigquery'?'configured_scaffold':row.verified_at?'read_access_verified':row.verification?'check_failed':'saved_unverified',
+    verifiedAt:provider==='bigquery'||keyError?null:row?.verified_at?.toISOString()??null,lastCheckedAt:row?.last_checked_at?.toISOString()??null,
+    verification:keyError?null:row?.verification??null,revision:row?.revision??0,
     liveSync:cap.liveSync,liveConversions:cap.liveConversions,liveAdPublishing:cap.liveAdPublishing,
     capabilities:cap};
 }
@@ -43,13 +61,20 @@ export async function saveMarketingConfiguration(org:string,user:string,provider
     // Serializes first inserts as well as updates, without holding a network transaction.
     await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`${org}:marketing:${provider}`]);
     const old=(await c.query('SELECT * FROM marketing_integrations WHERE organization_id=$1 AND provider=$2 FOR UPDATE',[org,provider])).rows[0];
-    const secrets=unpack(old);
+    const unpacked=unpack(old);
+    // Never silently replace an unreadable credential with an empty one. An
+    // explicit re-entry of at least one credential (or an explicit clear) is
+    // required to repair the stored record.
+    if(unpacked.keyError && input.clearSecrets.length===0 &&
+       !Object.values(input.secrets??{}).some(v=>typeof v==='string'&&v.trim().length>0))
+      throw conflict('Stored credentials cannot be read. Re-enter the credentials for this provider to repair the connection. Nothing was changed.');
+    const secrets={...unpacked.secrets};
     for(const k of input.clearSecrets) delete secrets[k];
     Object.assign(secrets,input.secrets??{});
     const {rows}=await c.query(`INSERT INTO marketing_integrations (organization_id,provider,config,secrets_encrypted) VALUES ($1,$2,$3,$4)
       ON CONFLICT (organization_id,provider) DO UPDATE SET config=$3,secrets_encrypted=$4,revision=marketing_integrations.revision+1,
       verified_at=NULL,last_checked_at=NULL,verification=NULL,updated_at=now() RETURNING *`,[org,provider,JSON.stringify(config),encryptSecret(JSON.stringify(secrets))]);
-    await recordAudit({organizationId:org,actorUserId:user,action:'marketing.configuration_saved',resourceType:'marketing_integration',metadata:{provider,revision:rows[0].revision,clearedSecretNames:input.clearSecrets}},c);
+    await recordAudit({organizationId:org,actorUserId:user,action:'marketing.configuration_saved',resourceType:'marketing_integration',metadata:{provider,revision:rows[0].revision,clearedSecretNames:input.clearSecrets,credentialRepair:unpacked.keyError}},c);
     return {integration:publicRow(provider,rows[0])};
   });
 }
@@ -59,7 +84,9 @@ export async function verifyMarketingConfiguration(org:string,user:string,provid
   if(!snapshot) throw notFound('Save provider configuration before verifying');
   if(provider==='meta_ads' && !snapshot.config?.adAccountId) throw badRequest('Choose your Meta ad account before checking read access.');
   if(provider==='search_console' && !snapshot.config?.siteUrl) throw badRequest('Choose your Search Console site before checking read access.');
-  const verification=await verifyMarketingAccess(provider,parseMarketingConfig(provider,snapshot.config),unpack(snapshot));
+  const unpacked=unpack(snapshot);
+  if(unpacked.keyError) throw conflict('Stored credentials cannot be read. Re-enter the credentials for this provider before checking access.');
+  const verification=await verifyMarketingAccess(provider,parseMarketingConfig(provider,snapshot.config),unpacked.secrets);
   return withTenantTransaction(org,user,async c=>{
     const {rows}=await c.query(`UPDATE marketing_integrations SET verification=$4,last_checked_at=$5,verified_at=CASE WHEN $6 THEN $5::timestamptz ELSE NULL END
       WHERE organization_id=$1 AND provider=$2 AND revision=$3 RETURNING *`,[org,provider,snapshot.revision,JSON.stringify(verification),verification.checkedAt,verification.ok]);

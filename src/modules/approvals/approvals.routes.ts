@@ -14,7 +14,11 @@ export async function approvalRoutes(app: FastifyInstance): Promise<void> {
     return { policy: await getAutomationPolicy(request.orgId!, request.authUser!.id) };
   });
 
-  app.put("/automation/policy", { preHandler: [requirePermission("approval:manage")] }, async (request) => {
+  // Policy writes can switch auto-send/auto-publish guardrails off, so they are
+  // owner-only: "approval:policy" is granted to no role explicitly, which (with
+  // the owner "*" wildcard) makes this effectively owner-only. Managers/admins
+  // keep approval:manage (deciding requests) but cannot rewrite the guardrails.
+  app.put("/automation/policy", { preHandler: [requirePermission("approval:policy")] }, async (request) => {
     const input = automationPolicySchema.parse(request.body ?? {});
     return { policy: await upsertAutomationPolicy(request.orgId!, request.authUser!.id, input) };
   });
@@ -31,6 +35,11 @@ export async function approvalRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/approvals", { preHandler: [requirePermission("approval:manage")] }, async (request, reply) => {
     const input = createApprovalRequestSchema.parse(request.body);
+    // The generic endpoint must not bypass automation policy: a blocked action
+    // can never enter the approval queue through this route. (Domain services
+    // already evaluate before calling createApprovalRequest directly.)
+    const evaluation = await evaluateAction(request.orgId!, request.authUser!.id, input);
+    if (evaluation.decision === "blocked") return reply.code(400).send({ error: evaluation.reason });
     const created = await createApprovalRequest(request.orgId!, request.authUser!.id, input);
     return reply.code(201).send({ request: created });
   });

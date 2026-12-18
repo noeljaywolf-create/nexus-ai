@@ -159,7 +159,9 @@ export async function getSearchConsoleReport(organizationId: string, userId: str
   const result = {
     connected: true,
     required: false,
-    reportingAvailable: true,
+    // Only claim reporting is available when the overview query actually
+    // returned (a genuine zero-row response yields a zero overview object).
+    reportingAvailable: overview != null,
     provider: "search_console",
     siteUrl,
     periodDays: normalizedDays,
@@ -176,6 +178,6 @@ export async function getSearchConsoleReport(organizationId: string, userId: str
       "Queries/impressions/clicks/CTR/position come from Search Console, not GA4.",
     ],
   };
-  cacheSet(cacheKey, result);
+  if (errors.length === 0) cacheSet(cacheKey, result);
   return result;
 }

@@ -8,7 +8,7 @@ import { getActiveAccount, getAccountById } from "./whatsapp.accounts.js";
 import { enqueueOutbound } from "./outbound.service.js";
 import { cancelUnsent, lockConversation } from "./conversation-controls.js";
 import type { ConversationMessagesQuery, ListConversationsQuery, MediaInput, TemplateInput } from "./whatsapp.schemas.js";
-import { getAiConfigRow, toAgentConfig } from "../ai/ai.service.js";
+import { aiBudgetExceeded, getAiConfigRow, recordAiUsage, safeAgentConfigFromRow } from "../ai/ai.service.js";
 import { generateAssist, type AgentAssist } from "../ai/assist.js";
 import { getInventoryPromptContext } from "../inventory/inventory.service.js";
 import { getActiveLearnedKnowledgeContext } from "../learning/learning.service.js";
@@ -648,7 +648,8 @@ export async function getConversationAssist(
   userId: string | null,
   conversationId: string,
 ): Promise<{ assist: AgentAssist; conversation: ConversationDto }> {
-  return withTenantTransaction(organizationId, userId, async (client) => {
+  // Snapshot reads in a short tx, LLM call with NO tx held, snapshot write in a second tx.
+  const snapshot = await withTenantTransaction(organizationId, userId, async (client) => {
     await assertConversationAccess(client, organizationId, userId, conversationId);
     const { rows } = await client.query(
       `${CONVERSATION_SELECT} WHERE c.id = $1`,
@@ -662,8 +663,8 @@ export async function getConversationAssist(
        FROM messages
         WHERE conversation_id = $1 AND body IS NOT NULL AND direction IN ('inbound','outbound')
           AND type <> 'note' AND status NOT IN ('draft','cancelled')
-       ORDER BY created_at DESC, id DESC
-       LIMIT 40`,
+        ORDER BY created_at DESC, id DESC
+        LIMIT 40`,
       [conversationId],
     );
 
@@ -675,28 +676,36 @@ export async function getConversationAssist(
 
     const configRow = await getAiConfigRow(organizationId, client);
     const config = configRow
-      ? toAgentConfig(configRow)
+      ? safeAgentConfigFromRow(configRow)
       : { provider: "fallback", model: null, apiKey: null, baseUrl: null, systemPrompt: null, knowledge: null, temperature: 0.3, handoffThreshold: 40 };
 
     const { rows: orgRows } = await client.query("SELECT name FROM organizations WHERE id = $1", [organizationId]);
     const { rows: campRows } = row.campaign_id
       ? await client.query("SELECT goal FROM campaigns WHERE id = $1", [row.campaign_id])
       : { rows: [] as any[] };
-    const inventoryContext = await getInventoryPromptContext(client).catch(() => null);
-    const learnedContext = await getActiveLearnedKnowledgeContext(client).catch(() => null);
+    const inventoryContext = await getInventoryPromptContext(client, organizationId).catch(() => null);
+    const learnedContext = await getActiveLearnedKnowledgeContext(client, organizationId).catch(() => null);
     const combinedContext = [inventoryContext, learnedContext].filter(Boolean).join("\n\n") || null;
+    const budgetExceeded = await aiBudgetExceeded(client, organizationId);
+    return { row, mapped, config, organizationName: (orgRows[0]?.name as string | undefined) ?? "this business", campaignGoal: (campRows[0]?.goal as string | null) ?? null, combinedContext, budgetExceeded };
+  });
 
-    const assist = await generateAssist({
-      organizationName: (orgRows[0]?.name as string | undefined) ?? "this business",
-      contactName: (row.contact_name as string | null) ?? null,
-      campaignGoal: (campRows[0]?.goal as string | null) ?? null,
-      conversationStatus: row.status as string,
-      automationPaused: Boolean(row.automation_paused),
-      config,
-      messages: mapped,
-      inventoryContext: combinedContext,
-    });
+  const llmConfig = snapshot.budgetExceeded ? { ...snapshot.config, provider: "fallback" } : snapshot.config;
+  const startedAt = Date.now();
+  const assist = await generateAssist({
+    organizationName: snapshot.organizationName,
+    contactName: (snapshot.row.contact_name as string | null) ?? null,
+    campaignGoal: snapshot.campaignGoal,
+    conversationStatus: snapshot.row.status as string,
+    automationPaused: Boolean(snapshot.row.automation_paused),
+    config: llmConfig,
+    messages: snapshot.mapped,
+    inventoryContext: snapshot.combinedContext,
+  });
+  const latencyMs = Date.now() - startedAt;
 
+  return withTenantTransaction(organizationId, userId, async (client) => {
+    await assertConversationAccess(client, organizationId, userId, conversationId);
     const snap = await client.query(
       `INSERT INTO conversation_assist_snapshots
          (organization_id, conversation_id, actor_user_id, provider, fallback, intent, confidence, summary, next_best_action, suggested_replies, payload)
@@ -705,8 +714,11 @@ export async function getConversationAssist(
       [organizationId, conversationId, userId, assist.provider, assist.fallback, assist.intent, assist.confidence, assist.summary, assist.nextBestAction, JSON.stringify(assist.suggestedReplies), JSON.stringify({ source: "conversation_assist" })],
     );
     assist.snapshotId = snap.rows[0].id as string;
-
-    return { assist, conversation: toConversationDto(row) };
+    await recordAiUsage(client, {
+      organizationId, userId, capability: "chat", provider: assist.provider, model: snapshot.config.model,
+      usage: assist.usage, latencyMs, source: "assist", forceRecord: true,
+    });
+    return { assist, conversation: toConversationDto(snapshot.row) };
   });
 }
 

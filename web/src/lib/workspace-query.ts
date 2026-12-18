@@ -35,5 +35,9 @@ export function useWorkspaceQuery<T>(path: string | null, revision = 0, interval
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [key, path, orgId, userId, revision, interval]);
   const current = path && orgId && userId && state?.key === key ? state : null;
-  return { data: current?.data ?? null, error: current?.error ?? null, loading: Boolean(path && orgId && userId && !current) };
+  // Additive: `isStale` is true when previous data is retained after a failed
+  // refresh for the same key, so consumers can render a stale-data notice
+  // instead of silently presenting last-known values as current.
+  const isStale = Boolean(current?.error && current.data != null);
+  return { data: current?.data ?? null, error: current?.error ?? null, loading: Boolean(path && orgId && userId && !current), isStale };
 }

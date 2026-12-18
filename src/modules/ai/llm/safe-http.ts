@@ -6,24 +6,45 @@ import { env } from "../../../config/env.js";
 import { normalizeBaseUrl, parseBaseUrls } from "../../../config/outbound-urls.js";
 import { badRequest } from "../../../errors.js";
 
-type Provider = "openai" | "anthropic" | "gemini" | "ollama";
-const defaults: Record<Provider, string> = {
+import { adapterKindFor, catalogueBaseUrlsForKind, catalogueById, type AdapterKind } from "../../../config/provider-catalogue.js";
+
+type Provider = string; // catalogue provider id (e.g. "groq"); resolved to an adapter kind below
+
+const defaultsByKind: Record<AdapterKind, string> = {
+  fallback: "",
   openai: "https://api.openai.com",
   anthropic: "https://api.anthropic.com",
   gemini: "https://generativelanguage.googleapis.com",
   ollama: "http://127.0.0.1:11434",
 };
 
+function envAllowlistFor(provider: string, kind: AdapterKind): string {
+  const perProvider =
+    provider === "groq" ? env.LLM_GROQ_BASE_URLS
+      : provider === "openrouter" ? env.LLM_OPENROUTER_BASE_URLS
+        : "";
+  const perKind =
+    kind === "openai" ? env.LLM_OPENAI_BASE_URLS
+      : kind === "anthropic" ? env.LLM_ANTHROPIC_BASE_URLS
+        : kind === "gemini" ? env.LLM_GEMINI_BASE_URLS
+          : kind === "ollama" ? env.LLM_OLLAMA_BASE_URLS
+            : "";
+  return [perKind, perProvider].filter(Boolean).join(",");
+}
+
 export function approvedLlmBaseUrl(provider: Provider, requested: string | null): string {
+  const kind = adapterKindFor(provider);
+  if (kind === "fallback") throw badRequest("Fallback provider has no remote route", "LLM_URL_BLOCKED");
+  const entry = catalogueById(provider);
   let base: string;
-  try { base = normalizeBaseUrl(requested ?? defaults[provider]); }
+  try { base = normalizeBaseUrl(requested ?? entry?.baseUrl ?? defaultsByKind[kind]); }
   catch { throw badRequest("Invalid AI provider base URL", "LLM_URL_BLOCKED"); }
-  const approved = parseBaseUrls(
-    provider === "openai" ? env.LLM_OPENAI_BASE_URLS
-      : provider === "anthropic" ? env.LLM_ANTHROPIC_BASE_URLS
-        : provider === "gemini" ? env.LLM_GEMINI_BASE_URLS
-          : env.LLM_OLLAMA_BASE_URLS,
-  );
+  // Approved routes = operator env allowlists extended with every catalogue
+  // route for this adapter kind (developer-configured routes in one place).
+  const approved = new Set<string>([
+    ...parseBaseUrls(envAllowlistFor(provider, kind)),
+    ...catalogueBaseUrlsForKind(kind).map((u) => { try { return normalizeBaseUrl(u); } catch { return u; } }),
+  ]);
   if (!approved.has(base)) throw badRequest("AI endpoint is not approved by the operator", "LLM_URL_BLOCKED");
   if (new URL(base).protocol !== "https:" && !parseBaseUrls(env.LLM_PRIVATE_BASE_URLS).has(base)) {
     throw badRequest("Plain HTTP AI endpoints need explicit private-endpoint approval", "LLM_URL_BLOCKED");
@@ -76,20 +97,45 @@ export async function resolveLlmDestination(provider: Provider, requested: strin
   return { base, address: addresses[0]!.address, family: isIP(addresses[0]!.address) };
 }
 
-/** Bounded JSON POST, TLS hostname validation, pinned DNS, and NO redirects. */
-export async function postLlmJson<T>(
+export class LlmHttpError extends Error {
+  readonly status: number;
+  readonly retryAfterMs?: number | undefined;
+  constructor(status: number, retryAfterMs?: number) {
+    super(`AI provider rejected request (HTTP ${status})`);
+    this.name = "LlmHttpError";
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
+function isRetryable(error: unknown): boolean {
+  if (error instanceof LlmHttpError) return RETRYABLE_STATUS.has(error.status);
+  const message = error instanceof Error ? error.message : "";
+  // Blocked-URL errors are configuration faults; retrying cannot help.
+  if (/not approved|Plain HTTP|Private or reserved|Invalid AI provider|Fallback provider/.test(message)) return false;
+  return /connection failed|could not be read|DNS resolution failed|timed out|aborted|socket|ECONN|ENOTFOUND|ETIMEDOUT|EAI_AGAIN/i.test(message);
+}
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function postOnce<T>(
   provider: Provider, baseUrl: string | null | undefined, path: string,
-  headers: Record<string, string>, body: unknown, timeoutMs: number,
+  headers: Record<string, string>, body: unknown, timeoutMs: number, externalSignal?: AbortSignal,
 ): Promise<T> {
-  const destination = await resolveLlmDestination(provider, baseUrl ?? null);
-  const url = new URL(`${destination.base}${path}`);
-  const bytes = Buffer.from(JSON.stringify(body));
-  return new Promise<T>((resolve, reject) => {
+  return resolveLlmDestination(provider, baseUrl ?? null).then((destination) => new Promise<T>((resolve, reject) => {
+    const url = new URL(`${destination.base}${path}`);
+    const bytes = Buffer.from(JSON.stringify(body));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error("AI provider request timed out")), timeoutMs);
+    const onExternalAbort = () => controller.abort(externalSignal?.reason instanceof Error ? externalSignal.reason : new Error("AI provider request aborted"));
+    if (externalSignal?.aborted) onExternalAbort();
+    else externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
+    const cleanup = () => { clearTimeout(timer); externalSignal?.removeEventListener("abort", onExternalAbort); };
     const send = url.protocol === "https:" ? httpsRequest : httpRequest;
     const request = send(url, {
       method: "POST", agent: false, family: destination.family,
       ...(url.protocol === "https:" ? { rejectUnauthorized: true } : {}),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: controller.signal,
       lookup: (_hostname, options, callback) => {
         if (options.all) callback(null, [{ address: destination.address, family: destination.family }]);
         else callback(null, destination.address, destination.family);
@@ -98,23 +144,57 @@ export async function postLlmJson<T>(
     }, (response) => {
       if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
         response.destroy();
-        reject(new Error(`AI provider rejected request (HTTP ${response.statusCode ?? 0})`));
+        cleanup();
+        const rawRetryAfter = response.headers["retry-after"];
+        const retrySeconds = rawRetryAfter ? Number(rawRetryAfter) : NaN;
+        reject(new LlmHttpError(response.statusCode ?? 0, Number.isFinite(retrySeconds) ? Math.min(retrySeconds * 1000, 10_000) : undefined));
         return;
       }
       const chunks: Buffer[] = [];
       let size = 0;
       response.on("data", (chunk: Buffer) => {
         size += chunk.length;
-        if (size > 2_000_000) { response.destroy(); reject(new Error("AI response exceeds size limit")); }
+        if (size > 2_000_000) { response.destroy(); cleanup(); reject(new Error("AI response exceeds size limit")); }
         else chunks.push(chunk);
       });
-      response.on("error", () => reject(new Error("AI response could not be read")));
+      response.on("error", () => { cleanup(); reject(new Error("AI response could not be read")); });
       response.on("end", () => {
+        cleanup();
         try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")) as T); }
         catch { reject(new Error("AI provider returned invalid JSON")); }
       });
     });
-    request.on("error", () => reject(new Error("AI provider connection failed")));
+    request.on("error", (err) => {
+      cleanup();
+      reject(controller.signal.aborted ? (err instanceof Error && err.message ? err : new Error("AI provider request aborted")) : new Error("AI provider connection failed"));
+    });
     request.end(bytes);
-  });
+  }));
+}
+
+/**
+ * Bounded JSON POST, TLS hostname validation, pinned DNS, and NO redirects.
+ * Transient failures (429/5xx/timeout/network) are retried up to 2 times with
+ * backoff+jitter honouring Retry-After; non-transient 4xx and operator-blocked
+ * URLs fail immediately. An external AbortSignal (caller deadline) cancels
+ * the in-flight request and stops further retries.
+ */
+export async function postLlmJson<T>(
+  provider: Provider, baseUrl: string | null | undefined, path: string,
+  headers: Record<string, string>, body: unknown, timeoutMs: number, signal?: AbortSignal,
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (signal?.aborted) throw new Error("AI provider request aborted");
+    try {
+      return await postOnce<T>(provider, baseUrl, path, headers, body, timeoutMs, signal);
+    } catch (error) {
+      lastError = error;
+      if (attempt === 2 || signal?.aborted || !isRetryable(error)) throw error;
+      const retryAfterMs = error instanceof LlmHttpError ? error.retryAfterMs : undefined;
+      const backoff = Math.min(500 * 2 ** attempt + Math.floor(Math.random() * 250), 5_000);
+      await sleep(retryAfterMs ?? backoff);
+    }
+  }
+  throw lastError;
 }

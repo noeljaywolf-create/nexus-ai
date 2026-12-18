@@ -30,7 +30,9 @@ export async function getOptimizationReport(organizationId: string, userId: stri
       map[row.event_type as string] = { count: Number(row.count), valueCents: Number(row.value_cents) };
     }
 
-    const orders = await client.query(`SELECT count(*)::int AS total, COALESCE(SUM(CASE WHEN status IN ('paid','fulfilled') THEN total_cents ELSE 0 END),0)::bigint AS paid_cents FROM orders`);
+    // Same paid-status set as the per-currency breakdown, so the aggregate and
+    // the breakdown always reconcile (they previously disagreed).
+    const orders = await client.query(`SELECT count(*)::int AS total, COALESCE(SUM(CASE WHEN status IN ('paid','fulfilled','completed') THEN total_cents ELSE 0 END),0)::bigint AS paid_cents FROM orders`);
     const ordersByCurrency = await client.query(`SELECT currency, count(*)::int AS total, COALESCE(SUM(CASE WHEN status IN ('paid','fulfilled','completed') THEN total_cents ELSE 0 END),0)::bigint AS paid_cents FROM orders GROUP BY currency ORDER BY total DESC`);
     const convs = await client.query(`SELECT count(*)::int AS open, count(*) FILTER (WHERE status='handoff')::int AS handoff FROM conversations WHERE status IN ('open','pending','handoff')`);
     const attention = await client.query(`SELECT count(*)::int AS pending_approvals FROM approval_requests WHERE status='pending'`);
@@ -126,7 +128,11 @@ export async function getOptimizationReport(organizationId: string, userId: stri
       summary: {
         campaigns: campaigns.rows.length,
         orders: Number(orders.rows[0]?.total ?? 0),
-        paidRevenueCents: Number(orders.rows[0]?.paid_cents ?? 0),
+        // A single cross-currency money total is invalid: expose it only when
+        // one currency is present, and always provide the per-currency split.
+        paidRevenueCents: ordersByCurrency.rows.length <= 1 ? Number(orders.rows[0]?.paid_cents ?? 0) : null,
+        paidRevenueByCurrency: ordersByCurrency.rows.map((r: any) => ({ currency: r.currency || "UNKNOWN", paidCents: Number(r.paid_cents) })),
+        paidRevenueMixedCurrency: ordersByCurrency.rows.length > 1,
         openConversations: openCount,
         handoffConversations: handoffCount,
         pendingApprovals,
@@ -173,7 +179,8 @@ export async function getOptimizationReport(organizationId: string, userId: stri
   if (!includeExternal) return { ...report, ga4: null, searchConsole: null, metaAds: null };
   // Provider HTTP must never hold a tenant DB transaction open. Fetch independently.
   const [ga4Result, searchResult, metaResult] = await Promise.allSettled([
-    getGa4DashboardReport(organizationId, userId, days, refresh),
+    // Internal summary use: 'summary' detail avoids the ~17-call full GA4 fan-out.
+    getGa4DashboardReport(organizationId, userId, days, refresh, "summary"),
     getSearchConsoleReport(organizationId, userId, days),
     getMetaAdsReport(organizationId, userId, days),
   ]);

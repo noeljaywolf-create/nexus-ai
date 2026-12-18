@@ -2,6 +2,7 @@ import type pg from "pg";
 import { badRequest } from "../../errors.js";
 import { recordAudit } from "../audit/audit.service.js";
 import { evaluateAction } from "../approvals/approvals.service.js";
+import type { ActionType } from "../approvals/approvals.schemas.js";
 
 export interface OutboundChannelMessage {
   channel: string;
@@ -55,7 +56,7 @@ export function getChannelAdapter(channel: string): ChannelAdapter {
   return a;
 }
 
-export async function sendViaAdapter(ctx: SendContext, msg: OutboundChannelMessage, policyAction = "conversation.reply") {
+export async function sendViaAdapter(ctx: SendContext, msg: OutboundChannelMessage, policyAction: ActionType = "conversation.reply") {
   const evaluation = await evaluateAction(ctx.organizationId, ctx.userId, {
     actionType: policyAction,
     riskLevel: "low",

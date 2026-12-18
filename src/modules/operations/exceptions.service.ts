@@ -7,6 +7,10 @@ export type { ExceptionItem, ExceptionQueue } from "./exceptions.model.js";
 // Explicit tenant predicates supplement RLS, including every lateral lookup and join.
 // Each bucket fetches one extra row so truncation is visible. No bodies, provider
 // errors, credentials, recipient numbers, or raw payloads are selected.
+// Log-mode sends (provider_message_id LIKE 'log_%' on the message or its job,
+// or messages.metadata->>'mode'='log') persist status='sent' but were never
+// delivered: they must neither satisfy a reply (waiting) nor be treated as the
+// latest real outbound outcome (lateral o).
 export const exceptionFactsSql = `
 WITH facts AS MATERIALIZED (
  SELECT c.id, c.status, c.automation_paused, am.user_id AS assigned_user_id,
@@ -20,6 +24,12 @@ WITH facts AS MATERIALIZED (
    (i.id IS NOT NULL AND NOT EXISTS (
      SELECT 1 FROM messages r WHERE r.organization_id = $1 AND r.conversation_id = c.id
        AND r.direction = 'outbound' AND r.status IN ('sent','delivered','read')
+       AND (r.provider_message_id IS NULL OR r.provider_message_id NOT LIKE 'log_%')
+       AND r.metadata->>'mode' IS DISTINCT FROM 'log'
+       AND NOT EXISTS (
+         SELECT 1 FROM outbound_jobs lj WHERE lj.organization_id = $1 AND lj.message_id = r.id
+           AND lj.provider_message_id LIKE 'log_%'
+       )
        AND (r.status IN ('delivered','read') OR NOT EXISTS (
          SELECT 1 FROM outbound_jobs rj WHERE rj.organization_id = $1 AND rj.message_id = r.id
            AND rj.status IN ('failed','unknown')
@@ -37,6 +47,12 @@ WITH facts AS MATERIALIZED (
  LEFT JOIN LATERAL (
    SELECT m.id, m.created_at, m.status FROM messages m
    WHERE m.organization_id = $1 AND m.conversation_id = c.id AND m.direction = 'outbound'
+     AND (m.provider_message_id IS NULL OR m.provider_message_id NOT LIKE 'log_%')
+     AND m.metadata->>'mode' IS DISTINCT FROM 'log'
+     AND NOT EXISTS (
+       SELECT 1 FROM outbound_jobs lj WHERE lj.organization_id = $1 AND lj.message_id = m.id
+         AND lj.provider_message_id LIKE 'log_%'
+     )
      AND (m.status IN ('sent','delivered','read','failed','unknown') OR EXISTS (
        SELECT 1 FROM outbound_jobs xj WHERE xj.organization_id = $1 AND xj.message_id = m.id
          AND xj.status IN ('failed','unknown')

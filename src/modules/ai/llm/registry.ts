@@ -3,22 +3,20 @@ import { anthropicAdapter } from "./anthropic.js";
 import { geminiAdapter } from "./gemini.js";
 import { ollamaAdapter } from "./ollama.js";
 import { openAiAdapter } from "./openai.js";
+import { adapterKindFor, chatProviderIds, PROVIDER_CATALOGUE } from "../../../config/provider-catalogue.js";
 
 /**
- * Pluggable provider registry. Adding a provider means adding one adapter
- * file and one entry here; the agent and storage layer never change.
+ * Provider registry, driven by the provider catalogue
+ * (src/config/provider-catalogue.ts). Adapters are keyed by wire kind:
+ * several catalogue providers (openai, groq, openrouter,
+ * openai_compatible) share the OpenAI-compatible adapter. Adding a
+ * catalogue provider needs no registry change unless it needs a new kind.
  */
-export const LLM_PROVIDERS = [
-  "fallback",
-  "openai",
-  "anthropic",
-  "gemini",
-  "ollama",
-] as const;
+export const LLM_PROVIDERS = [...chatProviderIds()] as string[];
 
-export type LlmProviderName = (typeof LLM_PROVIDERS)[number];
+export type LlmProviderName = string;
 
-const ADAPTERS: Record<string, LlmAdapter> = {
+const ADAPTERS_BY_KIND: Record<string, LlmAdapter> = {
   openai: openAiAdapter,
   anthropic: anthropicAdapter,
   gemini: geminiAdapter,
@@ -26,9 +24,12 @@ const ADAPTERS: Record<string, LlmAdapter> = {
 };
 
 export function getLlmAdapter(provider: string): LlmAdapter {
-  const adapter = ADAPTERS[provider];
+  const kind = adapterKindFor(provider);
+  const adapter = ADAPTERS_BY_KIND[kind];
   if (!adapter) {
     throw new Error(`Unsupported LLM provider: ${provider}`);
   }
   return adapter;
 }
+
+export { PROVIDER_CATALOGUE };

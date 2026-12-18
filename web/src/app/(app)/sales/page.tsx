@@ -106,8 +106,8 @@ export default function SalesPage() {
       {err ? <Alert variant="error" dismissible onDismiss={() => setErr(null)} title="Sales action failed">{err}</Alert> : null}
       {msg ? <Alert variant="success" dismissible onDismiss={() => setMsg(null)}>{msg}</Alert> : null}
       <div className="flex flex-wrap gap-2">
-        <button className={`btn-secondary ${tab==="opportunities"?"bg-teal-50 border-teal-300 text-teal-800":""}`} onClick={()=>setTab("opportunities")}>Opportunities</button>
-        <button className={`btn-secondary ${tab==="quotes"?"bg-teal-50 border-teal-300 text-teal-800":""}`} onClick={()=>setTab("quotes")}>Quotes</button>
+        <button className={`btn-secondary ${tab==="opportunities"?"bg-emerald-50 border-emerald-300 text-emerald-800":""}`} onClick={()=>setTab("opportunities")}>Opportunities</button>
+        <button className={`btn-secondary ${tab==="quotes"?"bg-emerald-50 border-emerald-300 text-emerald-800":""}`} onClick={()=>setTab("quotes")}>Quotes</button>
       </div>
 
       {tab === "opportunities" && <div className="space-y-4">

@@ -3,7 +3,7 @@ import { pool, withTenantTransaction } from '../../db.js';
 import { env } from '../../config/env.js';
 import { badRequest, conflict } from '../../errors.js';
 import { recordAudit } from '../audit/audit.service.js';
-import { getWhatsappSetup } from './whatsapp.setup.js';
+import { getWhatsappAppId } from './whatsapp.setup.js';
 
 export interface WhatsappControls {
   sendMode: 'log' | 'live';
@@ -24,7 +24,13 @@ export async function platformLiveAvailable(client?: pg.PoolClient): Promise<boo
 
 /** Called before listening: a log-mode process permanently revokes older activations. */
 export async function revokePlatformLiveOnLogStartup(): Promise<void> {
-  if (env.WHATSAPP_SEND_MODE === 'log') await pool.query('SELECT whatsapp_revoke_platform_live()');
+  if (env.WHATSAPP_SEND_MODE === 'log') {
+    try {
+      await pool.query('SELECT whatsapp_revoke_platform_live()');
+    } catch {
+      // Function may not exist in older/different database setups; ignore in log mode
+    }
+  }
 }
 
 export function outboundModeForJob(controls: WhatsappControls, createdAfterActivation: boolean): 'log' | 'live' {
@@ -47,7 +53,8 @@ export async function getWhatsappControls(organizationId: string, client?: pg.Po
 }
 
 export async function saveWhatsappControls(organizationId: string, userId: string | null, input: {sendMode: 'log' | 'live'; receiveEnabled: boolean}) {
-  const setup = await getWhatsappSetup(organizationId);
+  // Only the plaintext app_id is needed here; do not decrypt stored app_secret/verify_token.
+  const appId = await getWhatsappAppId(organizationId);
   return withTenantTransaction(organizationId, userId, async client => {
     // Serializes simultaneous activations for the same tenant, including its first controls row.
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 9043))', [organizationId]);
@@ -56,7 +63,7 @@ export async function saveWhatsappControls(organizationId: string, userId: strin
       FROM whatsapp_controls WHERE organization_id=$1 FOR UPDATE`, [organizationId]);
     if (input.sendMode === 'live') {
       if (!await platformLiveAvailable(client)) throw badRequest('Platform live delivery has not been armed by an operator.');
-      const {rows} = await client.query("SELECT id FROM whatsapp_accounts WHERE organization_id=$1 AND status='active' AND verified_at IS NOT NULL AND verified_app_id=$2 LIMIT 1", [organizationId, setup.appId]);
+      const {rows} = await client.query("SELECT id FROM whatsapp_accounts WHERE organization_id=$1 AND status='active' AND verified_at IS NOT NULL AND verified_app_id=$2 LIMIT 1", [organizationId, appId]);
       if (!rows.length) throw badRequest('Verify an active WhatsApp account for the current Meta app before enabling real sending');
       if (current.rows[0]?.send_mode !== 'live' || current.rows[0]?.still_active !== true) {
         const pending = await client.query(`SELECT 1 FROM outbound_jobs

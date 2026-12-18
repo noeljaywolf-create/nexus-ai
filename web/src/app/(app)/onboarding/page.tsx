@@ -127,7 +127,10 @@ function OnboardingWorkspace() {
       .catch((e) => {
         if (controller.signal.aborted) return;
         if (isAbortError(e)) return;
-        setError("Could not read workspace readiness. Nothing was changed. Try refreshing the checks.");
+        const status = (e as { status?: unknown } | null)?.status;
+        setError(status === 403
+          ? "Setup details are for owners and admins only. Nothing was changed."
+          : "Could not read workspace readiness. Nothing was changed. Try refreshing the checks.");
       })
       .finally(() => {
         clearTimeout(safety);
@@ -196,7 +199,7 @@ function OnboardingWorkspace() {
       title="Start with the way you work"
       description="Choose a workflow, review your workspace checks, then rehearse safely. Choosing a profile does not apply settings or activate anything."
     />
-    <p className="text-sm font-medium text-teal-700 -mt-2">Guided setup · read-only</p>
+    <p className="text-sm font-medium text-emerald-700 -mt-2">Guided setup · read-only</p>
     {error ? <Alert variant="error" title="Setup check issue" action={<button type="button" className="btn-secondary text-xs" onClick={() => setRevision(r => r + 1)}>Retry checks</button>}>{error}</Alert> : null}
     <section aria-labelledby="profile-heading" className="space-y-3">
       <h2 id="profile-heading" className="text-lg font-semibold">1. Choose a workflow</h2>
@@ -210,7 +213,7 @@ function OnboardingWorkspace() {
           setProfile(p.id);
           setSimulation(null);
           setError("");
-        }} className={`cursor-pointer rounded-xl border p-5 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700 ${profile === p.id ? "border-teal-700 bg-teal-50" : "border-slate-200 bg-white hover:border-teal-500"}`}>
+        }} className={`cursor-pointer rounded-xl border p-5 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700 ${profile === p.id ? "border-emerald-700 bg-emerald-50" : "border-slate-200 bg-white hover:border-emerald-500"}`}>
           <span className="block font-semibold text-slate-950">{p.name}</span><span className="mt-2 block text-sm text-slate-600">{p.description}</span>
         </button>)}
       </div>}
@@ -227,9 +230,9 @@ function OnboardingWorkspace() {
         {!readiness ? (error ? <Alert variant="warning" title="Readiness unavailable">Readiness unavailable. Use Retry checks to try again.</Alert> : <LoadingState label="Reading current workspace configuration..." />) : <>
           <p className="text-sm text-slate-600">{configured} of {readiness.checklist.length} checks configured. Live readiness is not verified; provider and human reviews remain separate.</p>
           <ul className="space-y-3">{readiness.checklist.map(check => <li key={check.id} className="rounded-xl border bg-white p-4">
-            <div className="flex flex-wrap justify-between gap-2"><h3 className="font-medium">{check.title}</h3><span className={`rounded-full px-3 py-1 text-xs font-medium ${check.status === "configured" ? "bg-teal-50 text-teal-800" : "bg-amber-50 text-amber-900"}`}>{check.status === "configured" ? "Configured · not verified live" : check.status === "action_needed" ? "Setup needed" : "Review required"}</span></div>
+            <div className="flex flex-wrap justify-between gap-2"><h3 className="font-medium">{check.title}</h3><span className={`rounded-full px-3 py-1 text-xs font-medium ${check.status === "configured" ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-900"}`}>{check.status === "configured" ? "Configured · not verified live" : check.status === "action_needed" ? "Setup needed" : "Review required"}</span></div>
             <p className="mt-1 text-xs font-medium uppercase tracking-wide text-slate-600">Responsibility: {check.responsibility}</p>
-            <details className="mt-3 text-sm text-slate-700"><summary className="cursor-pointer min-h-8">What to do</summary><p className="mt-2">{check.detail}</p><Link className="inline-flex min-h-11 items-center font-medium text-teal-800 underline" href={check.href}>Open {check.href.slice(1)}</Link></details>
+            <details className="mt-3 text-sm text-slate-700"><summary className="cursor-pointer min-h-8">What to do</summary><p className="mt-2">{check.detail}</p><Link className="inline-flex min-h-11 items-center font-medium text-emerald-800 underline" href={check.href}>Open {check.href.slice(1)}</Link></details>
           </li>)}</ul>
         </>}
       </section>
@@ -253,6 +256,6 @@ export default function OnboardingPage() {
   const { auth } = useAuth();
   const org = auth ? currentOrg(auth) : null;
   if (!org) return null;
-  if (!["owner", "admin"].includes(org.role)) return <div className="rounded-xl border bg-white p-6"><h1 className="text-xl font-semibold">Guided setup is for owners and admins</h1><p className="mt-2 text-slate-600">Ask your workspace administrator to review setup. Your existing workspace access is unchanged.</p><Link className="inline-flex min-h-11 items-center text-teal-800 underline" href="/inbox">Go to Inbox</Link></div>;
+  if (!["owner", "admin"].includes(org.role)) return <div className="rounded-xl border bg-white p-6"><h1 className="text-xl font-semibold">Guided setup is for owners and admins</h1><p className="mt-2 text-slate-600">Ask your workspace administrator to review setup. Your existing workspace access is unchanged.</p><Link className="inline-flex min-h-11 items-center text-emerald-800 underline" href="/inbox">Go to Inbox</Link></div>;
   return <OnboardingWorkspace key={org.organizationId} />;
 }

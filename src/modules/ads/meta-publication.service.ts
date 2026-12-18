@@ -1,14 +1,24 @@
 import { createHash } from "node:crypto";
 import { withTenantTransaction } from "../../db.js";
-import { badRequest } from "../../errors.js";
+import { badRequest, conflict } from "../../errors.js";
 import { decryptSecret } from "../../utils/crypto.js";
 import { recordAudit } from "../audit/audit.service.js";
 import { createApprovalRequest, evaluateAction } from "../approvals/approvals.service.js";
-import { buildMetaAdPayloads, createPausedMetaAd, metaAdSpecSchema, postMetaAdObject, type MetaAdSpec, type MetaStage } from "./meta-publisher.js";
+import { buildMetaAdPayloads, createPausedMetaAd, MetaPublishError, metaAdSpecSchema, postMetaAdObject, type MetaAdSpec, type MetaStage } from "./meta-publisher.js";
 import { env } from "../../config/env.js";
 
 const enabled = () => process.env.META_AD_PUBLISH_MODE === "paused_only";
 const numeric = (s: unknown) => typeof s === "string" && /^\d{1,30}$/.test(s);
+
+/** Unreadable publishing credentials fail closed with a controlled state, never a 500. */
+function readPublishingToken(row: { secrets_encrypted?: unknown }): string {
+  let secrets: any;
+  try { secrets = JSON.parse(decryptSecret(String(row.secrets_encrypted ?? ""))); }
+  catch { throw conflict("Meta publishing credentials cannot be read. Reconnect Meta before attempting a publication action."); }
+  if (!secrets || typeof secrets.publishingAccessToken !== "string")
+    throw conflict("Meta publishing credentials cannot be read. Reconnect Meta before attempting a publication action.");
+  return secrets.publishingAccessToken as string;
+}
 
 export async function getMetaPublishingControls(orgId:string,userId:string) {
   return withTenantTransaction(orgId,userId,async client => {
@@ -102,7 +112,7 @@ export async function requestPausedMetaPublication(orgId: string, userId: string
 
 async function graphRead(id: string, fields: string, token: string): Promise<any> {
   if (!/^(?:act_)?\d{1,30}$/.test(id)) throw badRequest('Invalid Meta ID');
-  const url = new URL(`https://graph.facebook.com/${env.WHATSAPP_API_VERSION}/${id}`);
+  const url = new URL(`https://graph.facebook.com/${env.META_GRAPH_VERSION}/${id}`);
   url.searchParams.set('fields',fields);
   let response: Response;
   try { response = await fetch(url,{headers:{authorization:`Bearer ${token}`},redirect:'error',signal:AbortSignal.timeout(15000)}); }
@@ -113,7 +123,7 @@ async function graphRead(id: string, fields: string, token: string): Promise<any
 
 async function graphCollection(path: string, params: Record<string,string>, token: string): Promise<any> {
   if (!/^(?:me\/accounts|act_\d{1,30}\/adimages)$/.test(path)) throw badRequest('Invalid Meta verification path');
-  const url=new URL(`https://graph.facebook.com/${env.WHATSAPP_API_VERSION}/${path}`);
+  const url=new URL(`https://graph.facebook.com/${env.META_GRAPH_VERSION}/${path}`);
   for(const [key,value] of Object.entries(params)) url.searchParams.set(key,value);
   let response:Response;
   try {response=await fetch(url,{headers:{authorization:`Bearer ${token}`},redirect:'error',signal:AbortSignal.timeout(15000)});}
@@ -148,8 +158,7 @@ export async function executeApprovedMetaPublication(orgId: string,userId: strin
       throw badRequest('Approved creative, targeting, schedule or capped budget changed; no Meta request made');
     if (!row.config?.publishingTokenExpiresAt || Date.parse(row.config.publishingTokenExpiresAt) <= Date.now()+3600_000)
       throw badRequest('Meta publishing authorization has expired');
-    const token = JSON.parse(decryptSecret(row.secrets_encrypted)).publishingAccessToken;
-    if (typeof token !== 'string') throw badRequest('Meta publishing authorization missing');
+    const token = readPublishingToken(row);
     let phone: string | undefined;
     if (spec.destination === 'whatsapp') {
       const wa = (await client.query(`SELECT display_phone FROM whatsapp_accounts WHERE id=$1 AND organization_id=$2 AND status='active' AND verified_at IS NOT NULL`,[spec.whatsappAccountId,orgId])).rows[0];
@@ -187,27 +196,90 @@ export async function executeApprovedMetaPublication(orgId: string,userId: strin
   const paths:Record<MetaStage,string> = {campaign:'campaigns',adset:'adsets',creative:'adcreatives',ad:'ads'};
   const stages:MetaStage[] = ['campaign','adset','creative','ad'];
   let index=0;
-  const receipt = await createPausedMetaAd({...prepared,adAccountId:prepared.accountId,
-    post:async (path,body) => {
-      const stage=stages[index++];
-      if (!stage || path !== `act_${prepared.accountId}/${paths[stage]}` || (stage !== 'creative' && body.status !== 'PAUSED'))
-        throw badRequest('Invalid paused Meta creation stage');
+  let receipt: Awaited<ReturnType<typeof createPausedMetaAd>>;
+  try {
+    receipt = await createPausedMetaAd({...prepared,adAccountId:prepared.accountId,
+      post:async (path,body) => {
+        const stage=stages[index++];
+        if (!stage || path !== `act_${prepared.accountId}/${paths[stage]}` || (stage !== 'creative' && body.status !== 'PAUSED'))
+          throw badRequest('Invalid paused Meta creation stage');
+        await withTenantTransaction(orgId,userId,async client => {
+          const prior = stage === 'campaign' ? 'TRUE' : `${{adset:'campaign_id',creative:'adset_id',ad:'creative_id'}[stage]} IS NOT NULL`;
+          const result=await client.query(`UPDATE meta_ad_publications SET status='unknown',in_flight_stage=$4,attempt_count=attempt_count+1,updated_at=now()
+            WHERE organization_id=$1 AND plan_id=$2 AND approval_request_id=$3 AND status IN ('awaiting_approval','creating') AND in_flight_stage IS NULL AND ${prior} RETURNING id`,[orgId,planId,approvalId,stage]);
+          if (!result.rows[0]) throw badRequest('Meta stage already attempted; reconcile before retry');
+        });
+        return postMetaAdObject(path,body,prepared.token);
+      },checkpoint});
+  } catch (error) {
+    // A definitive provider rejection means no object was created: record a
+    // terminal failure (plan stays draft, so a corrected request is possible
+    // thanks to the partial unique index). Ambiguous outcomes stay 'unknown'
+    // and require reconciliation before anything else.
+    if (error instanceof MetaPublishError && error.definitive) {
       await withTenantTransaction(orgId,userId,async client => {
-        const prior = stage === 'campaign' ? 'TRUE' : `${{adset:'campaign_id',creative:'adset_id',ad:'creative_id'}[stage]} IS NOT NULL`;
-        const result=await client.query(`UPDATE meta_ad_publications SET status='unknown',in_flight_stage=$4,updated_at=now()
-          WHERE organization_id=$1 AND plan_id=$2 AND approval_request_id=$3 AND status IN ('awaiting_approval','creating') AND in_flight_stage IS NULL AND ${prior} RETURNING id`,[orgId,planId,approvalId,stage]);
-        if (!result.rows[0]) throw badRequest('Meta stage already attempted; reconcile before retry');
+        await client.query(`UPDATE meta_ad_publications SET status='failed',last_error=$4,updated_at=now()
+          WHERE organization_id=$1 AND plan_id=$2 AND approval_request_id=$3 AND status IN ('creating','unknown') AND in_flight_stage IS NULL`,
+          [orgId,planId,approvalId,`${error.message}`.slice(0,500)]);
+        await recordAudit({organizationId:orgId,actorUserId:userId,action:'ad_plan.meta_creation_failed',resourceType:'ad_campaign_plan',resourceId:planId,metadata:{approvalId,definitive:true,providerStatus:error.status ?? null,providerCode:error.providerCode ?? null,spendAuthorized:false}},client);
       });
-      return postMetaAdObject(path,body,prepared.token);
-    },checkpoint});
+    }
+    throw error;
+  }
   // Verify provider statuses, not merely POST success. If any GET fails, leave creation as non-retryable.
   for (const id of [receipt.campaign,receipt.adset,receipt.ad]) {
     const item = await graphRead(id,'id,status',prepared.token);
     if (item.id !== id || item.status !== 'PAUSED') throw badRequest('Meta object not verified PAUSED; reconcile in Ads Manager');
   }
   await withTenantTransaction(orgId,userId,async client => {
-    await client.query(`UPDATE meta_ad_publications SET status='paused_verified',updated_at=now() WHERE organization_id=$1 AND plan_id=$2 AND approval_request_id=$3 AND ad_id=$4`,[orgId,planId,approvalId,receipt.ad]);
+    await client.query(`UPDATE meta_ad_publications SET status='paused_verified',in_flight_stage=NULL,updated_at=now() WHERE organization_id=$1 AND plan_id=$2 AND approval_request_id=$3 AND ad_id=$4`,[orgId,planId,approvalId,receipt.ad]);
+    // Sync the plan with the real provider objects (PAUSED), so the plan list
+    // and insights reflect them instead of a permanent 'draft'.
+    await client.query(`UPDATE ad_campaign_plans SET status='paused',external_campaign_id=$3,last_synced_at=now(),updated_at=now()
+      WHERE id=$1 AND organization_id=$2 AND status='draft' AND external_campaign_id IS NULL`,[planId,orgId,receipt.campaign]);
     await recordAudit({organizationId:orgId,actorUserId:userId,action:'ad_plan.meta_paused_verified',resourceType:'ad_campaign_plan',resourceId:planId,metadata:{approvalId,providerIds:receipt,spendAuthorized:false}},client);
   });
   return {status:'paused_verified',providerIds:receipt,spendAuthorized:false,note:'PAUSED in Meta; not activated or delivering'};
+}
+
+/**
+ * Read-only reconciliation of an ambiguous ('unknown') publication: the
+ * operator supplies the object IDs they see in Ads Manager; each is read from
+ * Meta and must be PAUSED before it is recorded locally. Never creates or
+ * activates anything, and never guesses IDs.
+ */
+export async function reconcileMetaPublication(orgId: string, userId: string, planId: string, input: { campaignId?: string | undefined; adsetId?: string | undefined; creativeId?: string | undefined; adId?: string | undefined }) {
+  return withTenantTransaction(orgId, userId, async client => {
+    const row = (await client.query(`SELECT m.*,i.config,i.secrets_encrypted FROM meta_ad_publications m
+      JOIN marketing_integrations i ON i.organization_id=m.organization_id AND i.provider='meta_ads'
+      WHERE m.organization_id=$1 AND m.plan_id=$2 ORDER BY m.created_at DESC LIMIT 1`,[orgId,planId])).rows[0];
+    if (!row) throw badRequest('No Meta publication exists for this plan');
+    if (!['unknown','creating'].includes(row.status)) throw badRequest(`Publication is '${row.status}'; reconciliation only applies to unknown/creating outcomes`);
+    if (!row.config?.publishingTokenExpiresAt || Date.parse(row.config.publishingTokenExpiresAt) <= Date.now()) throw badRequest('Meta publishing authorization has expired; reconnect first');
+    const token = readPublishingToken(row);
+    const supplied: Array<[string, string | undefined, boolean]> = [
+      ['campaign_id', input.campaignId, true], ['adset_id', input.adsetId, true],
+      ['creative_id', input.creativeId, false], ['ad_id', input.adId, true],
+    ];
+    let verifiedAny = false;
+    for (const [column, value, needsPaused] of supplied) {
+      if (!value) continue;
+      if (!numeric(value)) throw badRequest(`Invalid Meta ID for ${column}`);
+      if (row[column] && row[column] !== value) throw badRequest(`Local record already has a different ${column}; refusing to overwrite`);
+      const item = await graphRead(value, needsPaused ? 'id,status' : 'id', token);
+      if (item.id !== value) throw badRequest(`Meta did not confirm ${column}`);
+      if (needsPaused && item.status !== 'PAUSED') throw badRequest(`${column} ${value} is '${item.status}', not PAUSED; nothing recorded`);
+      await client.query(`UPDATE meta_ad_publications SET ${column}=$2,updated_at=now() WHERE id=$1 AND organization_id=$3`, [row.id, value, orgId]);
+      verifiedAny = true;
+    }
+    if (!verifiedAny) throw badRequest('Provide at least one Meta object ID to reconcile');
+    const fresh = (await client.query(`SELECT campaign_id,adset_id,creative_id,ad_id FROM meta_ad_publications WHERE id=$1`,[row.id])).rows[0];
+    const complete = fresh.campaign_id && fresh.adset_id && fresh.creative_id && fresh.ad_id;
+    if (complete) {
+      await client.query(`UPDATE meta_ad_publications SET status='paused_verified',in_flight_stage=NULL,updated_at=now() WHERE id=$1`,[row.id]);
+      await client.query(`UPDATE ad_campaign_plans SET status='paused',external_campaign_id=$3,last_synced_at=now(),updated_at=now() WHERE id=$1 AND organization_id=$2 AND external_campaign_id IS NULL`,[planId,orgId,fresh.campaign_id]);
+    }
+    await recordAudit({organizationId:orgId,actorUserId:userId,action:'ad_plan.meta_publication_reconciled',resourceType:'ad_campaign_plan',resourceId:planId,metadata:{approvalId:row.approval_request_id,verifiedProviderIds:true,complete:Boolean(complete),spendAuthorized:false}},client);
+    return { status: complete ? 'paused_verified' : 'unknown', verifiedIds: {campaignId:fresh.campaign_id,adsetId:fresh.adset_id,creativeId:fresh.creative_id,adId:fresh.ad_id}, spendAuthorized:false, note: complete ? 'All objects verified PAUSED in Meta and recorded.' : 'Some objects are still unverified; provide the remaining IDs from Ads Manager.' };
+  });
 }

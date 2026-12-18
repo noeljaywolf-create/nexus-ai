@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { ZodError, z } from "zod";
 import { env } from "../../config/env.js";
 import { requireAuth } from "../../middleware/auth.js";
-import { rateLimit } from "../../middleware/rate-limit.js";
+import { dbRateLimit } from "../../middleware/db-rate-limit.js";
 import { auditContext } from "../audit/audit.service.js";
 import {
   changePasswordSchema,
@@ -52,14 +52,13 @@ function emailRateLimitKey(prefix: string) {
 }
 
 /**
- * Auth rate limits are in-memory and per-process only (not distributed).
- * They slow brute-force/spraying but do NOT provide cross-instance guarantees.
- * TODO(security): enforce shared limits in Redis/load balancer before multi-instance deploy.
+ * Auth rate limits are Postgres-backed (shared across instances): per-IP and
+ * per-email buckets via dbRateLimit, so brute-force ceilings hold fleet-wide.
  */
-const authCredentialLimit = rateLimit({ max: 10, windowMs: 60_000, key: emailRateLimitKey("auth-cred") });
-const authRefreshLimit = rateLimit({ max: 30, windowMs: 60_000 });
-const authGeneralLimit = rateLimit({ max: 20, windowMs: 60_000 });
-const authSensitiveLimit = rateLimit({ max: 5, windowMs: 60_000, key: emailRateLimitKey("auth-sensitive") });
+const authCredentialLimit = dbRateLimit({ max: 10, windowMs: 60_000, key: emailRateLimitKey("auth-cred"), alsoIp: true });
+const authRefreshLimit = dbRateLimit({ max: 30, windowMs: 60_000 });
+const authGeneralLimit = dbRateLimit({ max: 20, windowMs: 60_000 });
+const authSensitiveLimit = dbRateLimit({ max: 5, windowMs: 60_000, key: emailRateLimitKey("auth-sensitive"), alsoIp: true });
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
   const browserCredentials = { preHandler: [browserOnly, authCredentialLimit] };

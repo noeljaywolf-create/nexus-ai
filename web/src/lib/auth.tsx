@@ -22,6 +22,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     clearLegacyAuth();
+    // Returning users with a stored session paint immediately instead of
+    // waiting on /auth/me; the me-check below still runs and every data call
+    // is authenticated server-side, so an invalid stored session surfaces as
+    // a normal 401/redirect rather than stale trust.
+    if (getStoredAuth()) setReady(true);
     let active = true;
     const unsubscribe = subscribeAuth(next => { if (active) { setAuth(next); if (next) setReady(true); } });
     void api<MeResult>("/auth/me", { org: false }).then(result => {

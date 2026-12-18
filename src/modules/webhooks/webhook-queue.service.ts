@@ -40,14 +40,15 @@ export async function enqueueWebhook(
   provider: string,
   payloadHash: string,
   payload: unknown,
+  organizationId?: string | null,
 ): Promise<EnqueueResult> {
   const inserted = await pool.query(
     `INSERT INTO webhook_events
-       (provider, payload_hash, payload, max_attempts)
-     VALUES ($1, $2, $3, $4)
+       (provider, payload_hash, payload, max_attempts, organization_id)
+     VALUES ($1, $2, $3, $4, $5)
      ON CONFLICT (provider, payload_hash) DO NOTHING
      RETURNING id`,
-    [provider, payloadHash, JSON.stringify(payload), env.WEBHOOK_MAX_ATTEMPTS],
+    [provider, payloadHash, JSON.stringify(payload), env.WEBHOOK_MAX_ATTEMPTS, organizationId ?? null],
   );
 
   if (inserted.rows[0]) {
@@ -65,8 +66,9 @@ export async function enqueueWebhook(
 }
 
 /**
- * Atomically claims due jobs with FOR UPDATE SKIP LOCKED, so multiple
- * workers/processes can drain the queue without double-processing.
+ * Atomically claims due jobs with a per-organization fairness cap, so
+ * multiple workers/processes can drain the queue without double-processing
+ * and one flooding tenant cannot starve the rest.
  */
 export async function claimWebhookJobs(
   limit = 10,
@@ -76,21 +78,32 @@ export async function claimWebhookJobs(
        lease_token = NULL, leased_until = NULL
      WHERE status = 'processing' AND leased_until < now() AND attempts >= max_attempts`,
   );
+  // Fair claiming: at most perOrgCap jobs per organization per batch, so one
+  // flooding tenant cannot starve the shared sequential drain. The outer
+  // status recheck makes the UPDATE atomic against concurrent claimers
+  // (a row already leased by another worker no longer matches).
+  const perOrgCap = Math.max(1, Math.floor(limit / 5));
   const { rows } = await pool.query(
     `UPDATE webhook_events
      SET status = 'processing', attempts = attempts + 1,
          lease_token = gen_random_uuid(), leased_until = now() + interval '2 minutes'
      WHERE id IN (
-       SELECT id FROM webhook_events
-       WHERE ((status IN ('pending', 'failed') AND next_attempt_at <= now())
-          OR (status = 'processing' AND leased_until < now()))
-         AND attempts < max_attempts
-       ORDER BY next_attempt_at
-       FOR UPDATE SKIP LOCKED
+       SELECT id FROM (
+         SELECT id, next_attempt_at,
+                ROW_NUMBER() OVER (PARTITION BY COALESCE(organization_id::text, 'unassigned') ORDER BY next_attempt_at, id) AS rn
+         FROM webhook_events
+         WHERE ((status IN ('pending', 'failed') AND next_attempt_at <= now())
+            OR (status = 'processing' AND leased_until < now()))
+           AND attempts < max_attempts
+       ) due
+       WHERE rn <= $2
+       ORDER BY next_attempt_at, id
        LIMIT $1
      )
+     AND ((status IN ('pending', 'failed') AND next_attempt_at <= now())
+          OR (status = 'processing' AND leased_until < now()))
      RETURNING id, provider, payload, attempts, max_attempts, lease_token`,
-    [limit],
+    [limit, perOrgCap],
   );
 
   return rows.map((row) => ({
@@ -151,21 +164,21 @@ export async function processWebhookQueueBatch(
 ): Promise<QueueBatchResult> {
   const jobs = await claimWebhookJobs(limit);
   const result: QueueBatchResult = { processed: 0, retried: 0, dead: 0 };
+  const activeTokens = new Set(jobs.map((job) => job.lease_token));
   const heartbeat = setInterval(() => {
     void (async () => {
-      if (jobs.length === 0) return;
+      const tokens = [...activeTokens];
+      if (tokens.length === 0) return;
       try {
         const result = await pool.query(
           `UPDATE webhook_events SET leased_until = now() + interval '2 minutes'
            WHERE status = 'processing' AND lease_token = ANY($1::uuid[])`,
-          [jobs.map((job) => job.lease_token)],
+          [tokens],
         );
         const updated = result.rowCount ?? 0;
-        if (updated !== jobs.length) {
-          console.warn("[webhook-queue] lease heartbeat updated unexpected row count", {
-            expected: jobs.length,
-            updated,
-            jobIds: jobs.map((job) => job.id),
+        if (updated === 0) {
+          console.warn("[webhook-queue] lease heartbeat updated no rows (leases lost?)", {
+            active: tokens.length,
           });
         }
       } catch (error) {
@@ -186,10 +199,12 @@ export async function processWebhookQueueBatch(
         throw new Error(`Unsupported webhook provider: ${job.provider}`);
       }
       await markProcessed(job);
+      activeTokens.delete(job.lease_token);
       result.processed += 1;
     } catch (error) {
       const isDead = job.attempts >= job.max_attempts;
       await markFailed(job, (error as Error).message, isDead);
+      activeTokens.delete(job.lease_token);
       if (isDead) {
         result.dead += 1;
         console.error(

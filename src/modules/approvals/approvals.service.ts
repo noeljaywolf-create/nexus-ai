@@ -3,6 +3,8 @@ import { withTenantTransaction } from "../../db.js";
 import { badRequest, forbidden, notFound } from "../../errors.js";
 import { recordAudit } from "../audit/audit.service.js";
 import type { ActionMode, AutomationPolicyInput, CreateApprovalRequestInput, EvaluateActionInput, RiskLevel } from "./approvals.schemas.js";
+import { emitDomainEvent } from "../../events/domain-events.js";
+import { payloadHash } from "../../utils/canonical-json.js";
 
 export interface AutomationPolicy {
   actionRules: Record<string, { mode: ActionMode; spendCapCents?: number; note?: string }>;
@@ -135,6 +137,10 @@ export function evaluateActionWithPolicy(policy: AutomationPolicy, input: Evalua
   const rule = policy.actionRules[actionType];
 
   if (rule?.mode === "blocked") return { decision: "blocked", riskLevel: risk, reason: rule.note ?? "Blocked by automation policy.", policy };
+  // A rule-level spend cap is a hard ceiling for that action type, in every mode.
+  if (rule?.spendCapCents != null && spend > rule.spendCapCents) {
+    return { decision: "blocked", riskLevel: risk, reason: `Spend ${spend} cents exceeds the policy cap of ${rule.spendCapCents} cents for ${actionType}.`, policy };
+  }
   if (rule?.mode === "approval") return { decision: "require_approval", riskLevel: risk, reason: rule.note ?? "Approval required by automation policy.", policy };
   if (rule?.mode === "auto") {
     if (spend > 0 && policy.approvalSpendThresholdCents > 0 && spend > policy.approvalSpendThresholdCents) {
@@ -173,13 +179,17 @@ export async function evaluateAction(organizationId: string, userId: string | nu
 
 export async function createApprovalRequest(organizationId: string, userId: string | null, input: CreateApprovalRequestInput, client?: pg.PoolClient): Promise<ApprovalRequestDto> {
   const run = async (c: pg.PoolClient) => {
+    // Bind the request to the immutable payload and the policy version in force
+    // now; the executor refuses to run if either changed (see approvals.executor).
+    const policy = await getAutomationPolicyWithClient(c, organizationId);
     const { rows } = await c.query(
-      `INSERT INTO approval_requests (organization_id, action_type, risk_level, title, reason, resource_type, resource_id, payload, requested_by_user_id, requested_by_source)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10) RETURNING *`,
-      [organizationId, input.actionType, input.riskLevel, input.title, input.reason ?? null, input.resourceType ?? null, input.resourceId ?? null, JSON.stringify(input.payload ?? {}), userId, input.requestedBySource ?? "ai"],
+      `INSERT INTO approval_requests (organization_id, action_type, risk_level, title, reason, resource_type, resource_id, payload, requested_by_user_id, requested_by_source, expires_at, payload_sha256, policy_version)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10, now() + interval '7 days', $11, $12) RETURNING *`,
+      [organizationId, input.actionType, input.riskLevel, input.title, input.reason ?? null, input.resourceType ?? null, input.resourceId ?? null, JSON.stringify(input.payload ?? {}), userId, input.requestedBySource ?? "ai", payloadHash(input.payload ?? {}), policy.updatedAt ? new Date(policy.updatedAt) : null],
     );
     const req = toApproval(rows[0]);
     await recordAudit({ organizationId, actorUserId: userId, action: "approval.requested", resourceType: "approval_request", resourceId: req.id, metadata: { actionType: req.actionType, riskLevel: req.riskLevel, requestedBySource: req.requestedBySource } }, c);
+    await emitDomainEvent(c, { organizationId, eventType: "approval.required", aggregateType: "approval_request", aggregateId: req.id, actorUserId: userId, payload: { actionType: req.actionType, riskLevel: req.riskLevel, resourceType: req.resourceType ?? null } });
     return req;
   };
   if (client) return run(client);
@@ -208,7 +218,7 @@ export async function getApprovalRequest(organizationId: string, userId: string 
 
 const APPROVER_ROLES = new Set(["owner", "admin", "manager"]);
 
-async function assertApprovalDecisionAuthority(client: pg.PoolClient, organizationId: string, userId: string, req: any): Promise<void> {
+async function assertApprovalDecisionAuthority(client: pg.PoolClient, organizationId: string, userId: string, req: any): Promise<{ selfApproval: boolean }> {
   const { rows } = await client.query(
     `SELECT role FROM memberships WHERE organization_id = $1 AND user_id = $2 LIMIT 1`,
     [organizationId, userId],
@@ -217,9 +227,16 @@ async function assertApprovalDecisionAuthority(client: pg.PoolClient, organizati
   if (!role || !APPROVER_ROLES.has(role)) {
     throw forbidden("Only organization owners, admins, or managers may decide approval requests");
   }
-  if (req.requested_by_user_id && req.requested_by_user_id === userId) {
+  const selfApproval = Boolean(req.requested_by_user_id && req.requested_by_user_id === userId);
+  // Separation of duty: a non-owner requester may not decide their own request.
+  // The workspace owner is the authority this guardrail protects — exempting
+  // the owner avoids a sole-owner deadlock (owner-initiated actions would
+  // otherwise be undecidable). The decision is still fully audited below,
+  // including selfApproval=true, so it is never silent.
+  if (selfApproval && role !== "owner") {
     throw forbidden("Requester cannot approve or reject their own approval request");
   }
+  return { selfApproval };
 }
 
 async function syncQuoteForApprovalDecision(
@@ -278,7 +295,14 @@ export async function decideApprovalRequest(organizationId: string, userId: stri
     const cur = await client.query(`SELECT * FROM approval_requests WHERE id = $1 FOR UPDATE`, [id]);
     if (!cur.rows[0]) throw notFound("Approval request not found");
     if (cur.rows[0].status !== "pending") throw badRequest(`Approval request is ${cur.rows[0].status}, cannot decide`);
-    await assertApprovalDecisionAuthority(client, organizationId, userId, cur.rows[0]);
+    if (cur.rows[0].expires_at && new Date(cur.rows[0].expires_at).getTime() <= Date.now()) {
+      const expired = await client.query(`UPDATE approval_requests SET status='expired', updated_at=now() WHERE id=$1 AND status='pending' RETURNING id`, [id]);
+      if (expired.rows[0]) {
+        await recordAudit({ organizationId, actorUserId: userId, action: "approval.expired", resourceType: "approval_request", resourceId: id, metadata: { actionType: cur.rows[0].action_type as string } }, client);
+      }
+      throw badRequest("Approval request has expired; please create a new request.");
+    }
+    const { selfApproval } = await assertApprovalDecisionAuthority(client, organizationId, userId, cur.rows[0]);
 
     const next = approve ? "approved" : "rejected";
     const { rows } = await client.query(
@@ -287,8 +311,21 @@ export async function decideApprovalRequest(organizationId: string, userId: stri
     );
     if (!rows[0]) throw badRequest("Approval request state changed; please retry");
     const req = toApproval(rows[0]);
+    await emitDomainEvent(client, { organizationId, eventType: "approval.completed", aggregateType: "approval_request", aggregateId: id, actorUserId: userId, payload: { actionType: req.actionType, approved: approve, selfApproval } });
     await syncQuoteForApprovalDecision(client, organizationId, userId, req, approve);
-    await recordAudit({ organizationId, actorUserId: userId, action: approve ? "approval.approved" : "approval.rejected", resourceType: "approval_request", resourceId: id, metadata: { actionType: req.actionType, reason: reason ?? null } }, client);
+    if (!approve) {
+      // A rejected Meta publication must become terminal locally, so the plan
+      // can be re-requested (partial unique index) instead of staying stuck.
+      const cancelled = await client.query(
+        `UPDATE meta_ad_publications SET status='cancelled', updated_at=now()
+         WHERE organization_id=$1 AND approval_request_id=$2 AND status IN ('awaiting_approval','queued') RETURNING plan_id`,
+        [organizationId, id],
+      );
+      if (cancelled.rows[0]) {
+        await recordAudit({ organizationId, actorUserId: userId, action: "ad_plan.meta_creation_cancelled", resourceType: "ad_campaign_plan", resourceId: cancelled.rows[0].plan_id, metadata: { approvalId: id }, }, client);
+      }
+    }
+    await recordAudit({ organizationId, actorUserId: userId, action: approve ? "approval.approved" : "approval.rejected", resourceType: "approval_request", resourceId: id, metadata: { actionType: req.actionType, reason: reason ?? null, selfApproval } }, client);
     return req;
   });
 }

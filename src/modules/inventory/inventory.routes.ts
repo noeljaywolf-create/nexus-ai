@@ -22,6 +22,12 @@ export async function inventoryRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(201).send({ item });
   });
 
+  app.post("/inventory/import", { preHandler: [requirePermission("inventory:manage")] }, async (request, reply) => {
+    const input = z.object({ rows: z.array(z.record(z.string(), z.unknown())).max(500) }).parse(request.body);
+    const result = await service.importInventoryItems(request.orgId!, request.authUser!.id, input.rows);
+    return reply.code(201).send(result);
+  });
+
   app.get("/inventory/:id", { preHandler: [requirePermission("inventory:read")] }, async (request) => {
     const { id } = inventoryIdParamsSchema.parse(request.params);
     return { item: await service.getInventoryItem(request.orgId!, request.authUser!.id, id) };

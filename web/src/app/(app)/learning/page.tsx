@@ -79,7 +79,7 @@ export default function LearningPage() {
   };
 
   const badge = (status: string) => {
-    const cls = status === "active" ? "bg-emerald-100 text-emerald-700" : status === "proposed" ? "bg-amber-100 text-amber-700" : status === "approved" ? "bg-blue-100 text-blue-700" : status === "rejected" ? "bg-rose-100 text-rose-700" : "bg-slate-100 text-slate-700";
+    const cls = status === "active" ? "bg-emerald-100 text-emerald-700" : status === "proposed" ? "bg-amber-100 text-amber-700" : status === "approved" ? "bg-emerald-100 text-emerald-700" : status === "rejected" ? "bg-rose-100 text-rose-700" : "bg-slate-100 text-slate-700";
     return <span className={`badge ${cls}`}>{status}</span>;
   };
 

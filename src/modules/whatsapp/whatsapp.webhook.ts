@@ -76,7 +76,7 @@ export async function whatsappWebhookRoutes(
       return phoneIds.length > 0 && phoneIds.every(id => ids.has(id));
     });
     if (!allowed) return reply.code(403).send({ error: "Verify this workspace's WhatsApp account before receiving webhooks" });
-    const enqueued = await enqueueWebhook("whatsapp", hashPayload(request.rawBody), request.body);
+    const enqueued = await enqueueWebhook("whatsapp", hashPayload(request.rawBody), request.body, organizationId);
     return reply.send({ received: true, duplicate: enqueued.duplicate });
   });
   /**
@@ -128,10 +128,12 @@ export async function whatsappWebhookRoutes(
       value: z.object({ metadata: z.object({ phone_number_id: z.string() }) }),
     })) })) }).safeParse(request.body);
     if (!phones.success) return reply.code(400).send({ error: "Missing WhatsApp phone metadata" });
+    let enqueueOrgId: string | null = null;
     {
       for (const entry of phones.data.entry) for (const change of entry.changes) {
         const resolved = await pool.query("SELECT whatsapp_org_for_phone($1) AS organization_id", [change.value.metadata.phone_number_id]);
         const orgId = resolved.rows[0]?.organization_id as string | undefined;
+        if (orgId && !enqueueOrgId) enqueueOrgId = orgId;
         if (orgId && !(await getWhatsappControls(orgId)).receiveEnabled) {
           return reply.header('Retry-After', '60').code(503).send({error:'WhatsApp receiving is paused in this workspace'});
         }
@@ -145,7 +147,7 @@ export async function whatsappWebhookRoutes(
     // slow LLM calls inside the request would otherwise trigger duplicates.
     // The unique payload hash makes those retries idempotent.
     const payloadHash = hashPayload(rawBody);
-    const enqueued = await enqueueWebhook("whatsapp", payloadHash, request.body);
+    const enqueued = await enqueueWebhook("whatsapp", payloadHash, request.body, enqueueOrgId);
 
     return reply
       .code(200)

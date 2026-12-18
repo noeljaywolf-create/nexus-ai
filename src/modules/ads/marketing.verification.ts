@@ -114,12 +114,12 @@ export async function verifyMarketingAccess(provider:MarketingProvider, config:R
       return { ok: true, checkedAt: new Date().toISOString(), message: 'BigQuery scaffold saved. Live warehouse querying is not enabled by this check.', checks };
     } else {
       check('Read-only access details',Boolean(secrets.accessToken),'Automatic check needs a one-time access token from a technical helper with permission to read this Meta ad account. You can save your account details without this and add it later.');
-      const account=await providerJson(`https://graph.facebook.com/${env.WHATSAPP_API_VERSION}/act_${config.adAccountId}?fields=id,account_id,account_status`,{headers:{authorization:`Bearer ${secrets.accessToken}`}});
+      const account=await providerJson(`https://graph.facebook.com/${env.META_GRAPH_VERSION}/act_${config.adAccountId}?fields=id,account_id,account_status`,{headers:{authorization:`Bearer ${secrets.accessToken}`}});
       check('Meta ad account access',String(account.account_id)===config.adAccountId,'Could not confirm the saved Meta ad account number. Check the number and account permissions.');
       check('Meta ad account active',account.account_status===1,'Meta reports that this ad account is not active. Check Account Quality, billing, and restrictions in Ads Manager.');
       checks[checks.length-1]!.detail='Ad account is readable and active. This does not verify a WhatsApp account or allow NEXUS to publish ads.';
       if(config.datasetId) {
-        const dataset=await providerJson(`https://graph.facebook.com/${env.WHATSAPP_API_VERSION}/${config.datasetId}?fields=id`,{headers:{authorization:`Bearer ${secrets.conversionsToken || secrets.accessToken}`}});
+        const dataset=await providerJson(`https://graph.facebook.com/${env.META_GRAPH_VERSION}/${config.datasetId}?fields=id`,{headers:{authorization:`Bearer ${secrets.conversionsToken || secrets.accessToken}`}});
         check('Dataset / Pixel access',String(dataset.id)===config.datasetId,'Could not confirm access to this Dataset/Pixel ID. Check the ID and asset permissions in Events Manager.');
         checks[checks.length-1]!.detail='Dataset/Pixel ID is readable. Pixel installation and event sending were not tested.';
       }
